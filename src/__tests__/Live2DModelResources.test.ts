@@ -51,6 +51,30 @@ describe('Live2DModelResources', () => {
     );
   });
 
+  it('adapts cold WMDL reads to legacy primary-model lists while preserving rich member sources', async () => {
+    const jsonFiles: Record<string, unknown> = {
+      'D:/project/figure/actor.wmdl': { modelRelativePath: 'main/model.json', subModels: [{ modelRelativePath: 'face/model.json' }] },
+      'D:/project/figure/main/model.json': { motions: { wave: [{}] }, expressions: [{ name: 'smile' }] },
+      'D:/project/figure/face/model.json': { motions: { wave: [{}], blink: [{}] } },
+    };
+    vi.stubGlobal('window', { aeonStageryAPI: { fs: {
+      readTextFile: async (path: string) => jsonFiles[path] === undefined
+        ? { success: false, error: `Missing ${path}` }
+        : { success: true, data: JSON.stringify(jsonFiles[path]) },
+    } } });
+    const loader = new Live2DModelResources(() => 'D:/project');
+
+    expect(await loader.getModelDataFromPath('figure/actor.wmdl')).toEqual({ motions: ['wave'], expressions: ['smile'] });
+    const sources = await loader.getModelPerformanceSources('figure/actor.wmdl');
+    expect(sources.status).toBe('ready');
+    expect(sources.entries.map(entry => entry.identity)).toEqual([
+      { model: 'figure/main/model.json', kind: 'motion', key: 'wave' },
+      { model: 'figure/main/model.json', kind: 'expression', key: 'smile' },
+      { model: 'figure/face/model.json', kind: 'motion', key: 'wave' },
+      { model: 'figure/face/model.json', kind: 'motion', key: 'blink' },
+    ]);
+  });
+
   it.each([
     { motions: { idle: [{}] }, expressions: [{ name: 'smile' }] },
     {},

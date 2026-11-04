@@ -8,7 +8,9 @@
 
 import { resolveLive2DRuntimeCapabilities } from './live2d/runtime/Live2DRuntimeControlModule';
 import { WmdlConfigRegistry } from './WmdlConfigRegistry';
-import { extractLive2DModelData } from './Live2DModelData';
+import { Live2DPerformanceSourceReader } from '../services/live2d/Live2DPerformanceSourceReader';
+import type { Live2DPerformanceReadResult } from '../services/live2d/Live2DPerformanceSources';
+import { toLegacyLive2DModelData } from '../services/live2d/LegacyLive2DModelData';
 import type * as PIXI from 'pixi.js';
 import { getLive2DRuntimeAdapter, type Live2DRuntimeAdapter } from './Live2DRuntimeAdapter';
 import { Live2DCompositeModel } from './Live2DCompositeModel';
@@ -680,6 +682,27 @@ export class Live2DModelResources {
   }
 
   /**
+   * Source-aware, retryable reads without acquiring a model or using a warmed
+   * WMDL config. New non-playing consumers can also construct the reader directly.
+   */
+  async getModelPerformanceSources(modelPath: string): Promise<Live2DPerformanceReadResult> {
+    const reader = new Live2DPerformanceSourceReader({
+      readFile: async (path) => {
+        const fs = window.aeonStageryAPI?.fs;
+        if (fs?.readTextFile) {
+          const result = await fs.readTextFile(path);
+          if (!result.success || result.data === undefined) throw new Error(result.error || `Unable to read ${path}`);
+          return { path, data: result.data };
+        }
+        const response = await fetch(this.toAssetUrl(path));
+        if (!response.ok) throw new Error(`Unable to read ${path}: HTTP ${response.status}`);
+        return { path, data: await response.text() };
+      },
+    }, (reference) => reference.startsWith('/') ? Promise.resolve(reference) : this.resolveModelFilePath(reference));
+    return reader.read(this.normalizeModelPath(modelPath));
+  }
+
+  /**
    * Static retrieval of motions/expressions from a model.json path.
    * This works even if the character is not loaded or on stage.
    */
@@ -689,13 +712,13 @@ export class Live2DModelResources {
       return { motions: [], expressions: [] };
     }
 
-    // Direct composed model (.wmdl) check - pure in-memory lookup
-    if (modelPath.endsWith('.wmdl')) {
+    // Keep prepared WMDL primary-model behavior for existing consumers. Cold
+    // compositions can now be read from disk by the compatibility projection.
+    if (modelPath.toLowerCase().endsWith('.wmdl')) {
       const wmdlConfig = this.getWmdlConfig(modelPath);
       if (wmdlConfig && wmdlConfig.modelRelativePath) {
         return this.getModelDataFromPath(wmdlConfig.modelRelativePath);
       }
-      return { motions: [], expressions: [] };
     }
 
     // Resolve on each request so project switches and mount changes cannot reuse
@@ -707,14 +730,12 @@ export class Live2DModelResources {
     if (cached) return cached;
 
     // Cache the entire read/parse operation, including in-flight requests.
-    const fetchTask = this.readModelJson(modelPath, fullPath)
-      .then((modelData) => {
-        if (!modelData) {
-          this._modelDataCache.delete(modelUrl);
-          return { motions: [], expressions: [] };
-        }
-        const { motions, expressions } = extractLive2DModelData(modelData.json, modelData.fullPath);
-        return { motions, expressions };
+    // Pin this read to the same resolved root as its cache key, even if a mount
+    // is rebound while the request is in flight.
+    const fetchTask = this.getModelPerformanceSources(modelUrl)
+      .then((result) => {
+        if (result.status !== 'ready') this._modelDataCache.delete(modelUrl);
+        return toLegacyLive2DModelData(result);
       })
       .catch((err) => {
         this._modelDataCache.delete(modelUrl);
