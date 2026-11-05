@@ -230,6 +230,29 @@ describe('Inspector resource controls', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('keeps refreshed resources available when an older selection finishes validating', async () => {
+    const props = pickerProps(companionDocument());
+    render(<CompanionPerformancePickers {...props} />);
+    const trigger = screen.getByRole('combobox', { name: '动作' });
+    fireEvent.click(trigger);
+    const option = await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    let complete!: (data: { motions: string[]; expressions: string[] }) => void;
+    const pendingRead = new Promise<{ motions: string[]; expressions: string[] }>(resolve => { complete = resolve; });
+    state.adapter.readModel.mockReturnValueOnce(pendingRead);
+    fireEvent.click(option);
+    await waitFor(() => expect(state.adapter.readModel).toHaveLastReturnedWith(pendingRead));
+
+    state.adapter.readModel.mockResolvedValue({ motions: ['mygo/hero/nod', 'new-wave'], expressions: ['smile'] });
+    fireEvent.click(trigger);
+    await screen.findByRole('option', { name: 'new-wave' });
+    await act(async () => { complete({ motions: ['mygo/hero/nod'], expressions: ['smile'] }); });
+
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith('motion', { kind: 'resource', key: 'mygo/hero/nod' });
+    expect(screen.queryByRole('option', { name: 'new-wave' })).not.toBeNull();
+    expect(trigger.textContent).not.toContain('加载中');
+    expect(screen.getByRole('button', { name: '重新读取资源' }).hasAttribute('disabled')).toBe(false);
+  });
+
   it('refreshes resources after companion moves, model changes, speaker changes and default model edits', async () => {
     const document = companionDocument(10, [{ id: 'enter', type: 'characterPresence', time: 8,
       params: { mode: 'enter', id: 'hero', model: 'figure/hero/summer.model.json' } }]);

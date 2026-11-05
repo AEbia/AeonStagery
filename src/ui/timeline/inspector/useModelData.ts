@@ -67,6 +67,7 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     } : null;
   }, [bindingRevision, locatorKey, templates, project, rootRevision, templateRevision]);
   const [attempt, setAttempt] = useState(0);
+  const latestAttempt = useRef(0);
   const [loaded, setLoaded] = useState<{ query: PerformanceCatalogQuery; attempt: number; snapshot: PerformanceCatalogSnapshot } | null>(null);
   const currentQuery = useRef(query);
   currentQuery.current = query;
@@ -75,7 +76,10 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const refresh = useCallback(() => setAttempt(value => value + 1), []);
+  const refresh = useCallback(() => {
+    latestAttempt.current++;
+    setAttempt(latestAttempt.current);
+  }, []);
   useEffect(() => {
     let cancelled = false;
     if (catalog && query) void catalog.query(query).then(snapshot => {
@@ -88,7 +92,8 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     if (!catalog || !query) return { ok: false, reason: 'failed', revision: '' };
     const fresh = await catalog.query(query);
     if (!mounted.current || currentQuery.current !== query) return { ok: false, reason: 'target-mismatch', revision: fresh.revision };
-    setLoaded({ query, attempt, snapshot: fresh });
+    // The selection can still commit, but a later refresh owns the displayed snapshot.
+    if (latestAttempt.current === attempt) setLoaded({ query, attempt, snapshot: fresh });
     return catalog.resolveSelection(fresh, { kind: 'saved', resourceKind: kind, key });
   }, [catalog, query, attempt]);
   const resolved = query?.context.resolve(query.locator);

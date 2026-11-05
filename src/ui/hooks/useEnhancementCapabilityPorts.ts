@@ -28,10 +28,11 @@ const unavailableCatalog = new Live2DPerformanceCatalog({
 /** Both enhancement hosts use the catalog for prompts, fingerprints and gates. */
 export function buildEnhancementCapabilityPorts(input: CapabilityAssemblyInput): EnhancementCapabilityPortsV1 {
   const catalog = input.templatePackages ?? null;
-  const packages = catalog?.getPackages() ?? [];
-  const view = createTemplatePackageView([...packages], {
+  const templateOptions = {
     enabledTemplateIds: input.enabledTemplateIds ? [...input.enabledTemplateIds] : undefined,
-  });
+  };
+  const templateView = () => createTemplatePackageView([...(catalog?.getPackages() ?? [])], templateOptions);
+  const view = templateView();
   const presetIds = (presets: Array<Record<string, unknown>>) => presets.flatMap(preset => typeof preset.id === 'string' ? [preset.id] : []);
   const cinematicCapabilityPort: CinematicCapabilityPort = {
     cameraPresets: presetIds(view.cameraPresets),
@@ -43,9 +44,33 @@ export function buildEnhancementCapabilityPorts(input: CapabilityAssemblyInput):
   ));
   const modelCapabilityPort = createModelCapabilityPort(input.performanceCatalog ?? unavailableCatalog, () => ({
     profileProvider,
-    sourceRevision: JSON.stringify([input.sourceRevision?.(), catalog?.getRevision(), input.enabledTemplateIds]),
+    // Refresh counters reset across app sessions; persist the selected sources instead.
+    sourceRevision: JSON.stringify([
+      input.sourceRevision?.(),
+      templateView().packages.map(({ manifest, source }) => [
+        manifest.template.id, manifest.template.version, source.scope, source.packageRoot,
+      ]),
+      input.enabledTemplateIds,
+    ]),
   }));
   return { modelCapabilityPort, cinematicCapabilityPort };
+}
+
+/** Preserve canonical model references; only the I/O path decodes local runtime URLs. */
+function localModelReadPath(reference: string): string {
+  let path = reference;
+  if (path.startsWith('asset://localhost/')) path = path.slice('asset://localhost/'.length);
+  else if (path.startsWith('asset:///')) path = path.slice('asset:///'.length);
+  else if (path.startsWith('asset://')) path = path.slice('asset://'.length).replace(/^\/+/, '');
+  else if (path.startsWith('file://')) path = path.slice('file://'.length);
+  else return reference;
+
+  if (/^\/[a-zA-Z]:\//.test(path)) path = path.slice(1);
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
 }
 
 /** Every query reads current model files, project/mount bindings and template facts. */
@@ -61,10 +86,11 @@ export function useEnhancementCapabilityPorts(input: {
     if (!fileAccess) return null;
     const paths = new ProjectPathResolver();
     return new Live2DPerformanceCatalog(fileAccess, async reference => {
-      if (paths.isAbsolutePath(reference) || paths.isUrlLike(reference)) return reference;
+      const path = localModelReadPath(reference);
+      if (paths.isAbsolutePath(path) || paths.isUrlLike(path)) return path;
       return resources?.getCurrentProject()
-        ? resources.resolveForRead(reference)
-        : (await fileAccess.readAsset(reference)).path;
+        ? resources.resolveForRead(path)
+        : (await fileAccess.readAsset(path)).path;
     });
   }, [fileAccess, resources]);
   const templateCatalog = input.templatePackages ?? null;
@@ -78,6 +104,16 @@ export function useEnhancementCapabilityPorts(input: {
     templatePackages: templateCatalog,
     enabledTemplateIds: JSON.parse(enabledTemplateKey) as string[] | null,
     performanceCatalog,
-    sourceRevision: () => JSON.stringify([resources?.getCurrentProject(), libraryRoots?.getRoots(), templateRevision]),
+    sourceRevision: () => {
+      const project = resources?.getCurrentProject();
+      // History, timestamps and scene hashes are session/editor facts, not resource bindings.
+      return JSON.stringify([
+        project ? [
+          project.rootPath, project.metadata.projectId,
+          project.metadata.assetRoots, project.metadata.embeddedLibraryMounts,
+        ] : null,
+        libraryRoots?.getRoots(),
+      ]);
+    },
   }), [templateCatalog, templateRevision, enabledTemplateKey, performanceCatalog, resources, libraryRoots]);
 }

@@ -171,6 +171,55 @@ describe('ActionInspector', () => {
     await waitFor(() => expect(testState.readModel).toHaveBeenLastCalledWith('models/summer.model3.json'));
   });
 
+  it('preserves companion edits made while a resource selection is being validated', async () => {
+    let document: CurrentSceneDocument = {
+      schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'pending-resource-selection',
+      meta: testState.defaultSemanticDocument.meta,
+      statements: [{
+        id: 'line', time: 1, type: 'dialogue',
+        params: { speakerId: 'sakiko', text: 'Hello', durationSeconds: 2 },
+        companions: [{
+          id: 'performance', type: 'characterPerformance', anchor: 'start', offset: 0,
+          params: { target: '$speaker', expression: 'smile' },
+        }],
+      }],
+    };
+    const inspector = () => {
+      const semanticSnapshot = readSemanticTimelineSnapshot({
+        getCurrentSceneDocumentSnapshot: () => document,
+        getCompiledSceneSnapshot: () => null,
+      });
+      return <ActionInspector
+        semanticSnapshot={semanticSnapshot}
+        sceneData={{ sceneId: document.sceneId, meta: document.meta, timeline: [] }}
+        selectedActionIds={{ line: true }} setSelectedIds={vi.fn()}
+        updateAction={vi.fn()} updateParam={vi.fn()} replaceSourceParams={vi.fn()}
+        deleteAction={vi.fn()} onClose={vi.fn()}
+      />;
+    };
+    const view = render(inspector());
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    const option = await screen.findByRole('option', { name: 'idle' });
+    let complete!: (data: { motions: string[]; expressions: string[] }) => void;
+    const pendingRead = new Promise<{ motions: string[]; expressions: string[] }>(resolve => { complete = resolve; });
+    testState.readModel.mockReturnValueOnce(pendingRead);
+    fireEvent.click(option);
+    await waitFor(() => expect(testState.readModel).toHaveLastReturnedWith(pendingRead));
+
+    document = structuredClone(document);
+    const performance = document.statements[0].companions![0];
+    if (performance.type !== 'characterPerformance') throw new Error('Expected performance companion');
+    performance.params.expression = 'angry';
+    view.rerender(inspector());
+    await act(async () => { complete({ motions: ['idle'], expressions: ['smile', 'angry'] }); });
+
+    expect(testState.semanticAuthoring.author).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: 'update-dialogue-companion',
+      locator: { statementId: 'line', companionId: 'performance' },
+      patch: { params: { target: '$speaker', expression: 'angry', motion: { kind: 'resource', key: 'idle' } } },
+    }));
+  });
+
   it.each(['blur', 'post'] as const)('selects arbitrary characters and environment layers for %s', async (effect) => {
     const document: CurrentSceneDocument = {
       schemaVersion: SCENE_SCHEMA_VERSION,

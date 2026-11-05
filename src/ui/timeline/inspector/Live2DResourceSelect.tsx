@@ -38,6 +38,8 @@ interface Live2DResourceSelectProps extends Omit<SearchableSelectProps, 'onPrevi
 
 export function Live2DResourceSelect({ charId, character, modelPath, kind, performanceCatalog, ...props }: Live2DResourceSelectProps) {
   const [selectionError, setSelectionError] = useState<string | null>(null);
+  const onChangeRef = useRef(props.onChange);
+  onChangeRef.current = props.onChange;
   const selectionAttempt = useRef(0);
   const invalidateSelection = useCallback(() => { selectionAttempt.current++; }, []);
   const [preview, setPreview] = useState<{ key: string; modelPath: string; playbackId: number } | null>(null);
@@ -102,7 +104,7 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
             if (attempt !== selectionAttempt.current) return;
             if (result.ok) {
               setSelectionError(null);
-              props.onChange(result.kind === 'motion' ? result.value.key : result.value);
+              onChangeRef.current(result.kind === 'motion' ? result.value.key : result.value);
             } else {
               const messages = { failed: '模型资源读取失败，请重新读取后选择。', unconfigured: '角色未配置模型。',
                 'target-mismatch': '角色或模型已变更，请重新选择。', unsupported: '当前创作链路不支持选择此资源。',
