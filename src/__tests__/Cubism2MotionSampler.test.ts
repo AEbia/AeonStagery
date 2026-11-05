@@ -308,7 +308,7 @@ describe('sampleCubism2MotionCurves', () => {
       fps: 2,
       durationSeconds: 2,
       fetchFile: async () => { throw new Error('read failed'); },
-    })).rejects.toMatchObject({ code: 'queue-evaluation-failed' });
+    })).rejects.toMatchObject({ code: 'motion-file-unavailable' });
   });
 
   it('keeps sampling when a legitimate motion skips a parameter on some frames', async () => {

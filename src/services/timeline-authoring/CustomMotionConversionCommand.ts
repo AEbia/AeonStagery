@@ -399,9 +399,11 @@ function wrapSamplingError(
   motionKey: string,
 ): CustomMotionConversionError {
   const message = error instanceof Error ? error.message : String(error);
+  const sourceMissing = error && typeof error === 'object' && 'code' in error
+    && (error.code === 'motion-not-found' || error.code === 'motion-file-unavailable');
   return new CustomMotionConversionError(
     `Sampling motion "${motionKey}" on character "${characterId}" failed: ${message}`,
-    'sampling-failed',
+    sourceMissing ? 'motion-source-unavailable' : 'sampling-failed',
     { characterId, motionKey },
   );
 }

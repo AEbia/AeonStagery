@@ -118,6 +118,39 @@ function deferred<T>() {
 }
 
 describe('CustomMotionConversionCommand', () => {
+  it.each(['declaration', 'file'] as const)('keeps custom tracks readable after deleting the source %s and refuses regeneration atomically', async (deleted) => {
+    const { store, coordinator, authoring } = makeHarness();
+    await coordinator.applyDocument(makeDocument());
+    const { model } = createCubismModelFixture();
+    model.internalModel.settings.motions = { wave: [{ File: 'wave.motion3.json' }] };
+    let sourceExists = true;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (!sourceExists) throw new Error('Source file deleted');
+      return { ok: true, arrayBuffer: async () => new TextEncoder().encode(JSON.stringify({
+        Meta: { Duration: 1 },
+        Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1, 10] }],
+      })).buffer };
+    }));
+    const handle = new CubismPixiLive2DAdapter().createModelHandle('alice', model);
+    try {
+      const command = new CustomMotionConversionCommand({ authoring,
+        sampleMotion: (_id, key, options) => handle.motion.sampleMotion(key, options) });
+      const request = { locator: { kind: 'statement' as const, statementId: 'perf-1' }, density: 'standard' as const, origin: 'timeline-editor' as const };
+      await command.convert(request);
+      if (deleted === 'declaration') model.internalModel.settings.motions = {};
+      else sourceExists = false;
+      const saved = sceneDocumentCodec.parseAndValidate(JSON.parse(JSON.stringify(store.getCurrentSceneDocumentSnapshot())));
+      await coordinator.applyDocument(saved);
+      const before = store.getCurrentSceneDocumentSnapshot();
+      await expect(command.convert(request)).rejects.toMatchObject({ code: 'motion-source-unavailable' });
+      expect(store.getCurrentSceneDocumentSnapshot()).toEqual(before);
+      expect(paramsOf(before, 'perf-1').motion).toMatchObject({ kind: 'custom', derivedFrom: { key: 'wave' } });
+    } finally {
+      handle.dispose({ mode: 'destroy' });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('converts a short Motion3 with inherited source fades and a longer track fade', async () => {
     const { coordinator, authoring } = makeHarness();
     await coordinator.applyDocument(makeDocument());
