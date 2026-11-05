@@ -16,7 +16,7 @@ import {
 } from '../services/project-agent-standalone/StandaloneProjectAgentEngine';
 import { createProjectAgentBenchmarkScene } from '../services/project-agent-benchmark/ProjectAgentBenchmarkFixture';
 import { sceneDocumentCodec } from '../services/semantic-scene';
-import type { DialogueImagePresentation } from '../api/types/semantic-scene';
+import { SCENE_SCHEMA_VERSION, type CurrentSceneDocument, type DialogueImagePresentation } from '../api/types/semantic-scene';
 import { projectMetadataCodec } from '../services/project/ProjectMetadataCodec';
 
 const PROVIDER: StandaloneAgentProviderConfig = {
@@ -246,6 +246,64 @@ describe('StandaloneProjectAgentEngine.open', () => {
 });
 
 describe('StandaloneProjectAgentEngine rounds', () => {
+  it('refreshes project exact descriptions and gates writes after querying the outfit model', async () => {
+    const scene: CurrentSceneDocument = { schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'test-scene', meta: {
+      title: 'Position scene', characters: [{ id: 'a', name: 'A', model: 'figure/base.model3.json', variants: [{ name: 'outfit', model: 'figure/outfit.model3.json' }] }],
+    }, statements: [
+      { id: 'enter', time: 0, type: 'characterPresence', params: { mode: 'enter', id: 'a', model: 'figure/base.model3.json', durationSeconds: 0 } },
+      { id: 'leave', time: 0.5, type: 'characterPresence', params: { mode: 'exit', id: 'a', durationSeconds: 0 } },
+      { id: 'switch', time: 1, type: 'characterPresence', params: { mode: 'enter', id: 'a', model: 'figure/outfit.model3.json', durationSeconds: 0 } },
+      { id: 'late', time: 2, type: 'characterPerformance', params: { target: 'a', blink: { enabled: true } } },
+    ] };
+    const project = trackTempProject(createTempProject({ sceneDocument: scene }));
+    fs.mkdirSync(path.join(project.dir, 'figure'));
+    for (const name of ['base', 'outfit']) fs.writeFileSync(path.join(project.dir, `figure/${name}.model3.json`), JSON.stringify({ Version: 3,
+      FileReferences: { Moc: 'm.moc3', Textures: [], Motions: { [`${name}Only`]: [{ File: 'm.motion3.json' }] } },
+    }));
+    const annotationPath = path.join(project.dir, 'template', 'acting', 'manifest.v2.json');
+    fs.mkdirSync(path.dirname(annotationPath), { recursive: true });
+    const saveAnnotation = (description: string) => fs.writeFileSync(annotationPath, JSON.stringify({ manifestSchemaVersion: 2,
+      template: { id: 'project.acting', name: 'Acting', version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+      performanceAnnotations: [{ schemaVersion: 1, id: 'exact', name: 'Exact', annotations: [{ id: 'outfit', kind: 'motion',
+        resource: { kind: 'modelEntry', model: 'figure/outfit.model3.json', key: 'outfitOnly' }, description }] }],
+    }));
+    saveAnnotation('Original outfit explanation');
+    const query = { characterId: 'a', purpose: 'apply', position: { kind: 'statement', statementId: 'late' } };
+    const scripted = createScriptedTransport([
+      () => assistantTools([{ name: 'readScene', arguments: {} }, { name: 'searchCharacterCapabilities', arguments: query }]),
+      () => { saveAnnotation('Revised outfit explanation'); return assistantTools([{ name: 'searchCharacterCapabilities', arguments: { ...query, offset: 1 } }]); },
+      () => assistantTools([{ name: 'searchCharacterCapabilities', arguments: query }]),
+      () => assistantTools([{ name: 'applyAuthoringTransaction', arguments: { version: 1, operations: [
+        { kind: 'moveSourceItem', statementId: 'late', time: 0 },
+        { kind: 'updateStatement', statementId: 'late', patch: { params: { motion: { kind: 'resource', key: 'outfitOnly' } } } },
+      ] } }]),
+      () => assistantTools([{ name: 'updateStatement', arguments: { statementId: 'late', patch: { params: { motion: { kind: 'resource', key: 'outfitOnly' } } } } }]),
+      () => assistantText('Complete'),
+    ]);
+    const requests: AiConversationRequest[] = [];
+    const transport: AiConversationTransport = { complete: async request => {
+      if (!isCapabilityProbe(request)) requests.push(structuredClone(request));
+      return scripted.complete(request);
+    } };
+    const engine = await StandaloneProjectAgentEngine.open({ projectDir: project.dir, sceneRelPath: project.sceneRelPath,
+      journalDirectory: path.join(project.dir, 'journal'), provider: PROVIDER, transport });
+    if (!(engine instanceof StandaloneProjectAgentEngine)) throw new Error(JSON.stringify(engine));
+    try {
+      const result = await engine.run('Update the late outfit motion');
+      expect(result.committedReceipts).toHaveLength(1);
+      const toolResults = requests.at(-1)!.messages.filter(message => message.role === 'tool').map(message => ({ name: message.name,
+        payload: message.content.find(block => block.type === 'json')?.value,
+      }));
+      expect(toolResults).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'searchCharacterCapabilities', payload: expect.objectContaining({ ok: true, data: expect.objectContaining({ entries: [expect.objectContaining({ model: 'figure/outfit.model3.json', description: 'Revised outfit explanation' })] }) }) }),
+        expect.objectContaining({ name: 'searchCharacterCapabilities', payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'pagination_changed' }) }) }),
+        expect.objectContaining({ name: 'applyAuthoringTransaction', payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'resource_validation_failed' }) }) }),
+      ]));
+      const saved = sceneDocumentCodec.parseAndValidate(readSceneDocument(project.dir, project.sceneRelPath));
+      expect(saved.statements.find(statement => statement.id === 'late')).toMatchObject({ time: 2, params: { target: 'a', motion: { kind: 'resource', key: 'outfitOnly' } } });
+    } finally { engine.close(); }
+  });
+
   it('uses the saved project image snapshot without loading its template package', async () => {
     const project = trackTempProject(createTempProject());
     const metadata = projectMetadataCodec.parseKnownProjection(JSON.parse(fs.readFileSync(project.projectFilePath, 'utf-8')));

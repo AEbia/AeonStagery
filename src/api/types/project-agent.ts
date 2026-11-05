@@ -1,3 +1,4 @@
+import type { Live2DPerformanceFileMetadata } from '../../services/live2d/Live2DPerformanceSources';
 import type { ResourceKind } from './project';
 import type { CurrentSceneMeta, StatementFamily } from './semantic-scene';
 import type {
@@ -432,8 +433,19 @@ export interface AgentInspectResourceArgs {
   readonly capabilityLimit?: number;
 }
 
+/** Source identities mirror authoring tools; host resolves insertion slots in the current snapshot. */
+export type AgentPerformancePosition =
+  | { readonly kind: 'statement'; readonly statementId: string }
+  | { readonly kind: 'companion'; readonly statementId: string; readonly companionId: string }
+  | { readonly kind: 'insert-statement'; readonly beforeStatementId?: string; readonly time: number; readonly target: string }
+  | { readonly kind: 'insert-companion'; readonly statementId: string; readonly beforeCompanionId?: string; readonly anchor: 'start' | 'end'; readonly offset: number; readonly target: string };
+
 export interface AgentSearchCharacterCapabilitiesArgs {
   readonly characterId: string;
+  readonly purpose?: 'browse' | 'apply';
+  readonly position?: AgentPerformancePosition;
+  readonly includeFileMetadata?: boolean;
+  readonly models?: readonly string[];
   readonly kind?: 'motion' | 'expression';
   /** Plain text searches keys/descriptions; * / ? switches to a whole-key glob. */
   readonly text?: string;
@@ -441,10 +453,30 @@ export interface AgentSearchCharacterCapabilitiesArgs {
   readonly limit?: number;
 }
 
+export interface AgentResolvedPerformancePosition {
+  readonly time: number;
+  readonly statementOrder: number;
+  readonly companionOrder: number;
+  readonly characterId: string;
+  readonly model: string | null;
+  readonly speakerId?: string;
+}
+
 export interface AgentCharacterCapabilitiesResult extends AgentPaginationMeta {
+  readonly position?: AgentResolvedPerformancePosition;
+  readonly revision?: string;
+  readonly status?: string;
+  readonly diagnostics?: readonly { readonly code: string; readonly message: string }[];
   readonly entries: readonly {
     readonly kind: 'motion' | 'expression';
     readonly key: string;
+    readonly value?: string | { readonly kind: 'resource'; readonly key: string };
+    readonly model?: string;
+    readonly source?: 'externalFile';
+    readonly provenance?: readonly { readonly namespace: string; readonly ownerId?: string; readonly outfitId?: string }[];
+    readonly metadata?: Live2DPerformanceFileMetadata;
+    readonly applicationStatus?: 'unsupported';
+    readonly status?: 'selectable' | 'target-mismatch' | 'unsupported' | 'failed' | 'discovered';
     readonly description?: string;
   }[];
 }

@@ -360,12 +360,26 @@ export class ProjectAgentToolRegistry {
     );
     this.register(
       'searchCharacterCapabilities',
-      'Find valid motion/expression keys and profile descriptions for a current-scene character. Filter by text (key or description) and kind; 30 entries by default, at most 100 and 16 KB. Follow nextOffset only when more candidates are needed. Other-character namespaces declared by the model remain valid.',
+      'Browse motion/expression resources with model sources, status and descriptions, or use purpose apply with position to get only values writable on its active model. Browsing keys do not authorize writes at any position. Filter by text (key or description) and kind; 30 entries by default, at most 100 and 16 KB. Follow nextOffset only when more candidates are needed. Other-character namespaces declared by the model remain valid.',
       true,
       {
         type: 'object', additionalProperties: false, required: ['characterId'],
         properties: {
           characterId: { type: 'string' },
+          includeFileMetadata: { type: 'boolean', description: 'Read optional motion/expression technical metadata; listing leaves files unread.' },
+          purpose: { type: 'string', enum: ['browse', 'apply'], description: 'Browse model resources or query writable values at an exact position. Apply requires position; models only filters browsing.' },
+          position: {
+            type: 'object', additionalProperties: false, required: ['kind'],
+            description: 'Existing statement or companion identities, or the same before identities/time/target/anchor/offset as the planned insertion. Omitted before identity appends in canonical array order. Companion target $speaker resolves from its parent dialogue.',
+            properties: {
+              kind: { type: 'string', enum: ['statement', 'companion', 'insert-statement', 'insert-companion'] },
+              statementId: { type: 'string' }, companionId: { type: 'string' },
+              beforeStatementId: { type: 'string' }, beforeCompanionId: { type: 'string' },
+              time: { type: 'number', minimum: 0 }, target: { type: 'string' },
+              anchor: { type: 'string', enum: ['start', 'end'] }, offset: { type: 'number' },
+            },
+          },
+          models: { type: 'array', items: { type: 'string' }, description: 'Optional exact model references to narrow browsing.' },
           kind: { type: 'string', enum: ['motion', 'expression'] },
           text: { type: 'string', description: 'Case-insensitive substring in key or description. With * or ?, match the whole key only (* any string including /, ? one character). Example: mygo/anon/*angry*_live_01. Filtering happens before pagination.' },
           offset: { type: 'integer', minimum: 0 },

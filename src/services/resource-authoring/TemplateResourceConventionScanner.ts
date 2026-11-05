@@ -1,6 +1,7 @@
 import type { IFileAccess } from '../io/IFileAccess';
 import type { LoadedTemplatePackage, TemplateResourceConvention } from '../template-package/TemplatePackageManifest';
 import { ResourceIndex } from './ResourceIndex';
+import { performanceFileKind } from './PerformanceFileKinds';
 import { listResourceFiles } from './ResourceFileScanner';
 import type { ResourceCandidateSource, ResourceKind } from './ResourceAuthoringTypes';
 
@@ -13,13 +14,16 @@ export class TemplateResourceConventionScanner {
 
   async addPackage(index: ResourceIndex, templatePackage: LoadedTemplatePackage): Promise<void> {
     const conventions = templatePackage.manifest.resourceConventions;
-    if (!conventions) return;
     const assetRootName = templatePackage.manifest.assets?.root ?? 'assets';
     const assetRoot = await this.fileAccess.join(templatePackage.source.packageRoot, assetRootName);
     const cacheKey = `${templatePackage.source.packageRoot}\0${assetRootName}`;
     const files = await this.cachedFiles(cacheKey, assetRoot);
     const namespace = templatePackage.manifest.template.id;
-    for (const [kind, convention] of Object.entries(conventions) as Array<[ResourceKind, TemplateResourceConvention]>) {
+    for (const file of files) {
+      const key = performanceFileKind(file);
+      if (key) index.add({ key, namespace, portablePath: file, source: 'convention' });
+    }
+    for (const [kind, convention] of Object.entries(conventions ?? {}) as Array<[ResourceKind, TemplateResourceConvention]>) {
       for (const pattern of convention.patterns) {
         const matcher = compileConventionPattern(pattern, convention);
         for (const file of files) {

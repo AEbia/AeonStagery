@@ -13,7 +13,7 @@ AeonStagery 文档按“当前上下文、架构决策、能力参考、模板�
 - [Accepted ADRs](adr/)
 - [KSM decision index](ksm-adr/README.md)
 - [KSM deferred work](ksm-adr/TODO.md)
-- [Live2D performance catalog unification proposal](adr/0039-live2d-performance-catalog.md) — current-code audit and proposed non-playback unification; KSM-0004/0005 are outdated historical drafts.
+- [Live2D performance catalog](adr/0039-live2d-performance-catalog.md) — accepted non-playback catalog shared by Inspector, AI, Agent, and diagnostics; exact annotations use [ADR-0040](adr/0040-performance-annotation-artifact.md). KSM-0004/0005 remain historical drafts.
 
 ## Reference
 

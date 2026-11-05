@@ -1,3 +1,4 @@
+import { CompatiblePerformanceAnnotationSession, parsePerformanceAnnotationDocument, type PerformanceAnnotationDocument, type PerformanceAnnotation } from '../live2d/PerformanceAnnotations';
 import type { IFileAccess } from '../io/IFileAccess';
 import { PERFORMANCE_PROFILE_SCHEMA_VERSION } from '../ai-authoring/performance/PerformanceProfileTypes';
 import { parsePerformanceProfileDocument } from '../ai-authoring/performance/PerformanceProfileValidation';
@@ -52,7 +53,18 @@ export interface SavePerformanceProfileTemplateResult {
   readonly draft: PerformanceProfileTemplateDraft;
 }
 
+export interface EditablePerformanceAnnotationTarget {
+  readonly templateId: string;
+  readonly templateName: string;
+  readonly scope: 'project' | 'user';
+  readonly document: PerformanceAnnotationDocument;
+}
+export interface PerformanceAnnotationTemplateDraft extends EditablePerformanceAnnotationTarget {}
+
 export interface TemplatePerformanceProfileAuthoringOptions {
+  readonly selectAnnotationExportPath?: () => Promise<string | null>;
+  readonly getProjectRoot?: () => string | null;
+  readonly listAnnotationResources?: () => Promise<readonly { readonly kind: PerformanceAnnotation['kind']; readonly resource: PerformanceAnnotation['resource']; readonly label: string; readonly resourceNamespace?: string }[]>;
   readonly getAuthoringRoot?: () => Promise<string | null>;
 }
 
@@ -106,6 +118,73 @@ export class TemplatePerformanceProfileAuthoringService {
     private readonly catalog: TemplatePackageCatalog,
     private readonly options: TemplatePerformanceProfileAuthoringOptions = {},
   ) {}
+
+  listAnnotationTargets(packages: readonly LoadedTemplatePackage[] = this.catalog.getPackages()): EditablePerformanceAnnotationTarget[] {
+    return createTemplatePackageView([...packages]).packages.flatMap(pkg => (pkg.manifest.performanceAnnotations ?? []).map(document => ({
+      templateId: pkg.manifest.template.id, templateName: pkg.manifest.template.name,
+      scope: pkg.source.scope === 'project' ? 'project' as const : 'user' as const,
+      document: structuredClone(document),
+    })));
+  }
+
+  async listAnnotationResources() { return this.options.listAnnotationResources?.() ?? []; }
+  canSaveProjectAnnotations(): boolean { return !!this.options.getProjectRoot?.(); }
+
+  createAnnotationDraft(scope: 'project' | 'user' = 'user'): PerformanceAnnotationTemplateDraft {
+    const id = `performance.annotations.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    return { templateId: id, templateName: '资源表演说明', scope, document: { schemaVersion: 1, id: `${id}.annotations`, name: '资源表演说明', annotations: [] } };
+  }
+
+  async saveAnnotations(input: { readonly draft: PerformanceAnnotationTemplateDraft; readonly originalTemplateId?: string; readonly sourceDocument?: PerformanceAnnotationDocument }): Promise<PerformanceAnnotationTemplateDraft> {
+    if (!this.fileAccess.replaceFile) throw new Error('资源说明编辑仅在桌面应用中可用。');
+    const { draft } = input;
+    assertSafeId(draft.templateId, '模板 ID');
+    const parsed = parsePerformanceAnnotationDocument(draft.document);
+    const session = new CompatiblePerformanceAnnotationSession(input.sourceDocument ?? draft.document);
+    const source = session.serialize(parsed);
+    const sourceTemplate = input.originalTemplateId ? this.getEffectiveTemplatePackage(input.originalTemplateId) : undefined;
+    if (input.originalTemplateId && !sourceTemplate) throw new Error('说明模板已被移除，请重新选择。');
+    if (sourceTemplate && input.sourceDocument) {
+      const current = sourceTemplate.manifest.performanceAnnotations?.find(document => document.id === input.sourceDocument?.id);
+      if (JSON.stringify(current) !== JSON.stringify(input.sourceDocument)) throw new Error('资源说明已在其他位置发生变化，请重新载入后再保存。');
+    }
+    if (input.originalTemplateId && draft.templateId !== input.originalTemplateId) throw new Error('已有模板的 ID 不能修改。');
+    let destination: { packageRoot: string; manifestPath: string };
+    if (draft.scope === 'project') {
+      const root = this.options.getProjectRoot?.();
+      if (!root) throw new Error('打开项目后即可保存项目说明。');
+      const packageRoot = sourceTemplate?.source.scope === 'project' ? sourceTemplate.source.packageRoot : await this.fileAccess.join(root, 'template', draft.templateId);
+      destination = { packageRoot, manifestPath: await this.fileAccess.join(packageRoot, TEMPLATE_PACKAGE_MANIFEST_FILE) };
+    } else destination = await this.resolveDestination(draft.templateId, sourceTemplate);
+    await this.fileAccess.ensureDir(destination.packageRoot);
+    const existing = await this.readAuthoredManifest(destination.manifestPath);
+    const base = existing ?? (sourceTemplate ? structuredClone(sourceTemplate.manifest) as unknown as JsonRecord : {});
+    const template = base.template && typeof base.template === 'object' ? base.template as JsonRecord : {};
+    const documents = Array.isArray(base.performanceAnnotations) ? base.performanceAnnotations : [];
+    const manifest = { ...base, manifestSchemaVersion: 2,
+      template: { ...template, id: draft.templateId, name: draft.templateName.trim() || parsed.name, version: template.version ?? '1.0.0', compatibility: { ...(typeof template.compatibility === 'object' ? template.compatibility : {}), sceneSchemaVersion: 5 } },
+      performanceAnnotations: [...documents.filter(value => !value || typeof value !== 'object' || (value as JsonRecord).id !== parsed.id), source],
+    };
+    parseTemplatePackageManifest(manifest);
+    await this.writeAtomically(destination.manifestPath, JSON.stringify(manifest, null, 2));
+    await this.catalog.refresh();
+    return { ...draft, document: source as unknown as PerformanceAnnotationDocument };
+  }
+
+  /** A profile-only manifest is a complete distributable package, with no resource copies. */
+  exportAnnotations(draft: PerformanceAnnotationTemplateDraft, sourceDocument?: PerformanceAnnotationDocument): string {
+    const document = new CompatiblePerformanceAnnotationSession(sourceDocument ?? draft.document).serialize(draft.document);
+    return JSON.stringify({ manifestSchemaVersion: 2,
+      template: { id: draft.templateId, name: draft.templateName, version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+      performanceAnnotations: [document],
+    }, null, 2);
+  }
+
+  async exportAnnotationFile(draft: PerformanceAnnotationTemplateDraft, sourceDocument?: PerformanceAnnotationDocument): Promise<void> {
+    const content = this.exportAnnotations(draft, sourceDocument);
+    const path = await (this.options.selectAnnotationExportPath?.() ?? this.fileAccess.showSaveDialog());
+    if (path) await this.fileAccess.writeFile(path, `${content}\n`);
+  }
 
   listTargets(packages: readonly LoadedTemplatePackage[] = this.catalog.getPackages()): EditablePerformanceProfileTarget[] {
     const effectivePackages = createTemplatePackageView([...packages]).packages;

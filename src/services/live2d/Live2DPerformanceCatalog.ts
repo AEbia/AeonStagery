@@ -1,6 +1,8 @@
+import type { PerformanceAnnotation, PerformanceAnnotationSource } from './PerformanceAnnotations';
 import type { CharacterMotionOutput } from '../../api/types/semantic-scene';
 import type { PerformanceProfileProvider } from '../ai-authoring/performance/PerformanceProfileProvider';
 import type { PerformanceProfileDiagnostic } from '../ai-authoring/performance/PerformanceProfileTypes';
+import type { ExternalPerformanceCatalogEntry, ExternalPerformanceDiscoveryResult } from './ExternalPerformanceFiles';
 import type { IFileAccess } from '../io/IFileAccess';
 import { Live2DPerformanceSourceReader } from './Live2DPerformanceSourceReader';
 import type { Live2DPerformanceIdentity, Live2DPerformanceReadResult, Live2DPerformanceSource } from './Live2DPerformanceSources';
@@ -11,6 +13,10 @@ export interface PerformanceCatalogAnnotation {
   readonly profileId: string;
   readonly templateId?: string;
   readonly description?: string;
+  readonly annotationId?: string;
+  readonly scope?: 'project' | 'template';
+  readonly namespace?: string;
+  readonly resourceNamespace?: string;
 }
 
 export interface PerformanceCatalogEntry extends Live2DPerformanceSource {
@@ -19,12 +25,13 @@ export interface PerformanceCatalogEntry extends Live2DPerformanceSource {
 }
 
 export interface PerformanceCatalogDiagnostic {
-  readonly code: PerformanceProfileDiagnostic['code'] | 'profile-model-unconfigured' | 'profile-model-failed';
+  readonly code: PerformanceProfileDiagnostic['code'] | 'profile-model-unconfigured' | 'profile-model-failed' | 'annotation-conflict' | 'annotation-unresolved';
   readonly characterId?: string;
   readonly profileId?: string;
   readonly model?: string;
   readonly key?: string;
   readonly kind?: Live2DPerformanceIdentity['kind'];
+  readonly annotations?: readonly PerformanceCatalogAnnotation[];
   readonly message: string;
 }
 
@@ -38,6 +45,7 @@ export interface PerformanceCatalogQuery {
   /** Project/mount bindings and enabled template order, even when no profile matches. */
   readonly sourceRevision?: string;
   readonly includeFileMetadata?: boolean;
+  readonly annotationSources?: readonly PerformanceAnnotationSource[];
 }
 
 export interface PerformanceCatalogSnapshot {
@@ -46,6 +54,9 @@ export interface PerformanceCatalogSnapshot {
   readonly status: 'ready' | 'unconfigured' | 'failed' | 'target-mismatch';
   readonly entries: readonly PerformanceCatalogEntry[];
   readonly reads: readonly Live2DPerformanceReadResult[];
+  readonly externalFiles: readonly ExternalPerformanceCatalogEntry[];
+  readonly unresolvedAnnotations?: readonly { readonly annotation: PerformanceAnnotation; readonly source: Omit<PerformanceAnnotationSource, 'document'>; readonly status: 'unresolved' }[];
+  readonly externalDiagnostics: ExternalPerformanceDiscoveryResult['diagnostics'];
   readonly diagnostics: readonly PerformanceCatalogDiagnostic[];
 }
 
@@ -61,6 +72,12 @@ export type PerformanceSelectionResult =
 
 function identityKey(identity: Live2DPerformanceIdentity): string {
   return JSON.stringify([identity.model, identity.kind, identity.key]);
+}
+
+function annotationKey(kind: PerformanceAnnotation['kind'], resource: PerformanceAnnotation['resource']): string {
+  return resource.kind === 'modelEntry'
+    ? identityKey({ model: resource.model, kind, key: resource.key })
+    : `external:${JSON.stringify([kind, resource.file])}`;
 }
 
 /** Own cloned facts; freezing a read model must never freeze its input document/profile. */
@@ -87,6 +104,7 @@ export class Live2DPerformanceCatalog {
   constructor(
     private readonly fileAccess: Pick<IFileAccess, 'readFile' | 'stat'>,
     private readonly resolveForRead: (reference: string) => Promise<string>,
+    private readonly discoverExternalFiles?: (includeFileMetadata: boolean) => Promise<ExternalPerformanceDiscoveryResult>,
   ) {}
 
   async query(input: PerformanceCatalogQuery): Promise<PerformanceCatalogSnapshot> {
@@ -114,6 +132,7 @@ export class Live2DPerformanceCatalog {
     };
     const activeRead = activeModel ? await read(activeModel) : undefined;
     const annotations = new Map<string, PerformanceCatalogAnnotation[]>();
+    const exactSources = input.annotationSources ?? input.profileProvider?.listAnnotations?.() ?? [];
     const matches = characters.map((character) => ({
       character,
       resolution: input.profileProvider?.resolveCharacter(character),
@@ -153,8 +172,32 @@ export class Live2DPerformanceCatalog {
         }
       }
     }
+    const exact = new Map<string, PerformanceCatalogAnnotation[]>();
+    for (const source of exactSources) {
+      for (const annotation of source.document.annotations) {
+        const resource = annotation.resource;
+        if (resource.kind === 'modelEntry') {
+          const result = await read(resource.model);
+          const present = result.entries.some(entry => entry.identity.kind === annotation.kind && entry.identity.key === resource.key && entry.identity.model === resource.model);
+          if (input.purpose !== 'browse' && (!present || result.status !== 'ready')) diagnostics.push({ code: 'annotation-unresolved', model: resource.model, key: resource.key, kind: annotation.kind,
+            message: `资源说明保留为草稿，资源尚未解析：${resource.model} · ${resource.key}` });
+        }
+        const id = annotationKey(annotation.kind, resource);
+        const list = exact.get(id) ?? [];
+        list.push({ characterId: '', profileId: source.document.id, annotationId: annotation.id, templateId: source.templateId,
+          scope: source.scope, namespace: source.namespace, resourceNamespace: annotation.resourceNamespace, description: annotation.description });
+        exact.set(id, list);
+      }
+    }
+    for (const [id, candidates] of exact) {
+      const winning = candidates.some(item => item.scope === 'project') ? candidates.filter(item => item.scope === 'project') : candidates;
+      if (new Set(winning.map(item => item.description)).size > 1) {
+        diagnostics.push({ code: 'annotation-conflict', annotations: winning, message: `同级资源说明冲突：${id}` });
+        annotations.set(id, []);
+      } else annotations.set(id, winning);
+    }
     const displayedReads = input.purpose === 'browse'
-      ? await Promise.all([...new Set([...(input.models ?? []), ...characters.flatMap((character) => character.model ? [character.model] : []), ...(activeModel ? [activeModel] : [])])].map(read))
+      ? await Promise.all([...new Set([...(input.models ?? []), ...characters.flatMap((character) => character.model ? [character.model] : []), ...(activeModel ? [activeModel] : []), ...exactSources.flatMap(source => source.document.annotations.flatMap(annotation => annotation.resource.kind === 'modelEntry' ? [annotation.resource.model] : []))])].map(read))
       : activeRead ? [activeRead] : [];
     const entries: PerformanceCatalogEntry[] = [];
     const seen = new Set<string>();
@@ -171,6 +214,23 @@ export class Live2DPerformanceCatalog {
             : !primary || !resource.identity.key.trim() ? 'unsupported' : 'selectable' });
       }
     }
+    const external = input.purpose === 'browse' && this.discoverExternalFiles
+      ? await this.discoverExternalFiles(input.includeFileMetadata ?? false) : { entries: [], diagnostics: [] };
+    const externalFiles = external.entries.filter(entry => !input.kind || entry.identity.kind === input.kind).map(entry => ({
+      ...entry, annotations: annotations.get(annotationKey(entry.identity.kind, { kind: 'externalFile', file: entry.identity.reference })) ?? [],
+    }));
+    const unresolvedAnnotations = exactSources.flatMap(source => source.document.annotations.flatMap(annotation => {
+      const resource = annotation.resource;
+      const resolved = resource.kind === 'modelEntry'
+        ? entries.some(entry => entry.identity.model === resource.model && entry.identity.key === resource.key && entry.identity.kind === annotation.kind && entry.status !== 'failed')
+        : externalFiles.some(entry => entry.identity.reference === resource.file && entry.identity.kind === annotation.kind && entry.status !== 'failed');
+      if (resolved) return [];
+      // Apply-only queries do not enumerate external discovery or other models.
+      if (input.purpose !== 'browse') return [];
+      diagnostics.push({ code: 'annotation-unresolved', kind: annotation.kind,
+        message: `资源说明保留为草稿，资源尚未解析：${resource.kind === 'modelEntry' ? `${resource.model} · ${resource.key}` : resource.file}` });
+      return [{ annotation, source: { scope: source.scope, templateId: source.templateId, namespace: source.namespace }, status: 'unresolved' as const }];
+    }));
     const reads = await Promise.all(pending.values());
     const status = !position.ok ? 'target-mismatch' : activeRead?.status ?? 'unconfigured';
     // Each entry shares its model declaration. Hash each file once instead of
@@ -179,9 +239,9 @@ export class Live2DPerformanceCatalog {
       result.models.map(model => [model.model, model.resolvedPath, model.composition]),
       result.entries.map(entry => entry.identity)]);
     return immutable({
-      status, position, entries, reads, diagnostics,
+      status, position, entries, reads, diagnostics, externalFiles, unresolvedAnnotations, externalDiagnostics: external.diagnostics,
       revision: revisionOf([input.sourceRevision, input.locator, input.context.bindingRevision, input.purpose, input.kind,
-        input.profileProvider?.version, input.profileProvider?.listProfiles(), matches, readRevisions,
+        external, input.models, input.profileProvider?.version, input.profileProvider?.listProfiles(), exactSources, matches, readRevisions,
         versions.sort((left, right) => left.path.localeCompare(right.path))]),
     });
   }
@@ -189,8 +249,8 @@ export class Live2DPerformanceCatalog {
   resolveSelection(snapshot: PerformanceCatalogSnapshot, selection: PerformanceCatalogSelection): PerformanceSelectionResult {
     const failure = (reason: Extract<PerformanceSelectionResult, { ok: false }>['reason']): PerformanceSelectionResult =>
       ({ ok: false, reason, revision: snapshot.revision });
-    if (snapshot.status !== 'ready') return failure(snapshot.status);
     if (selection.kind === 'externalFile') return failure('unsupported');
+    if (snapshot.status !== 'ready') return failure(snapshot.status);
     const candidates = snapshot.entries.filter((entry) => selection.kind === 'modelEntry'
       ? identityKey(entry.identity) === identityKey(selection.identity)
       : entry.identity.kind === selection.resourceKind && entry.identity.key === selection.key);

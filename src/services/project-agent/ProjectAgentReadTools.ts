@@ -44,7 +44,7 @@ import type { ProjectAgentTaskState } from './ProjectAgentTaskState';
 import { ProjectAgentSourceIdentityFacade } from './ProjectAgentSourceIdentity';
 import type { ProjectAgentPerformanceCatalogResolver } from './ProjectAgentPerformanceCatalog';
 import { projectPerformanceCapabilityCatalogForAgent } from './ProjectAgentPerformanceCatalog';
-import { normalizeCapabilityQuery, takeCapabilityPage } from './ProjectAgentCapabilityQueries';
+import { MAX_AGENT_CAPABILITY_PAGE_BYTES, normalizeCapabilityQuery, takeCapabilityPage } from './ProjectAgentCapabilityQueries';
 
 const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 200;
@@ -84,6 +84,7 @@ export class ProjectAgentReadTools {
   private readonly imageAvailable: boolean;
   private readonly imageCache?: ProjectAgentImageSessionCache;
   private performanceCatalog?: ProjectAgentPerformanceCatalogResolver;
+  private capabilityQueryIdentity?: string;
 
   setPerformanceCatalogResolver(resolver: ProjectAgentPerformanceCatalogResolver | undefined): void {
     this.performanceCatalog = resolver;
@@ -598,33 +599,47 @@ export class ProjectAgentReadTools {
     args: AgentSearchCharacterCapabilitiesArgs,
   ): Promise<AgentToolResult<ProjectAgentToolResultByName['searchCharacterCapabilities']>> {
     if (!args || typeof args.characterId !== 'string' || !args.characterId.trim()
-      || (args.kind !== undefined && args.kind !== 'motion' && args.kind !== 'expression')) {
+      || (args.kind !== undefined && args.kind !== 'motion' && args.kind !== 'expression')
+      || (args.includeFileMetadata !== undefined && typeof args.includeFileMetadata !== 'boolean')
+      || (args.purpose !== undefined && args.purpose !== 'browse' && args.purpose !== 'apply')
+      || (args.models !== undefined && (!Array.isArray(args.models) || args.models.some(model => typeof model !== 'string')))) {
       return toolFail({ code: 'invalid_arguments', message: 'Provide characterId and optional kind: motion | expression', retryable: false });
     }
     const query = normalizeCapabilityQuery(args);
     if (!query.ok) return toolFail(query.error);
     const resolver = this.performanceCatalog;
     if (!resolver) return toolFail({ code: 'not_found', message: 'Character capabilities are unavailable; inspect the model resource instead', retryable: false });
-    const resolved = await this.safePortCall(() => resolver.resolve(), 'Character capabilities could not be read');
+    const resolved = await this.safePortCall(() => resolver.resolve(args), 'Character capabilities could not be read');
     if (!resolved.ok) return toolFail(resolved.error);
-    if (!resolved.value.ok) return toolFail({ code: 'not_found', message: 'Character capabilities could not be resolved', retryable: false });
-    const character = projectPerformanceCapabilityCatalogForAgent(resolved.value.value.catalog)
-      .characters.find((entry) => entry.characterId === args.characterId);
+    if (!resolved.value.ok) return toolFail({ code: resolved.value.code === 'performance_position_unresolved' ? 'invalid_arguments' : 'not_found', message: resolved.value.message, retryable: false, diagnostics: resolved.value.reason ? [{ code: resolved.value.reason, message: resolved.value.message }] : [] });
+    if (args.purpose === 'apply' && resolved.value.value.catalog.version !== 2) {
+      return toolFail({ code: 'invalid_arguments', message: 'This host only provides fixed-model browsing; position queries are unavailable', retryable: false,
+        diagnostics: [{ code: 'performance_position_unsupported', message: 'A position-aware shared catalog is required' }] });
+    }
+    const projection = projectPerformanceCapabilityCatalogForAgent(resolved.value.value.catalog);
+    const character = projection.characters.find((entry) => entry.characterId === args.characterId);
     if (!character) return toolFail({ code: 'not_found', message: 'Character is not in the current scene catalog', retryable: false });
     const entries = [
       ...character.motions.map((entry) => ({ ...entry, kind: 'motion' as const })),
       ...character.expressions.map((entry) => ({ ...entry, kind: 'expression' as const })),
+      ...(!args.models?.length && args.purpose !== 'apply' ? projection.externalFiles ?? [] : []),
     ].filter((entry) => (!args.kind || entry.kind === args.kind)
       && query.matches(entry))
       .map((entry) => ({ ...entry, ...(entry.description ? { description: entry.description.slice(0, 512) } : {}) }));
-    const changed = this.checkCapabilityRevision(
-      stableQueryKey('searchCharacterCapabilities', { characterId: args.characterId, kind: args.kind ?? '', text: query.text }),
-      entries, query.offset,
-    );
-    if (changed) return toolFail(changed);
-    const selected = takeCapabilityPage(entries, query);
+    const queryKey = stableQueryKey('searchCharacterCapabilities', { characterId: args.characterId, purpose: args.purpose ?? 'browse', position: args.position ?? null, models: [...(args.models ?? [])].sort(), includeFileMetadata: args.includeFileMetadata ?? false, kind: args.kind ?? '', text: query.text });
+    const revision = resolved.value.value.fingerprint;
+    if (query.offset > 0 && this.capabilityQueryIdentity !== queryKey
+      || this.taskState.checkPaginationRevision(queryKey, revision, query.offset) === 'changed') {
+      return toolFail({ code: 'pagination_changed', message: 'Capability query changed; restart from offset 0', retryable: true, suggestedAction: 'retry_from_offset_zero' });
+    }
+    this.capabilityQueryIdentity = queryKey;
+    const metadata = { position: character.position, revision: hashEntries([resolved.value.value.fingerprint]), status: character.status,
+      diagnostics: resolved.value.value.catalog.diagnostics.slice(0, 10).map(item => ({ code: item.code.slice(0, 100), message: item.message.slice(0, 200) })) };
+    const reservedBytes = 512 + new TextEncoder().encode(JSON.stringify(metadata)).byteLength;
+    if (reservedBytes > MAX_AGENT_CAPABILITY_PAGE_BYTES) return toolFail({ code: 'result_too_large', message: 'Capability position metadata exceeds the safe page capacity', retryable: false });
+    const selected = takeCapabilityPage(entries, { ...query, reservedBytes });
     if (!selected.ok) return toolFail(selected.error);
-    return toolOk({ entries: selected.entries, ...selected.page }, selected.page);
+    return toolOk({ entries: selected.entries, ...selected.page, ...metadata }, selected.page);
   }
 
   private checkCapabilityRevision(queryKey: string, entries: readonly unknown[], offset: number): AgentToolError | null {

@@ -101,6 +101,9 @@ import {
   resolveProjectAgentModelSelection,
 } from '../services/ai-conversation/ProjectAgentCapabilities';
 import { createEditorProjectAgentService } from '../services/project-agent-service/createEditorProjectAgentService';
+import { createModelCapabilityPort } from '../services/ai-authoring/ModelCapabilityPort';
+import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
+import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
 import { createProjectAgentPerformanceCatalogResolver } from '../services/project-agent-service/ProjectAgentPerformanceCatalogResolver';
 import { runProjectAgentSceneValidation } from '../services/project-agent-service/ProjectAgentSceneValidation';
 import { createProjectAgentAuthoringGate } from '../services/project-agent-service/ProjectAgentAuthoringGate';
@@ -340,6 +343,25 @@ export function bootstrap(options?: {
     fileAccess,
     templatePackageCatalog,
     {
+      selectAnnotationExportPath: electronCapability ? async () => {
+        const result = await electronCapability.dialog.showSave({ title: '导出资源说明模板', defaultPath: 'manifest.v2.json', filters: [{ name: '模板 manifest', extensions: ['json'] }] });
+        return result.canceled ? null : result.filePath ?? null;
+      } : undefined,
+      getProjectRoot: () => projectSession.getCurrentProject()?.rootPath ?? null,
+      listAnnotationResources: async () => {
+        const document = documentStore.getCurrentSceneDocumentSnapshot();
+        if (!document) return [];
+        const characters = document.meta.characters ?? [];
+        const context = new PerformanceSceneContext(document);
+        const catalog = new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include));
+        const models = characters.flatMap(character => [character.model, ...(character.variants ?? []).map(variant => variant.model)]).filter((model): model is string => !!model);
+        const snapshot = await catalog.query({ context, purpose: 'browse', models, locator: { kind: 'insert-statement', statementIndex: document.statements.length, time: 0, target: characters[0]?.id ?? '' } });
+        if (snapshot.reads.some(read => read.status === 'failed')) throw new Error(snapshot.reads.flatMap(read => read.diagnostics.map(item => item.message)).join('；'));
+        return [
+          ...snapshot.entries.map(entry => ({ kind: entry.identity.kind, resource: { kind: 'modelEntry' as const, model: entry.identity.model, key: entry.identity.key }, label: `${entry.identity.model} · ${entry.identity.kind} · ${entry.identity.key}` })),
+          ...snapshot.externalFiles.map(entry => ({ kind: entry.identity.kind, resource: { kind: 'externalFile' as const, file: entry.identity.reference }, label: `独立文件 · ${entry.identity.kind} · ${entry.identity.reference}`, resourceNamespace: entry.declarations[0]?.namespace })),
+        ];
+      },
       getAuthoringRoot: electronCapability
         ? () => electronCapability.app.getUserDataPath()
         : undefined,
@@ -565,6 +587,21 @@ export function bootstrap(options?: {
     getProject: () => projectSession.getCurrentProject(),
     getExternalMounts: () => settingsManager.get('externalLibraryMounts') ?? [],
   });
+  const projectAgentPerformanceCatalog = new Live2DPerformanceCatalog(fileAccess,
+    reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include));
+  const projectAgentPerformanceProfiles = createLazyPerformanceProfileProvider(() =>
+    createPerformanceProfileProviderFromTemplatePackages(templatePackageCatalog.getPackages(),
+      projectSession.getCurrentProject()?.metadata.templates?.enabledTemplateIds));
+  const projectAgentPerformanceRevision = () => JSON.stringify([
+    projectSession.getCurrentProject()?.rootPath,
+    projectSession.getCurrentProject()?.metadata.projectId, projectSession.getCurrentProject()?.metadata.assetRoots,
+    projectSession.getCurrentProject()?.metadata.embeddedLibraryMounts,
+    settingsManager.get('externalLibraryMounts'), settingsManager.get('projectExternalLibraryBindings'),
+    projectSession.getCurrentProject()?.metadata.templates?.enabledTemplateIds,
+  ]);
+  const projectAgentPerformanceCapabilities = createModelCapabilityPort(projectAgentPerformanceCatalog, () => ({
+    profileProvider: projectAgentPerformanceProfiles, sourceRevision: projectAgentPerformanceRevision(),
+  }));
   const projectAgentReadPorts: ProjectAgentReadPorts = {
     overview: createProjectAgentOverviewPort({
       getSource: (): ProjectAgentOverviewSource => {
@@ -620,6 +657,7 @@ export function bootstrap(options?: {
       validate: createProjectAgentAuthoringGate({
         validateStructure: runProjectAgentSceneValidation,
         inspectResource: projectAgentResourcePorts.resourceInspect.inspectResource,
+        performanceCapabilities: projectAgentPerformanceCapabilities,
       }),
     },
     authoring: {
@@ -672,47 +710,12 @@ export function bootstrap(options?: {
       // expressions intersection, refreshed at start/compaction/resume/fingerprint.
       performanceCatalog: createProjectAgentPerformanceCatalogResolver({
         getSceneSnapshot: () => documentStore.getCurrentSceneDocumentSnapshot(),
-        loadModelCapabilities: async (characters) => {
-          const entries = await Promise.all(characters.map(async (character) => {
-            const paths = [character.model, ...(character.variantModels ?? [])]
-              .filter((model): model is string => typeof model === 'string' && model.trim() !== '');
-            const motions = new Set<string>();
-            const expressions = new Set<string>();
-            const primaryMotions = new Set<string>();
-            const primaryExpressions = new Set<string>();
-            for (let index = 0; index < paths.length; index += 1) {
-              const isPrimary = index === 0;
-              try {
-                const data = await characterAdapter.getModelDataFromPath(paths[index]);
-                for (const motion of data.motions) {
-                  motions.add(motion);
-                  if (isPrimary) primaryMotions.add(motion);
-                }
-                for (const expression of data.expressions) {
-                  expressions.add(expression);
-                  if (isPrimary) primaryExpressions.add(expression);
-                }
-              } catch {
-                // A missing/unreadable sub-model must not block the whole character.
-              }
-            }
-            return [character.id, {
-              motions: [...motions],
-              expressions: [...expressions],
-              primaryMotions: [...primaryMotions],
-              primaryExpressions: [...primaryExpressions],
-            }] as const;
-          }));
-          return Object.fromEntries(entries);
-        },
+        catalog: projectAgentPerformanceCatalog,
+        sourceRevision: projectAgentPerformanceRevision,
         // The agent's bounded performance catalog resolves the profile
         // provider lazily so template enablement follows the CURRENT project's
         // configuration even when the provider outlives a project switch.
-        profileProvider: createLazyPerformanceProfileProvider(() =>
-          createPerformanceProfileProviderFromTemplatePackages(
-            templatePackageCatalog.getPackages(),
-            projectSession.getCurrentProject()?.metadata.templates?.enabledTemplateIds,
-          )),
+        profileProvider: projectAgentPerformanceProfiles,
       }),
       // The agent's authoritative commits flow through the SAME mutation
       // queue as human authoring with an exact DocumentStore version check.
@@ -1079,7 +1082,7 @@ export function bootstrap(options?: {
     validationStore,
     projectResources,
     () => getScriptEngine()?.getBasePath() ?? '',
-    (modelPath: string) => characterAdapter.getModelDataFromPath(modelPath),
+    new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference)),
     projectSession,
   );
   validationDaemon.start();

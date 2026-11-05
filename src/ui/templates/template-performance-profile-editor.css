@@ -304,3 +304,21 @@
   .template-performance-editor__character-list { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
   .template-performance-editor .template-performance-editor__search { flex-basis: 100%; max-width: none; }
 }
+
+.performance-annotation-editor {
+  padding-top: 16px;
+  margin-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+.performance-annotation-editor__resource-picker {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.performance-annotation-editor__resource-picker > label { flex: 1 1 240px; }
+.performance-annotation-editor__entries { display: grid; gap: 12px; }
+.performance-annotation-editor__entry { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.performance-annotation-editor__entry textarea { min-height: 64px; resize: vertical; }
+.performance-annotation-editor__entry > button { justify-self: start; }

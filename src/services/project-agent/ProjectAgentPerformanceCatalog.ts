@@ -1,3 +1,5 @@
+import type { Live2DPerformanceFileMetadata } from '../live2d/Live2DPerformanceSources';
+import type { AgentResolvedPerformancePosition, AgentSearchCharacterCapabilitiesArgs } from '../../api/types/project-agent';
 import type {
   PerformanceCapabilityCatalogV1,
   PerformanceProfileKeyEntryV1,
@@ -11,7 +13,7 @@ import type {
 export const PROJECT_AGENT_CAPABILITY_CATALOG_SLOT = '{{capability_catalog}}';
 
 export interface ProjectAgentPerformanceCatalogResolution {
-  readonly catalog: PerformanceCapabilityCatalogV1;
+  readonly catalog: ProjectAgentCapabilityCatalog;
   /** Stable fingerprint of the catalog + provider inputs (refresh trigger). */
   readonly fingerprint: string;
 }
@@ -24,9 +26,9 @@ export interface ProjectAgentPerformanceCatalogResolver {
    * motions/expressions. Failures never block the task; the last injected
    * catalog stays in effect.
    */
-  resolve(): Promise<
+  resolve(query?: AgentSearchCharacterCapabilitiesArgs): Promise<
     | { ok: true; value: ProjectAgentPerformanceCatalogResolution }
-    | { ok: false; code: string; message: string }
+    | { ok: false; code: string; message: string; reason?: string }
   >;
 }
 
@@ -35,14 +37,18 @@ export interface ProjectAgentPerformanceCatalogResolver {
  * provenance for enhancement processors; the Agent only needs valid keys,
  * their useful descriptions, targets, and concise degradation diagnostics.
  */
-export interface ProjectAgentPerformanceCapabilityCatalogProjectionV1 {
-  readonly version: 1;
+export interface ProjectAgentPerformanceCapabilityCatalogProjection {
+  readonly version: 2;
+  readonly externalFiles?: readonly ProjectAgentExternalPerformanceResource[];
   readonly characters: readonly {
     readonly characterId: string;
     readonly name: string;
     readonly fieldLevelDegrade: boolean;
-    readonly motions: readonly ProjectAgentPerformanceCapabilityKeyV1[];
-    readonly expressions: readonly ProjectAgentPerformanceCapabilityKeyV1[];
+    readonly position?: AgentResolvedPerformancePosition;
+    readonly revision?: string;
+    readonly status?: string;
+    readonly motions: readonly ProjectAgentPerformanceCapabilityKey[];
+    readonly expressions: readonly ProjectAgentPerformanceCapabilityKey[];
   }[];
   readonly lookAtTargets: readonly string[];
   readonly reactionTargets: readonly string[];
@@ -54,10 +60,26 @@ export interface ProjectAgentPerformanceCapabilityCatalogProjectionV1 {
   }[];
 }
 
-export interface ProjectAgentPerformanceCapabilityKeyV1 {
+export interface ProjectAgentExternalPerformanceResource {
+  readonly kind: 'motion' | 'expression';
+  readonly key: string;
+  readonly source: 'externalFile';
+  readonly description?: string;
+  readonly provenance?: readonly { readonly namespace: string; readonly ownerId?: string; readonly outfitId?: string }[];
+  readonly metadata?: Live2DPerformanceFileMetadata;
+  readonly status: 'discovered' | 'failed';
+  readonly applicationStatus: 'unsupported';
+}
+
+export interface ProjectAgentPerformanceCapabilityKey {
   readonly key: string;
   readonly description?: string;
+  readonly model?: string;
+  readonly status?: 'selectable' | 'target-mismatch' | 'unsupported' | 'failed';
+  readonly value?: string | { readonly kind: 'resource'; readonly key: string };
 }
+
+export type ProjectAgentCapabilityCatalog = PerformanceCapabilityCatalogV1 | ProjectAgentPerformanceCapabilityCatalogProjection;
 
 /**
  * Collapse raw keys plus the duplicated profile/intersection records into one
@@ -65,11 +87,13 @@ export interface ProjectAgentPerformanceCapabilityKeyV1 {
  * fingerprint used to refresh it.
  */
 export function projectPerformanceCapabilityCatalogForAgent(
-  catalog: PerformanceCapabilityCatalogV1,
-): ProjectAgentPerformanceCapabilityCatalogProjectionV1 {
+  catalog: ProjectAgentCapabilityCatalog,
+): ProjectAgentPerformanceCapabilityCatalogProjection {
+  if (catalog.version === 2) return catalog;
+  const legacy = catalog;
   return {
-    version: 1,
-    characters: catalog.characters.map((character) => ({
+    version: 2,
+    characters: legacy.characters.map((character) => ({
       characterId: character.characterId,
       name: character.name,
       fieldLevelDegrade: character.fieldLevelDegrade,
@@ -99,6 +123,7 @@ interface CapabilityCharacterSummary {
   readonly characterId: string;
   readonly name: string;
   readonly fieldLevelDegrade: boolean;
+  readonly models: readonly string[];
   readonly motionCount: number;
   readonly expressionCount: number;
   readonly namespaceCount: number;
@@ -107,10 +132,11 @@ interface CapabilityCharacterSummary {
 }
 
 /** Namespace is the exact key prefix through its last slash; bare keys use "". */
-function summarizeCapabilityNamespaces(character: PerformanceCapabilityCatalogV1['characters'][number]): CapabilityNamespaceSummary[] {
+function summarizeCapabilityNamespaces(character: ProjectAgentPerformanceCapabilityCatalogProjection['characters'][number]): CapabilityNamespaceSummary[] {
   const namespaces = new Map<string, CapabilityNamespaceSummary>();
   for (const [kind, keys] of [['motionCount', character.motions], ['expressionCount', character.expressions]] as const) {
-    for (const key of keys) {
+    for (const resource of keys) {
+      const key = resource.key;
       const prefix = key.slice(0, key.lastIndexOf('/') + 1);
       const entry = namespaces.get(prefix) ?? { prefix, motionCount: 0, expressionCount: 0 };
       entry[kind] += 1;
@@ -122,7 +148,7 @@ function summarizeCapabilityNamespaces(character: PerformanceCapabilityCatalogV1
 
 /** Never let a model's full motion dictionary become unbounded fixed context. */
 export function serializePerformanceCapabilityCatalogForAgent(
-  catalog: PerformanceCapabilityCatalogV1,
+  catalog: ProjectAgentCapabilityCatalog,
 ): string {
   const projection = projectPerformanceCapabilityCatalogForAgent(catalog);
   const full = JSON.stringify(projection);
@@ -130,10 +156,11 @@ export function serializePerformanceCapabilityCatalogForAgent(
   if (byteLength(full) <= MAX_AGENT_CAPABILITY_CATALOG_BYTES) return full;
 
   const summary = {
-    version: 1,
+    version: 2,
     truncated: true,
     queryTool: 'searchCharacterCapabilities',
     characterCount: catalog.characters.length,
+    externalFileCount: projection.externalFiles?.length ?? 0,
     characters: [] as CapabilityCharacterSummary[],
     diagnostics: catalog.diagnostics.slice(0, 10).map((item) => ({
       code: item.code.slice(0, 120), message: item.message.slice(0, 200),
@@ -142,12 +169,13 @@ export function serializePerformanceCapabilityCatalogForAgent(
   };
   const pendingNamespaces: { character: CapabilityCharacterSummary; entries: CapabilityNamespaceSummary[] }[] = [];
   // Reserve character identities/counts before spending space on namespaces.
-  for (const character of catalog.characters) {
+  for (const character of projection.characters) {
     const namespaces = summarizeCapabilityNamespaces(character);
     const item: CapabilityCharacterSummary = {
       characterId: character.characterId,
       name: character.name.slice(0, 120),
       fieldLevelDegrade: character.fieldLevelDegrade,
+      models: [...new Set([...character.motions, ...character.expressions].flatMap(entry => entry.model ? [entry.model] : []))],
       motionCount: character.motions.length,
       expressionCount: character.expressions.length,
       namespaceCount: namespaces.length,
@@ -181,7 +209,7 @@ export function serializePerformanceCapabilityCatalogForAgent(
  */
 export function injectPerformanceCapabilityCatalog(
   systemPrompt: string,
-  catalog: PerformanceCapabilityCatalogV1,
+  catalog: ProjectAgentCapabilityCatalog,
 ): string {
   const json = serializePerformanceCapabilityCatalogForAgent(catalog);
   if (systemPrompt.includes(PROJECT_AGENT_CAPABILITY_CATALOG_SLOT)) {
@@ -201,14 +229,17 @@ export function injectPerformanceCapabilityCatalog(
 }
 
 /** Deterministic fingerprint of a catalog for refresh-on-change decisions. */
-export function fingerprintPerformanceCapabilityCatalog(catalog: PerformanceCapabilityCatalogV1): string {
-  return JSON.stringify(catalog);
+export function fingerprintPerformanceCapabilityCatalog(catalog: ProjectAgentCapabilityCatalog): string {
+  const json = JSON.stringify(catalog);
+  let hash = 2166136261;
+  for (let index = 0; index < json.length; index++) hash = Math.imul(hash ^ json.charCodeAt(index), 16777619);
+  return `agent-performance:${(hash >>> 0).toString(16)}:${json.length}`;
 }
 
 function projectCapabilityKeys(
   keys: readonly string[],
   profileKeys: readonly PerformanceProfileKeyEntryV1[] | undefined,
-): ProjectAgentPerformanceCapabilityKeyV1[] {
+): ProjectAgentPerformanceCapabilityKey[] {
   const descriptions = new Map(
     (profileKeys ?? [])
       .filter((entry) => typeof entry.description === 'string' && entry.description.trim().length > 0)

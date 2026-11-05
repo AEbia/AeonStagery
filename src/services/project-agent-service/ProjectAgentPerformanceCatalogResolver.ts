@@ -1,142 +1,120 @@
+import type { AgentPerformancePosition, AgentSearchCharacterCapabilitiesArgs } from '../../api/types/project-agent';
 import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
-import {
-  buildPerformanceCapabilityCatalog,
-  type PerformanceProfileKeyEntryV1,
-  type PerformanceProfileProvider,
-} from '../ai-authoring/performance';
+import type { PerformanceProfileProvider } from '../ai-authoring/performance';
+import type { Live2DPerformanceCatalog } from '../live2d/Live2DPerformanceCatalog';
+import { PerformanceSceneContext, type PerformanceSceneLocator } from '../live2d/PerformanceSceneContext';
 import {
   fingerprintPerformanceCapabilityCatalog,
+  type ProjectAgentPerformanceCapabilityCatalogProjection,
   type ProjectAgentPerformanceCatalogResolver,
 } from '../project-agent/ProjectAgentPerformanceCatalog';
 
-/**
- * Raw model capabilities for one character, resolved across the PRIMARY model
- * and every sub-model variant. Keys are deduplicated by value between models
- * (see `createProjectAgentPerformanceCatalogResolver`), and the primary-only
- * sets are tracked so the catalog can suppress profile descriptions for
- * sub-model-only keys.
- */
-export interface LoadedCharacterCapabilities {
-  /** Key-union of motions across the primary model and all sub-model variants. */
-  readonly motions: readonly string[];
-  /** Key-union of expressions across the primary model and all sub-model variants. */
-  readonly expressions: readonly string[];
-  /** Motions present in the PRIMARY model only (sub-model-only keys get no description). */
-  readonly primaryMotions?: readonly string[];
-  /** Expressions present in the PRIMARY model only (sub-model-only keys get no description). */
-  readonly primaryExpressions?: readonly string[];
-}
-
-/**
- * Production catalog resolver (ADR0023): the bounded performance catalog for
- * ALL target-scene characters is rebuilt from the current scene character
- * directory (SceneMeta.characters), the character/model binding, the actual
- * Live2D model motions/expressions and the performance profile provider. The
- * profile candidates are intersected with the REAL model keys; characters
- * without a configured model degrade per-field. The fingerprint covers the
- * catalog and the provider version so binding/profile/scene-character changes
- * trigger a fresh injection.
- */
+/** Non-playing Agent read model. Preserve model identities from the shared catalog. */
 export function createProjectAgentPerformanceCatalogResolver(options: {
   getSceneSnapshot: () => CurrentSceneDocument | null;
-  loadModelCapabilities: (
-    characters: readonly { id: string; model: string; variantModels?: readonly string[] }[],
-  ) => Promise<Readonly<Record<string, LoadedCharacterCapabilities>>>;
+  catalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'>;
   profileProvider: PerformanceProfileProvider | null;
+  sourceRevision?: () => string;
 }): ProjectAgentPerformanceCatalogResolver {
   return {
-    async resolve() {
+    async resolve(query?: AgentSearchCharacterCapabilitiesArgs) {
       const document = options.getSceneSnapshot();
-      if (!document) {
-        return {
-          ok: false,
-          code: 'scene_unavailable',
-          message: 'No active scene document is available to build the performance catalog',
-        };
-      }
+      if (!document) return { ok: false, code: 'scene_unavailable', message: 'No active scene document is available' };
+      const context = new PerformanceSceneContext(document);
       const characters = document.meta.characters ?? [];
-      const modelCharacters = characters.filter(
-        (character): character is typeof characters[number] & { model: string } =>
-          typeof character.model === 'string' && character.model.trim() !== '',
-      );
-      const loaded = await options.loadModelCapabilities(
-        modelCharacters.map((character) => ({
-          id: character.id,
-          model: character.model,
-          variantModels: (character.variants ?? [])
-            .map((variant) => variant.model)
-            .filter((model): model is string => typeof model === 'string' && model.trim() !== ''),
-        })),
-      );
-      const entries = characters.map((character) => {
-        const hasModel = modelCharacters.some((c) => c.id === character.id);
-        const capability = loaded[character.id];
-        return {
-          identity: { id: character.id, name: character.name },
-          motions: hasModel ? dedupe(capability?.motions ?? []) : [],
-          expressions: hasModel ? dedupe(capability?.expressions ?? []) : [],
-          fieldLevelDegrade: !hasModel,
-        };
-      });
-      const lookAtTargets = characters.map((character) => character.id);
-      const catalog = buildPerformanceCapabilityCatalog({
-        characters: entries,
-        lookAtTargets,
-        reactionTargets: lookAtTargets,
-        provider: options.profileProvider,
-      });
-
-      // Profile intersection attaches descriptions to ANY key that matches the
-      // profile, including keys that exist only inside a sub-model variant. Per
-      // design those variant-only keys must stay raw values (no description) and
-      // shared keys must not be duplicated, so the prompt neither fabricates
-      // descriptions nor inflates on repeated keys. The formal catalog types are
-      // read-only, so the stripped surface is rebuilt as a new catalog value.
-      const primaryByCharacter = new Map<string, { motions: Set<string>; expressions: Set<string> }>();
-      for (const character of modelCharacters) {
-        const capability = loaded[character.id];
-        if (!capability) continue;
-        primaryByCharacter.set(character.id, {
-          motions: new Set(capability.primaryMotions ?? capability.motions),
-          expressions: new Set(capability.primaryExpressions ?? capability.expressions),
-        });
+      const apply = query?.purpose === 'apply';
+      const target = apply ? resolvePosition(document, query?.position) : undefined;
+      if (target && !target.ok) return { ok: false, code: 'performance_position_unresolved', reason: target.reason, message: 'Performance query position cannot be resolved' };
+      const locator = target?.ok ? target.locator : undefined;
+      const position = locator ? context.resolve(locator) : undefined;
+      if (position && !position.ok) return { ok: false, code: 'performance_position_unresolved', reason: position.reason, message: 'Performance query position cannot be resolved' };
+      if (position?.ok && position.value.characterId !== query?.characterId) return { ok: false, code: 'performance_position_unresolved', reason: 'target-mismatch', message: 'Query character differs from the actual target at this position' };
+      const entranceModelsByCharacter = new Map<string, Set<string>>();
+      for (const event of context.events) {
+        if (event.source.type !== 'characterPresence' || event.source.params.mode !== 'enter') continue;
+        const entrance = context.resolve(event.locator);
+        if (!entrance.ok || !entrance.value.model?.trim()) continue;
+        const models = entranceModelsByCharacter.get(entrance.value.characterId) ?? new Set<string>();
+        models.add(entrance.value.model);
+        entranceModelsByCharacter.set(entrance.value.characterId, models);
       }
-      const strippedCatalog: typeof catalog = {
-        ...catalog,
-        characters: catalog.characters.map((character) => {
-          const primary = primaryByCharacter.get(character.characterId);
-          if (!primary || !character.profile) return character;
-          return {
-            ...character,
-            profile: {
-              ...character.profile,
-              motions: stripProfileDescriptions(character.profile.motions, primary.motions),
-              expressions: stripProfileDescriptions(character.profile.expressions, primary.expressions),
-            },
-          };
-        }),
+      const projected = await Promise.all(characters.filter(character => !query || character.id === query.characterId).map(async character => {
+        const models = [character.model, ...(character.variants ?? []).map(variant => variant.model),
+          ...(entranceModelsByCharacter.get(character.id) ?? [])]
+          .filter((model): model is string => typeof model === 'string' && model.trim() !== '');
+        const snapshot = await options.catalog.query({
+          context, locator: locator ?? { kind: 'insert-statement', statementIndex: 0, time: 0, target: character.id },
+          purpose: apply ? 'apply' : 'browse', models: apply ? undefined : models, includeFileMetadata: query?.includeFileMetadata, profileProvider: options.profileProvider,
+          sourceRevision: options.sourceRevision?.(),
+        });
+        const ownedModels = new Set(snapshot.reads.filter(read => read.model && models.includes(read.model)).flatMap(read => read.entries.map(entry => entry.identity.model)));
+        const resources = (kind: 'motion' | 'expression') => snapshot.entries
+          .filter(entry => entry.identity.kind === kind && (apply ? entry.status === 'selectable' : ownedModels.has(entry.identity.model)
+            && (!query?.models || query.models.includes(entry.identity.model))))
+          .flatMap(entry => {
+            const selection = apply ? options.catalog.resolveSelection(snapshot, { kind: 'modelEntry', identity: entry.identity }) : undefined;
+            if (apply && !selection?.ok) return [];
+            const description = entry.annotations.find(annotation => annotation.annotationId || annotation.characterId === character.id)?.description;
+            return [{ key: entry.identity.key, model: entry.identity.model, status: entry.status,
+              ...(selection?.ok ? { value: selection.value } : {}), ...(description ? { description } : {}) }];
+          });
+        return {
+          characterId: character.id, name: character.name, fieldLevelDegrade: apply ? snapshot.status === 'unconfigured' : !character.model,
+          ...(snapshot.position.ok ? { position: { ...snapshot.position.value, model: snapshot.position.value.model ?? null } } : {}),
+          motions: resources('motion'), expressions: resources('expression'),
+          revision: snapshot.revision, status: snapshot.status,
+          externalFiles: snapshot.externalFiles.map(entry => ({ kind: entry.identity.kind, key: entry.identity.reference, source: 'externalFile' as const, status: entry.status, applicationStatus: entry.applicationStatus,
+            provenance: entry.declarations.map(declaration => ({ namespace: declaration.namespace, ownerId: declaration.key.ownerId, outfitId: declaration.key.outfitId })),
+            ...(entry.metadata ? { metadata: entry.metadata } : {}),
+            ...(entry.annotations?.[0]?.description ? { description: entry.annotations[0].description } : {}) })),
+          diagnostics: [...snapshot.diagnostics, ...snapshot.externalDiagnostics.map(item => ({ code: 'external_performance_read_failed', message: item.message })), ...snapshot.reads.flatMap(read => read.diagnostics.map(item => ({
+            code: `performance_source_${item.stage}_failed`, message: item.message,
+          })))],
+        };
+      }));
+      const catalog: ProjectAgentPerformanceCapabilityCatalogProjection = {
+        version: 2, characters: projected.map(({ externalFiles: _externalFiles, ...character }) => character),
+        lookAtTargets: characters.map(character => character.id), reactionTargets: characters.map(character => character.id),
+        diagnostics: projected.flatMap(character => character.diagnostics),
+        externalFiles: [...new Map(projected.flatMap(character => character.externalFiles).map(entry => [JSON.stringify([entry.kind, entry.key]), entry])).values()],
       };
-
-      const providerVersion = options.profileProvider?.version ?? 'no-profile-provider';
-      const fingerprint = `${providerVersion}|${fingerprintPerformanceCapabilityCatalog(strippedCatalog)}`;
-      return { ok: true, value: { catalog: strippedCatalog, fingerprint } };
+      return { ok: true, value: { catalog, fingerprint: fingerprintPerformanceCapabilityCatalog(catalog) } };
     },
   };
 }
 
-function dedupe(values: readonly string[]): string[] {
-  return [...new Set(values)];
-}
-
-/**
- * Keep description-bearing entries for keys that live in the PRIMARY model;
- * reduce sub-model-only keys to their raw `key` so the catalog never invents a
- * description for a model it did not author.
- */
-function stripProfileDescriptions(
-  entries: readonly PerformanceProfileKeyEntryV1[] | undefined,
-  primary: ReadonlySet<string>,
-): readonly PerformanceProfileKeyEntryV1[] {
-  if (!entries) return [];
-  return entries.map((entry) => (primary.has(entry.key) ? entry : { key: entry.key }));
+function resolvePosition(document: CurrentSceneDocument, position: AgentPerformancePosition | undefined):
+  | { ok: true; locator: PerformanceSceneLocator }
+  | { ok: false; reason: string } {
+  const failure = (reason: string): { ok: false; reason: string } => ({ ok: false, reason });
+  if (!position || typeof position !== 'object') return failure('missing-position');
+  switch (position.kind) {
+    case 'statement':
+      return typeof position.statementId === 'string'
+        ? { ok: true, locator: { kind: 'statement', statementId: position.statementId } } : failure('invalid-position');
+    case 'companion':
+      return typeof position.statementId === 'string' && typeof position.companionId === 'string'
+        ? { ok: true, locator: { kind: 'companion', statementId: position.statementId, companionId: position.companionId } } : failure('invalid-position');
+    case 'insert-statement': {
+      if (typeof position.target !== 'string' || !Number.isFinite(position.time)) return failure('invalid-position');
+      const statementIndex = position.beforeStatementId === undefined ? document.statements.length
+        : document.statements.findIndex(statement => statement.id === position.beforeStatementId);
+      return statementIndex < 0 ? failure('statement-not-found') : { ok: true, locator: {
+        kind: 'insert-statement', statementIndex, time: position.time, target: position.target,
+      } };
+    }
+    case 'insert-companion': {
+      if (typeof position.target !== 'string' || !Number.isFinite(position.offset)
+        || (position.anchor !== 'start' && position.anchor !== 'end')) return failure('invalid-position');
+      const parent = document.statements.find(statement => statement.id === position.statementId);
+      if (!parent) return failure('statement-not-found');
+      const companionIndex = position.beforeCompanionId === undefined ? parent.companions?.length ?? 0
+        : parent.companions?.findIndex(companion => companion.id === position.beforeCompanionId) ?? -1;
+      return companionIndex < 0 ? failure('companion-not-found') : { ok: true, locator: {
+        kind: 'insert-companion', statementId: parent.id, companionIndex, anchor: position.anchor,
+        offset: position.offset, target: position.target,
+      } };
+    }
+    default: return failure('invalid-position');
+  }
 }

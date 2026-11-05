@@ -26,6 +26,16 @@ With a project open, the editor displays matched character names, unmatched role
 
 Deferred capabilities are tracked in `docs/ksm-adr/TODO.md`.
 
+## Exact resource explanations and annotation packages
+
+Open Settings → 项目模板 → 确切资源说明, create a document, select a model Motion/Expression or an independent file from the catalog, enter its explanation, and save. Each model entry displays its full model reference and original SDK key. Identical keys on different models retain separate explanations. Project annotations take precedence over template annotations; differing descriptions at the same scope produce a conflict. Legacy profiles still match character IDs/aliases and describe only the matched character's default model.
+
+Use an exact model reference and key, or an independent file reference, to save an annotation draft before installing the resource. Installation restores the association by full identity. Independent files and unresolved drafts support browsing and explanation editing; writable scene choices come from the active model at the target position.
+
+“导出说明 manifest.v2.json” exports a complete annotation package manifest. Place it at the root of a ZIP archive to install it through the existing template ZIP flow. Annotation packages need no model, motion, or expression files. Project annotations live under the project's `template/` directory; local annotations use the unified template library. References use project-relative paths or stable `@mount` references. Adopt template resources through the existing resource flow before referencing their project paths.
+
+Manifest `performanceAnnotations[]` documents have an independent `schemaVersion: 1`. Unknown fields on documents, annotations, and recognized resources survive editing. Unsupported versions or resource discriminators reject editing; legacy `performanceProfiles` remain v1. See [ADR-0040](../adr/0040-performance-annotation-artifact.md) for the artifact contract.
+
 ## Package Layout
 
 Product template manifests use schema v2. Built-in templates are shipped from `src/templates/default/manifest.v2.json`.
@@ -114,6 +124,7 @@ Supported top-level capability fields:
 - `authoringCombos`
 - `dialogueStyles`
 - `performanceProfiles`
+- `performanceAnnotations` (independent annotation schema v1)
 - `visualRecipes`
 - `sceneBlueprints`
 - `lightingPresets`

@@ -23,7 +23,7 @@ export interface TemplatePackageDiscoveryIssue {
 export class TemplatePackageDiscovery {
   private loader: TemplatePackageLoader;
 
-  constructor(private fileAccess: IFileAccess) {
+  constructor(private fileAccess: Pick<IFileAccess, 'readFile' | 'readDir' | 'exists' | 'join' | 'dirname'> & Partial<IFileAccess>) {
     this.loader = new TemplatePackageLoader(fileAccess);
   }
 

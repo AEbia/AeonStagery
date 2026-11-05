@@ -152,7 +152,7 @@ describe('ProjectAgent performance catalog projection', () => {
     const projection = projectPerformanceCapabilityCatalogForAgent(CATALOG);
 
     expect(projection).toEqual({
-      version: 1,
+      version: 2,
       characters: [{
         characterId: 'char-a',
         name: 'CharA',

@@ -1,3 +1,4 @@
+import type { PerformanceAnnotationSource } from '../../live2d/PerformanceAnnotations';
 import {
   intersectProfileWithModelKeys,
   mergePerformanceProfileSources,
@@ -30,10 +31,12 @@ export interface PerformanceProfileProvider {
 
   /** Loaded profile documents after priority merge (for diagnostics / fingerprinting). */
   listProfiles(): readonly PerformanceProfileDocumentV1[];
+  listAnnotations?(): readonly PerformanceAnnotationSource[];
 }
 
 export interface StaticPerformanceProfileProviderOptions {
   readonly sources: readonly PerformanceProfileSourceV1[];
+  readonly annotations?: readonly PerformanceAnnotationSource[];
   /** Stable version fingerprint for checkpoint invalidation. */
   readonly version?: string;
 }
@@ -48,6 +51,7 @@ export class StaticPerformanceProfileProvider implements PerformanceProfileProvi
   private readonly sources: readonly PerformanceProfileSourceV1[];
 
   constructor(options: StaticPerformanceProfileProviderOptions) {
+    this.annotations = structuredClone(options.annotations ?? []);
     this.sources = mergePerformanceProfileSources(
       options.sources.map((source) => ({
         ...source,
@@ -55,8 +59,12 @@ export class StaticPerformanceProfileProvider implements PerformanceProfileProvi
       })),
     );
     this.version = options.version
-      ?? fingerprintSources(this.sources);
+      ?? `${fingerprintSources(this.sources)}|${JSON.stringify(this.annotations)}`;
   }
+
+  listAnnotations(): readonly PerformanceAnnotationSource[] { return this.annotations; }
+
+  private readonly annotations: readonly PerformanceAnnotationSource[];
 
   resolveCharacter(sceneCharacter: SceneCharacterIdentity): PerformanceIdentityResolutionV1 {
     return resolvePerformanceIdentity(sceneCharacter, this.sources);

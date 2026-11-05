@@ -62,7 +62,7 @@ export function createModelCapabilityPort(
       const resources = (kind: 'motion' | 'expression'): ScopedPerformanceResource[] => snapshot.entries
         .filter(entry => entry.status === 'selectable' && entry.identity.kind === kind)
         .map(entry => {
-          const description = entry.annotations.find(annotation => annotation.characterId === characterId)?.description;
+          const description = entry.annotations.find(annotation => annotation.annotationId || annotation.characterId === characterId)?.description;
           return { key: entry.identity.key, ...(description ? { description } : {}) };
         });
       return {

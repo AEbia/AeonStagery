@@ -4,8 +4,8 @@
 |---|---|---|
 | [KSM-0001](./ksm-0001-unified-template-system.md) | accepted | Versioned template packages and semantic preset payloads |
 | [KSM-0003](./ksm-0003-semantic-scene-statements.md) | accepted | Semantic scene source, one-way compilation, source-backed timeline authoring, structured lighting target references and resource Motion duration materialization |
-| [KSM-0004](./ksm-0004-contextual-short-resource-names.md) | historical, outdated draft | Original short-resource intent; implementation/version claims are stale. Current Live2D audit and unification proposal: [ADR-0039](../adr/0039-live2d-performance-catalog.md) (proposed). |
-| [KSM-0005](./ksm-0005-live2d-performance-resources-and-parameter-curves.md) | historical, outdated draft | Original external-performance/parameter-track intent; current Custom Motion contract: ADR-0029. Non-playback catalog proposal: [ADR-0039](../adr/0039-live2d-performance-catalog.md) (proposed). |
+| [KSM-0004](./ksm-0004-contextual-short-resource-names.md) | historical, outdated draft | Original short-resource intent; implementation/version claims are stale. Current Live2D catalog contract: [ADR-0039](../adr/0039-live2d-performance-catalog.md) (accepted, implemented). |
+| [KSM-0005](./ksm-0005-live2d-performance-resources-and-parameter-curves.md) | historical, outdated draft | Original external-performance/parameter-track intent; current Custom Motion contract: ADR-0029. Non-playback catalog contract: [ADR-0039](../adr/0039-live2d-performance-catalog.md) (accepted, implemented). |
 
 `TODO.md` records intentionally deferred work. Historical scene/template conversion belongs to explicit scripts under `scripts/migrations`; ordinary product loaders only accept current versioned contracts.
 

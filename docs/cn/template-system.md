@@ -86,6 +86,16 @@ project > user > builtin
 
 桌面应用把应用随附或普通外部模板的编辑写入本机统一模板库；项目目录中的模板直接写回项目包。同一模板 ID 的本机版本会覆盖应用随附或普通外部素材库中的版本，项目模板仍保持最高优先级。界面只显示一个合并后的模板，不区分“内置模板”和“用户模板”。
 
+## 确切资源说明与说明包
+
+打开设置 → 项目模板 → 确切资源说明，新建说明文档，从目录选择某个模型的动作/表情或独立文件，填写说明后保存。模型选择显示完整引用和原始 key，同名资源在不同模型上分别保存。保存到“当前项目”优先于模板说明；同级不同说明显示冲突。旧表演画像继续按角色 ID/alias 匹配，并只说明匹配角色的默认模型。
+
+尚未安装的资源可通过完整模型引用与 key，或独立文件引用保存标注草稿。重新安装后按确切身份恢复关联；同名文件不会自动互相绑定。独立文件和未解析草稿供浏览及说明编辑，当前场景可写能力只来自目标位置的活动模型声明。
+
+“导出说明 manifest.v2.json”导出完整说明包 manifest。把该文件放在 ZIP 根目录即可通过现有模板 ZIP 入口安装；说明包无需携带模型、动作或表情文件。项目说明保存于项目 `template/` 下，本机说明保存到统一模板库。资源引用使用项目相对路径或 `@mount` 稳定引用；模板资源先按现有采用流程进入项目，再引用采用后的路径。
+
+Manifest 的 `performanceAnnotations[]` 使用独立 `schemaVersion: 1`，保留文档、标注及已识别资源中的未知字段。新版本或未知资源判别值会拒绝编辑；旧 `performanceProfiles` 保持 v1。完整契约见 [ADR-0040](../adr/0040-performance-annotation-artifact.md)。
+
 ## Manifest 格式
 
 Manifest 使用 JSON。必填字段：
@@ -114,6 +124,7 @@ Manifest schema 保持为 v2（`manifest.v2.json`），但同时支持 scene sch
 - `authoringCombos`
 - `dialogueStyles`
 - `performanceProfiles`
+- `performanceAnnotations` (independent annotation schema v1)
 - `visualRecipes`
 - `sceneBlueprints`
 - `lightingPresets`

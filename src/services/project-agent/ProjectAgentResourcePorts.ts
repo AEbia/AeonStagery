@@ -40,6 +40,8 @@ export interface ProjectAgentResourcePortsOptions {
 }
 
 export interface ProjectAgentResourcePorts {
+  /** Host-private resource IO seam; never included in model-visible results. */
+  readonly resolveForRead: (reference: string) => Promise<string>;
   readonly resources: ProjectAgentResourceSearchPort;
   readonly resourceInspect: ProjectAgentResourceInspectPort;
 }
@@ -60,6 +62,7 @@ export function createProjectAgentResourcePorts(
 ): ProjectAgentResourcePorts {
   const ports = new ProjectAgentResourcePortsImpl(options);
   return {
+    resolveForRead: reference => ports.resolveForRead(reference),
     resources: { searchResources: (searchOptions) => ports.searchResources(searchOptions) },
     resourceInspect: {
       inspectResource: (reference) => ports.inspectResource(reference),
@@ -241,6 +244,10 @@ class ProjectAgentResourcePortsImpl {
         expressionCount: capabilities.expressions.length,
       },
     };
+  }
+
+  async resolveForRead(reference: string): Promise<string> {
+    return (await this.resolveReference(reference)).absolute;
   }
 
   private async resolveReference(reference: string): Promise<{

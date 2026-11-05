@@ -52,7 +52,8 @@
 
 | ADR | Status | Current Reading |
 | --- | --- | --- |
-| [0039 Live2D 动作资源与 AI 语义统一](adr/0039-live2d-performance-catalog.md) | proposed, Inspector and AI enhancement/restore implemented | 共享场景位置投影已接入 Inspector、资源时长准备及 AI 候选位置资源 gate；AI 能力分组、fingerprint 与完整草稿恢复已接入；Agent 迁移仍待实施；不改播放实现，不启用外部资源执行。 |
+| [0039 Live2D 动作资源与 AI 语义统一](adr/0039-live2d-performance-catalog.md) | accepted, implemented | 共享目录已统一 Inspector、AI 增强/恢复、编辑器及独立 Agent、后台诊断；独立文件仅浏览，精确标注使用独立 artifact；保留现有 scene 与播放契约。 |
+| [0040 Exact performance annotation artifact](adr/0040-performance-annotation-artifact.md) | accepted, implemented | 独立 schema v1 标注文档嵌入 manifest v2，按确切模型/文件身份绑定；支持说明包、项目覆盖、未安装草稿与未知字段保真。 |
 
 ## Historical / Superseded
 
@@ -65,8 +66,8 @@
 | [0005 Timeline Structural Authoring](adr/0005-timeline-structural-authoring.md) | partially superseded by ADR-0018 and KSM-0003 | structural authoring 的 typed intent / receipt / all-or-nothing 事务语义仍是历史基础；当前 public authoring Interface 是 semantic statement authoring。 |
 | [0027 Live2D Parameter Animation Authoring](adr/0027-live2d-parameter-animation-authoring.md) | superseded by ADR-0029 | 原始帧末 Parameter Clip 设计已由 ADR-0029 取代；`live2dParameterClip` family 与 `applyLive2DParameterClip` runtime action 已删除，其 schema v3 计划不属于当前契约。 |
 | [KSM-0002 Template UI Entry Points Draft](ksm-adr/ksm-0002-template-ui-entry-points-draft.md) | archived draft | 第一轮 template UI 产品方向草案；当前已实现契约见 `docs/en/template-system.md`、`docs/cn/template-system.md` 与 KSM-0001。 |
-| [KSM-0004 Contextual Short Resource Names](ksm-adr/ksm-0004-contextual-short-resource-names.md) | historical, outdated draft | 保留短资源名的历史诉求；版本、实施状态和 Live2D 接入顺序不作现行依据。当前代码梳理与统一提案见 ADR-0039（proposed）。 |
-| [KSM-0005 Live2D Performance Resources and Parameter Curves](ksm-adr/ksm-0005-live2d-performance-resources-and-parameter-curves.md) | historical, outdated draft | 原参数叠加轨道与 scene v3 方案已过时；现行 Custom Motion 契约见 ADR-0029，非播放侧统一提案见 ADR-0039（proposed）。 |
+| [KSM-0004 Contextual Short Resource Names](ksm-adr/ksm-0004-contextual-short-resource-names.md) | historical, outdated draft | 保留短资源名的历史诉求；版本、实施状态和 Live2D 接入顺序不作现行依据。当前代码梳理与统一契约见 ADR-0039（accepted, implemented）。 |
+| [KSM-0005 Live2D Performance Resources and Parameter Curves](ksm-adr/ksm-0005-live2d-performance-resources-and-parameter-curves.md) | historical, outdated draft | 原参数叠加轨道与 scene v3 方案已过时；现行 Custom Motion 契约见 ADR-0029，非播放侧统一契约见 ADR-0039（accepted, implemented）。 |
 
 ## Pruned
 

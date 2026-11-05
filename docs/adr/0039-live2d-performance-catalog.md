@@ -1,12 +1,12 @@
 ---
-status: proposed
+status: accepted
 last_verified: 2026-11-05
-implementation_status: scene-context-inspector-ai-enhancement-and-restore-implemented; agent-migration-pending
+implementation_status: implemented
 ---
 
 # Live2D 动作资源与 AI 语义统一方案
 
-本文先整理当前实现，再提出非播放侧的统一方案。共享场景位置投影、Inspector 目录、AI 增强能力分组与草稿恢复已落地（见第 4 节），Agent 消费者迁移仍待实施；scene、模板或 profile 的持久化格式没有变更。
+共享场景位置投影与表演目录已接入 Inspector、AI 增强和恢复、编辑器与独立 Agent，以及后台诊断器。独立文件发现和精确标注创作已实现（第 4、5 节）；标注采用独立 artifact（[ADR-0040](0040-performance-annotation-artifact.md)），scene 和旧 v1 profile 的持久化格式保持原契约。第 2 节保留实施前背景，当前实施对齐见第 4 节。
 
 [KSM-0004](../ksm-adr/ksm-0004-contextual-short-resource-names.md) 和
 [KSM-0005](../ksm-adr/ksm-0005-live2d-performance-resources-and-parameter-curves.md)
@@ -24,7 +24,7 @@ implementation_status: scene-context-inspector-ai-enhancement-and-restore-implem
 
 范围包括资源发现与描述、身份解析、模型上下文、动作选择、AI 能力目录和相关非播放校验。播放队列、曲线求值、淡入算法、Seek、Bake、导出和外部资源注册的执行方式不在本次方案的改造范围内。LookAt、Blink 和 Transform 保持各自现有语义，它们不是可调用的 Motion/Expression 资源。
 
-## 2. 当前实现：已经存在什么
+## 2. 实施前背景（历史快照）
 
 | 环节 | 当前行为 | 代码依据 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ implementation_status: scene-context-inspector-ai-enhancement-and-restore-implem
 
 “模型声明了这个 key”“发现了一个文件”和“已有场景入口可以选择它”是三个不同事实。已有外部注册基础设施不能证明外部文件已经贯通创作到执行的生产链路；旧 KSM 中“尚无 registry”的描述也不能继续当成现状。
 
-### 当前分叉与实现缺口
+### 实施前分叉与缺口（已由下述实施收拢）
 
 1. **目录迁移未完成。** Inspector 已通过共享目录合并资源身份与旧画像；通用索引继续使用结构化 `ResourceKey`，AI 增强已消费位置化目录，Agent 尚使用旧模型 key 数组及各自的画像合并。
 2. **上下文迁移未完成。** Inspector、资源时长准备、AI prompt 与写入/恢复 gate 已共用场景位置投影；Agent 仍查模型并集。并集本身可以作为浏览结果，但丢掉所属模型后不能直接代表某个动作时刻的能力。
@@ -129,7 +129,7 @@ flowchart TD
 
 共享上下文投影从 canonical statements 得到动作有效时间、`$speaker` 绑定和活动模型，处理 companion 的 anchor/offset 及同时间顺序，并与现有时长物化规则对齐。它替换消费者各自推导上下文的逻辑，不成为 compiler 的 I/O 依赖。
 
-已实现的前置入口是 [PerformanceSceneContext](../../src/services/live2d/PerformanceSceneContext.ts)：每个文档快照建立一次纯投影，`resolve()` 接受正式行、父行与 companion ID，或带 canonical 数组插入槽位的拟插入位置。正式插入位置提供时间与 target；companion 插入位置提供父行、anchor、offset 与 target，从父对白绑定 `$speaker`。解析结果保留有效时间、同时间顺序、角色与模型；缺行、缺说话人、非法时间或插入槽位返回结构化失败。默认模型与显式登场 model 按 compiler 规则选择，variant 名称不隐式切换模型。Inspector、伴随语句面板、行内选择器和 source preparation 已接入；时长文件读取继续由 source preparation 拥有，AI 增强及恢复已接入；Agent 迁移仍待实施。
+已实现的前置入口是 [PerformanceSceneContext](../../src/services/live2d/PerformanceSceneContext.ts)：每个文档快照建立一次纯投影，`resolve()` 接受正式行、父行与 companion ID，或带 canonical 数组插入槽位的拟插入位置。正式插入位置提供时间与 target；companion 插入位置提供父行、anchor、offset 与 target，从父对白绑定 `$speaker`。解析结果保留有效时间、同时间顺序、角色与模型；缺行、缺说话人、非法时间或插入槽位返回结构化失败。默认模型与显式登场 model 按 compiler 规则选择，variant 名称不隐式切换模型。Inspector、伴随语句面板、行内选择器和 source preparation 已接入；时长文件读取继续由 source preparation 拥有，AI 增强、恢复、Agent 与后台诊断器均已接入。
 
 ### 已实现的 Inspector 目录
 
@@ -139,7 +139,7 @@ flowchart TD
 
 [Inspector hook](../../src/ui/timeline/inspector/useModelData.ts) 订阅项目、资源根和模板变化，查询、打开列表、重试及选择时读取当前声明。revision 包含项目/挂载解析结果、模型内容与可用的文件版本、模板启用与顺序、实际画像内容、默认模型和场景位置绑定。技术 metadata 仅在查询显式请求时读取。手动选择经目录解析后继续写入现有资源 Motion 对象或 Expression 字符串，预览不经过场景写入。
 
-未配置、成功空清单、读取失败、目标不匹配和当前链路不支持分别保留状态。Agent 迁移、独立文件发现与精确标注格式仍属于后续实施范围。
+未配置、成功空清单、读取失败、目标不匹配和当前链路不支持分别保留状态。Agent、独立文件发现与精确标注均已接入同一目录。
 
 ### 已实现的 AI 候选位置资源 gate
 
@@ -147,7 +147,7 @@ flowchart TD
 
 正式场景与正文铺戏的生产装配均提供非播放目录读取；运行、纠错重试及运行器中的检查点复用等待异步 gate。`ModelCapabilityPort.queryAt()` 接收候选文档与 locator，提供位置化能力和目录 revision；固定模型 V1 Adapter 仅用于固定默认模型的过渡宿主，遇到换装位置返回 `unsupported`。未配置模型保留 prompt 字段级降级；模型读取失败阻止模型调用，不能当作成功的空能力。
 
-[候选 gate 行为检查](../../src/__tests__/PerformanceCapabilityGate.test.ts) 覆盖候选变更、实际目标和顺序；[来源删除与重新生成检查](../../src/__tests__/CustomMotionConversionCommand.test.ts) 验证自包含 tracks 与显式来源操作的职责区别。增强与恢复的跨入口检查见下节；Agent 消费者迁移继续由后续 tickets 实施。
+[候选 gate 行为检查](../../src/__tests__/PerformanceCapabilityGate.test.ts) 覆盖候选变更、实际目标和顺序；[来源删除与重新生成检查](../../src/__tests__/CustomMotionConversionCommand.test.ts) 验证自包含 tracks 与显式来源操作的职责区别。增强与恢复的跨入口检查见下节；Agent 与后台诊断器复用同一位置解析和目录选择。
 
 ### 已实现的增强分组与草稿恢复
 
@@ -158,6 +158,15 @@ flowchart TD
 [AiProseEnhancementRestore](../../src/services/ai-authoring/AiProseEnhancementRestore.ts) 异步重查每个检查点；并发表演单元的 fingerprint 对照原始基线，重放的资源 gate 始终校验应用该补丁后的滚动候选。失败丢弃当前单元及后续依赖，保留此前通过的结果；空操作成功检查点也核验 fingerprint。草稿临时投影使用稳定 ID，跨重开保持目录查询上下文一致；正式写入仍由 authoring seam 生成 ID。工作台等待恢复完成并拒绝恢复期间已变化的文档。
 
 [跨换装增强与草稿恢复集成检查](../../src/__tests__/ScopedEnhancement.integration.test.ts) 覆盖同 key 的模型独立说明、仅换装模型可用的 key、单元范围和 companion、检查点复用及配置变化失效、读取失败和真实草稿持久化后的重开。
+
+### Agent、发现与标注的实施对齐
+
+- [Agent resolver](../../src/services/project-agent-service/ProjectAgentPerformanceCatalogResolver.ts) 与 [read tools](../../src/services/project-agent/ProjectAgentReadTools.ts) 直接消费目录。浏览保留各模型来源、说明、状态以及独立文件的显式来源；`includeFileMetadata` 才读取文件技术信息。应用查询接受 source statement/companion ID 或带 before-ID 的拟插入位置，由宿主转换 canonical locator。位置决定活动模型，浏览筛选不覆盖应用位置。
+- 分页身份包含目的、位置、筛选、metadata 选项及 revision；变化时返回 `pagination_changed`，从 offset 0 重新查询。16 KiB 的注入与工具预算保持有界，分页不拼接不同查询的旧结果。
+- [严格写入 gate](../../src/services/project-agent-service/ProjectAgentAuthoringGate.ts) 对完整候选调用位置化资源 gate。编辑器和[独立宿主](../../src/services/project-agent-standalone/StandaloneProjectAgentEngine.ts) 均装配共享目录，恢复和最终提交继续验证。独立宿主每次查询重新发现模板与标注。
+- [独立文件发现](../../src/services/live2d/ExternalPerformanceFiles.ts) 复用项目 figure 根、启用模板资产根和挂载根的资源索引，覆盖 `.mtn`、`.motion3.json`、`.exp.json`、`.exp3.json`。身份保留稳定引用，文件 metadata 与声明分开；外部文件及未解析标注不进入当前 scene 可写集合。
+- [后台诊断器](../../src/engine/daemons/ValidationDaemon.ts) 使用 canonical events 和共享目录，删除自身的模型时间推导、JSON 清单解析及组合模型 key 并集。
+- [真实标注跨入口检查](../../src/__tests__/ScopedEnhancement.integration.test.ts) 对齐手动选择、AI prompt/gate 与 Agent 查询；[Agent 位置检查](../../src/__tests__/ProjectAgentPositionCapabilities.test.ts)、[独立文件检查](../../src/__tests__/ExternalPerformanceFiles.test.ts)和[标注创作检查](../../src/__tests__/PerformanceAnnotations.integration.test.tsx)覆盖工具写入、说明保存重开、未安装恢复与兼容往返。
 
 ### AI 能力投影与查询迁移
 
@@ -179,21 +188,21 @@ flowchart TD
 迁移按两步处理：
 
 1. **先接入现有 v1。** `PerformanceProfileProvider` 暂作输入 Adapter。角色 ID/alias 匹配仍用现有规则；匹配成功后，以该场景角色 `meta.characters[].model` 的默认模型引用作为旧画像的绑定模型。其 `{ key, description }` 按“默认模型引用 + 资源类型 + 原始 key”精确附加。场景中的换装或 `characterPresence.params.model` 只改变动作位置的能力查询，旧画像继续绑定默认模型。默认模型缺失、读取失败或未声明该 key 时保留标注诊断；仅在其他模型存在的 key 仍可作为该模型的真实能力使用，说明由该模型的精确标注提供。没有 profile 的真实资源仍可出现在目录中。
-2. **再支持确切资源标注。** 需要跨角色/模型复用的标注用版本化格式引用确切资源身份；短名只能作为经 resolver 解析的创作输入。新持久化格式和迁移应另行落实 ADR-0031 的版本与保真要求，本次不指定新版本号，也不把新字段塞进现有 v1 parser。
+2. **确切资源标注。** `performanceAnnotations[]` 保存独立 `schemaVersion: 1` 文档，身份为模型引用、资源类型与原始 key，或独立文件稳定引用与类型。版本、未知字段保真和不支持判别值的拒绝规则见 [ADR-0040](0040-performance-annotation-artifact.md)。旧 v1 parser 保持独立。
 
-第一步保留现有模板优先级与画像歧义规则，不顺便发明“同 key 最后写入者获胜”。第二步再为精确绑定的条目标注定义覆盖顺序：项目显式标注优先于模板标注，同级不同描述报冲突。标注所在模板的 namespace 与所描述资源的 namespace 分别保留；资料来自某模板，不代表资源也由该模板提供。
+项目显式标注优先于模板标注，同级不同描述产生冲突并停止附加有效说明；相同描述保留多份来源。模板 namespace 和资源 namespace 分别保留，资源 namespace 取显式发现信息。说明缺少资源时作为未解析草稿保存，不生成能力。
 
 角色 alias 用于定位旧资料；匹配后的模型绑定遵循上述默认模型规则。跨角色借用资源时，应用目标仍是原 target，说明跟随已选定资源；legacy 角色级资料只附加到匹配角色默认模型的条目。
 
 AI 增强和项目 Agent 最终从第 4 节定义的能力投影获得模型、适用范围及各自的“可写 key/选择值 + description”。`PerformanceCapabilityCatalogV1` 仅用于固定模型上下文的过渡 Adapter；跨模型结果保留分组。`profile` 和 `intersectedProfile` 的匹配、求交集和说明附加集中到目录，消费者只负责投影；profile 的匹配与失效信息留在诊断中。
 
-表演模板编辑器随后可以从目录选真实资源再填写说明，也允许保存暂未安装资源的标注草稿；这种草稿不能进入 AI 的可写能力。这里规定数据流，界面布局另行设计。
+设置中的既有表演模板入口包含“确切资源说明”：从共享目录选择模型资源或独立文件，填写说明并保存至项目或本机说明模板。可显式填写确切身份保存未安装资源草稿；恢复关联按完整身份进行。导出 `manifest.v2.json` 后可打包 ZIP 导入，包内无需携带资源；未知字段随所属标注保留。
 
 ## 6. 场景契约与播放边界
 
 - 第一阶段继续写当前 `{ kind: 'resource', key, durationSeconds?, fadeInSeconds? }`，Expression 继续写当前字符串；不因为目录内部统一就强制二者改成同一种持久化对象。
 - 内联自定义 Motion 继续保存 `tracks` 和 `derivedFrom`。它是场景中的自包含动作实例，目录可展示实例摘要，但不自动注册成可复用资源或引入另一套 parameter track 叠加模型。
-- 校验现有自定义实例时，遵循 Custom Motion 契约；目标参数匹配信息作为诊断，不把模型范围写入持久化约束。重新生成时才要求 `derivedFrom` 来源存在。资源目录不把来源 key 当成自定义动作的执行许可证。具体 gate 缺口在非播放实现阶段修正。
+- 校验现有自定义实例时，遵循 Custom Motion 契约；目标参数匹配信息作为诊断，不把模型范围写入持久化约束。重新生成时才要求 `derivedFrom` 来源存在。资源目录不把来源 key 当成自定义动作的执行许可证。现行非播放 gate 已遵循这一边界。
 - 资源时长继续由现有统一 source preparation 物化。将来复用元数据读取时，应保持有限周期、组合模型、错误回退和显式 fade 的现有规则；compiler 不读取目录或文件。
 - 外部 Motion/Expression 的可执行 source 编码、注册接入和执行兼容规则是后续独立工作。已有 registry 保留；此方案不重建 registry，也不触发外部资源注册。
 - runtime 的 `runtimeKey`、队列、采样、曲线缓存和所有播放行为保持现有职责。目录条目 ID、短名和 AI 说明不穿透成新的播放命令。
@@ -205,13 +214,13 @@ AI 增强和项目 Agent 最终从第 4 节定义的能力投影获得模型、�
 | 只合并 KSM 文档或给字符串数组增加 description | 改动小，但保留了模型来源丢失、活动模型分叉和各入口自行解析的问题；不作为统一方案。 |
 | 将所有说明写进模型 JSON 或强制把说明和动作文件打包 | 资源与说明容易绑定，但破坏只分发说明的模板用途，也要求改写用户/社区模型；不采用。 |
 | 把通用 `ResourceIndex` 扩成处理模型生命周期、AI 画像和场景动作的总模块 | 可以共用列表，但让背景、音频等资源也承担 Live2D 的模型和语义知识；不采用。 |
-| 共享 Live2D 目录，资源发现与语义资料作为输入 Adapter | 在 Live2D 层统一来源绑定、说明附加和上下文解析，复用通用索引；这是建议方案。 |
+| 共享 Live2D 目录，资源发现与语义资料作为输入 Adapter | 在 Live2D 层统一来源绑定、说明附加和上下文解析，复用通用索引；这是采纳方案。 |
 
 代价是需要迁移现有入口并引入显式来源、状态和缓存 revision；第一阶段继续读取旧 profile，存在过渡 Adapter。收益以删除消费者中的重复知识衡量：活动模型推导、key 并集合并、画像求交集和副模型描述剥离集中到目录，输出 Adapter 只做展示、分页及现有契约编码。
 
 模型来源不再被字符串去重抹掉，因此某些过去只显示一项的浏览结果会出现多个来源候选；这必须由模型适用范围和歧义诊断解释，不能重新用“取第一项”消除冲突。
 
-## 8. 建议实施顺序与验收
+## 8. 实施阶段与验收
 
 | 阶段 | 非播放侧改动 | 可以独立验收的结果 |
 | --- | --- | --- |
@@ -220,7 +229,7 @@ AI 增强和项目 Agent 最终从第 4 节定义的能力投影获得模型、�
 | 3. 迁移消费者 | 选择器改用目录；升级 AI 范围投影、Agent 位置查询与资源 gate；同步 fingerprint 和恢复重放；修正自定义来源依赖检查 | 同一单元跨换装仍能按位置选对动作和说明；Agent 浏览及应用查询保留模型信息；删除各入口重复的 key 合并和说明剥离逻辑 |
 | 4. 扩展发现与标注创作 | 将独立文件作为“已发现”条目接入；为确切资源标注另定版本化保存方案 | 外部文件可索引、可描述但不会被当前 AI patch 或选择器错误写成模型 key |
 
-Inspector 目录已由 [目录行为测试](../../src/__tests__/Live2DPerformanceCatalog.test.ts) 和 [Inspector 资源选择与保存测试](../../src/__tests__/InspectorResourceControls.test.tsx) 验证；增强分组与草稿恢复已由上述集成检查验证；以下还包含后续 Agent 与外部发现阶段的验收场景。
+Inspector 目录已由 [目录行为测试](../../src/__tests__/Live2DPerformanceCatalog.test.ts) 和 [Inspector 资源选择与保存测试](../../src/__tests__/InspectorResourceControls.test.tsx) 验证；增强分组与草稿恢复已由上述集成检查验证；Agent、外部发现和精确标注已由下列跨入口检查验证。
 
 主要验收场景：
 
@@ -236,7 +245,7 @@ Inspector 目录已由 [目录行为测试](../../src/__tests__/Live2DPerformanc
 10. 本地 `@mount` 引用按现有资源规则读取；模板采用、协作 projectize 与未知字段保真继续遵循既有契约。
 11. Agent 浏览同一角色多个换装模型时，同名 key 保留各自模型和说明；指定换装前、换装后的目标行或拟插入位置时，只返回相应位置的可写能力。分页继续保留模型信息，查询位置或目录 revision 改变后从新查询第一页开始。
 
-后续实现按这些行为补充模块 Interface 和跨入口集成检查。现有可复用检查包括
+以下行为检查覆盖上述契约：
 [资源 resolver](../../src/__tests__/ResourceAuthoringResolver.test.ts)、
 [模型清单读取](../../src/__tests__/Live2DModelResources.test.ts)、
 [画像匹配与能力构建](../../src/__tests__/PerformanceProfileProvider.test.ts)、
@@ -246,6 +255,7 @@ Inspector 目录已由 [目录行为测试](../../src/__tests__/Live2DPerformanc
 
 ## 9. 文档归属
 
-本文是状态为 `proposed` 的 ADR，不代替已接受 ADR，也不表示实施已完成。KSM-0004/0005 原文保留历史语境并标注过时；不把旧 KSM 的 scene v3、独立叠加轨道或“registry 尚不存在”重新搬入实现计划。
+本文是已接受并实施的非播放侧目录契约；精确标注 artifact 的独立版本与保真规则由 ADR-0040 定义。KSM-0004/0005 继续保留历史语境，旧 scene v3、独立叠加轨道和 registry 草案不恢复为当前规则。模板作者使用流程见[中文模板指南](../cn/template-system.md)和[英文模板指南](../en/template-system.md)。外部文件执行编码和注册仍是独立工作。
 
-方案进入实现时，再按最终契约更新相应 ADR、模板作者文档与 KSM 待办。无需为了这次目录整理新增 scene schema epoch；只有后续持久化语义实际变化时才适用对应的版本演进流程。
+
+实施验证（2026-11-05）：`npm run check` 退出 0，589 个测试文件、7487 项测试通过，TypeScript、仓库卫生和第三方声明检查通过。真实标注的手动/增强/Agent 跨入口检查、独立宿主工具写入、后台诊断及说明包 ZIP 导入均已纳入测试。文档本地链接与 diff 检查通过；未进行浏览器视觉检查。

@@ -16,6 +16,9 @@ import type { AiProseLlmService } from '../services/ai-authoring/AiProseLlmServi
 import { TemplatePackageCatalog, createLoadedTemplatePackage } from '../services/template-package';
 import { buildEnhancementCapabilityPorts } from '../ui/hooks/useEnhancementCapabilityPorts';
 import { runDraftEnhancement } from '../ui/ai-prose/runDraftEnhancement';
+import { createProjectAgentPerformanceCatalogResolver } from '../services/project-agent-service/ProjectAgentPerformanceCatalogResolver';
+import { createPerformanceProfileProviderFromTemplatePackages } from '../services/template-package/TemplatePerformanceProfileProvider';
+import { PerformanceSceneContext, type PerformanceSceneLocator } from '../services/live2d/PerformanceSceneContext';
 import { modelDeclaration, performanceCatalogFixture } from './fixtures/performanceCatalog';
 
 function document(): CurrentSceneDocument {
@@ -75,14 +78,13 @@ function checkpoint(result: Awaited<ReturnType<typeof run>>) {
 describe('scoped enhancement integration', () => {
   it.each([true, false])('keeps exact-model descriptions and applicability through formal prompt and gate (shared key: %s)', async shared => {
     const f = fixture(shared ? ['wave'] : ['idle']);
-    const query = f.catalog.query.bind(f.catalog);
-    // Simulate an exact-model annotation source; V1 profiles only annotate the default model.
-    vi.spyOn(f.catalog, 'query').mockImplementation(async input => {
-      const snapshot = await query(input);
-      return { ...snapshot, entries: snapshot.entries.map(entry => entry.identity.model === 'outfit.model3.json'
-        ? { ...entry, annotations: [{ characterId: 'hero', profileId: 'outfit-annotation', description: entry.identity.kind === 'motion' ? '转身' : '微笑' }] }
-        : entry) };
-    });
+    const template = f.templates.getPackages()[0]!;
+    f.templates.setPackages([createLoadedTemplatePackage({ ...template.manifest, performanceAnnotations: [{
+      schemaVersion: 1, id: 'outfit-exact', name: 'Outfit', annotations: [
+        { id: 'turn', kind: 'motion', resource: { kind: 'modelEntry', model: 'outfit.model3.json', key: 'wave' }, description: '转身' },
+        { id: 'face', kind: 'expression', resource: { kind: 'modelEntry', model: 'outfit.model3.json', key: 'smile' }, description: '微笑' },
+      ],
+    }] }, template.source)]);
     const doc = document();
     const llm = model();
     const binding = { sceneSessionEpoch: 0, documentVersion: 1 };
@@ -110,6 +112,46 @@ describe('scoped enhancement integration', () => {
       const invalid = model({ version: 1, operations: [{ kind: 'updateCompanion', line: 2, patch: { params: { motion: 'wave' } } }] });
       expect((await run(doc, f.ports().modelCapabilityPort, invalid.llm)).diagnostics).toContainEqual(expect.objectContaining({ code: 'motion_unavailable' }));
     }
+  });
+
+  it('keeps manual, enhancement and Agent choices aligned through same-time switches and speaker companions', async () => {
+    const f = fixture();
+    const template = f.templates.getPackages()[0]!;
+    f.templates.setPackages([createLoadedTemplatePackage({ ...template.manifest, performanceAnnotations: [{
+      schemaVersion: 1, id: 'exact', name: 'Exact', annotations: [{
+        id: 'turn', kind: 'motion', resource: { kind: 'modelEntry', model: 'outfit.model3.json', key: 'wave' }, description: '转身',
+      }],
+    }] }, template.source)]);
+    const doc: CurrentSceneDocument = { ...document(), statements: [
+      { id: 'before', type: 'characterPerformance', time: 2, params: { target: 'hero', motion: '' } },
+      { id: 'switch', type: 'characterPresence', time: 2, params: { id: 'hero', mode: 'enter', model: 'outfit.model3.json' } },
+      { id: 'after', type: 'characterPerformance', time: 2, params: { target: 'hero', motion: '' } },
+      { id: 'dialogue', type: 'dialogue', time: 2, params: { speakerId: 'hero', text: 'Hello', durationSeconds: 1 }, companions: [
+        { id: 'gesture', type: 'characterPerformance', anchor: 'start', offset: 0, params: { target: '$speaker', motion: '' } },
+      ] },
+    ] };
+    const original = structuredClone(doc);
+    const provider = createPerformanceProfileProviderFromTemplatePackages(f.templates.getPackages());
+    const agent = createProjectAgentPerformanceCatalogResolver({ getSceneSnapshot: () => doc, catalog: f.catalog, profileProvider: provider });
+    const cases: readonly [Extract<PerformanceSceneLocator, { kind: 'statement' | 'companion' }>, string, string][] = [
+      [{ kind: 'statement', statementId: 'before' }, 'default.model3.json', '挥手'],
+      [{ kind: 'statement', statementId: 'after' }, 'outfit.model3.json', '转身'],
+      [{ kind: 'companion', statementId: 'dialogue', companionId: 'gesture' }, 'outfit.model3.json', '转身'],
+    ];
+    for (const [locator, model, description] of cases) {
+      const manual = await f.catalog.query({ context: new PerformanceSceneContext(doc), locator, profileProvider: provider });
+      const selection = f.catalog.resolveSelection(manual, { kind: 'saved', resourceKind: 'motion', key: 'wave' });
+      expect(selection).toMatchObject({ ok: true, value: { kind: 'resource', key: 'wave' }, entry: { identity: { model } } });
+      const enhancement = await f.ports().modelCapabilityPort.queryAt({ document: doc, locator });
+      expect(enhancement.motions).toEqual([{ key: 'wave', description }]);
+      const queried = await agent.resolve({ characterId: 'hero', purpose: 'apply', position: locator });
+      expect(queried.ok).toBe(true);
+      if (!queried.ok) throw new Error(queried.message);
+      expect(queried.value.catalog.characters[0]?.motions).toEqual([
+        { key: 'wave', model, status: 'selectable', value: { kind: 'resource', key: 'wave' }, description },
+      ]);
+    }
+    expect(doc).toEqual(original);
   });
 
   it.each(['description', 'template-order', 'template-enabled', 'default-model', 'model-file', 'mount', 'position'] as const)(

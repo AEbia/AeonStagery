@@ -1,3 +1,7 @@
+import { createLoadedTemplatePackage } from '../services/template-package/TemplatePackageLoader';
+import { createPerformanceProfileProviderFromTemplatePackages } from '../services/template-package/TemplatePerformanceProfileProvider';
+import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
+import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,6 +65,31 @@ describe('template package ZIP import', () => {
       'assets',
       'example.txt',
     ), 'utf8')).toBe('replacement version');
+  });
+
+  it('imports and adopts a profile-only exact annotation package without requiring its described resources', async () => {
+    const root = await makeTemporaryRoot();
+    const archivePath = path.join(root, 'annotations.zip');
+    const annotationDocument = { schemaVersion: 1, id: 'exact', name: 'Exact', futureDocument: { keep: true }, annotations: [
+      { id: 'wave', kind: 'motion', resource: { kind: 'modelEntry', model: 'assets/models/hero.model3.json', key: 'sdk/wave', futureResource: 'preserved' }, description: 'Imported wave', futureAnnotation: ['keep'] },
+      { id: 'file', kind: 'motion', resource: { kind: 'externalFile', file: 'assets/not-installed.motion3.json' }, description: 'Missing file draft' },
+    ] };
+    await writeStoredZip(archivePath, { 'manifest.v2.json': JSON.stringify({ ...makeManifest('1.0.0'), performanceAnnotations: [annotationDocument] }) });
+    const inspection = await inspectTemplatePackageArchive(archivePath);
+    await installTemplatePackageArchive(inspection, root, false);
+    const packageRoot = path.join(root, 'templates', 'aeonstagery.test-template');
+    const loaded = createLoadedTemplatePackage(JSON.parse(await readFile(path.join(packageRoot, 'manifest.v2.json'), 'utf8')), { scope: 'user', packageRoot });
+    expect(loaded.manifest.assets).toBeUndefined();
+    expect(loaded.manifest.performanceAnnotations?.[0]).toEqual(annotationDocument);
+    const provider = createPerformanceProfileProviderFromTemplatePackages([loaded], ['aeonstagery.test-template']);
+    const model = 'assets/models/hero.model3.json';
+    const catalog = new Live2DPerformanceCatalog({ readFile: async path => ({ path, data: JSON.stringify({ FileReferences: { Motions: { 'sdk/wave': [{ File: 'wave.motion3.json' }] } } }) }) }, async reference => `/project/${reference}`);
+    const snapshot = await catalog.query({
+      context: new PerformanceSceneContext({ schemaVersion: 5, sceneId: 'imported', meta: { title: 'Imported', characters: [{ id: 'hero', name: 'Hero', model }] }, statements: [] }),
+      locator: { kind: 'insert-statement', statementIndex: 0, time: 0, target: 'hero' }, purpose: 'browse', profileProvider: provider,
+    });
+    expect(snapshot.entries[0].annotations[0].description).toBe('Imported wave');
+    expect(snapshot.unresolvedAnnotations?.map(item => item.annotation.id)).toEqual(['file']);
   });
 
   it('rejects traversal, absolute, Windows, and NUL archive paths', () => {

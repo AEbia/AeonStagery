@@ -26,7 +26,7 @@ function previewCatalog(keys: string[]): InspectorPerformanceCatalog {
     declarations: [], annotations: [], status: 'selectable' as const,
   })));
   return {
-    snapshot: { revision: 'preview-fixture', status: 'ready', position: { ok: true, value: { time: 0, statementOrder: 0, companionOrder: 0, characterId: 'hero', model: 'figure/model.json' } }, entries, reads: [], diagnostics: [] },
+    snapshot: { revision: 'preview-fixture', status: 'ready', position: { ok: true, value: { time: 0, statementOrder: 0, companionOrder: 0, characterId: 'hero', model: 'figure/model.json' } }, entries, reads: [], diagnostics: [], externalFiles: [], externalDiagnostics: [] },
     loading: false, refresh: () => {},
     select: async (kind, key) => {
       const entry = entries.find(candidate => candidate.identity.kind === kind && candidate.identity.key === key)!;

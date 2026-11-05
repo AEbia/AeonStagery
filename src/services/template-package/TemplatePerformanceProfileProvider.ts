@@ -8,6 +8,7 @@ import type {
   SceneCharacterIdentity,
 } from '../ai-authoring/performance/PerformanceProfileTypes';
 import type { LoadedTemplatePackage } from './TemplatePackageManifest';
+import type { PerformanceAnnotationSource } from '../live2d/PerformanceAnnotations';
 import { createTemplatePackageView } from './TemplatePackageLoader';
 
 /**
@@ -24,7 +25,12 @@ export function createPerformanceProfileProviderFromTemplatePackages(
     [...packages],
     enabledTemplateIds ? { enabledTemplateIds: [...enabledTemplateIds] } : {},
   );
-  if (view.performanceProfiles.length === 0) return null;
+  const projectPackages = createTemplatePackageView([...packages]).packages.filter(pkg => pkg.source.scope === 'project');
+  const annotationPackages = [...view.packages, ...projectPackages.filter(pkg => !view.packages.includes(pkg))];
+  const annotations: PerformanceAnnotationSource[] = annotationPackages.flatMap(pkg => (pkg.manifest.performanceAnnotations ?? []).map(document => ({
+    document, scope: pkg.source.scope === 'project' ? 'project' as const : 'template' as const, templateId: pkg.manifest.template.id, namespace: pkg.manifest.template.id,
+  })));
+  if (view.performanceProfiles.length === 0 && annotations.length === 0) return null;
   const sources: PerformanceProfileSourceV1[] = view.performanceProfiles.map((profile) => ({
     profile: {
       schemaVersion: profile.schemaVersion,
@@ -35,7 +41,7 @@ export function createPerformanceProfileProviderFromTemplatePackages(
     priority: profile.priority,
     templateId: profile.source.templateId,
   }));
-  return new StaticPerformanceProfileProvider({ sources });
+  return new StaticPerformanceProfileProvider({ sources, annotations });
 }
 
 /**
@@ -56,6 +62,7 @@ export function createLazyPerformanceProfileProvider(
       const provider = resolve();
       return provider ? provider.resolveCharacter(sceneCharacter) : { status: 'none' };
     },
+    listAnnotations() { return resolve()?.listAnnotations?.() ?? []; },
     listProfiles() {
       return resolve()?.listProfiles() ?? [];
     },

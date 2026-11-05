@@ -1,4 +1,5 @@
 import type { ResourceKind } from '../../api/types/project';
+import { isLive2DModelEntryPath as isModelEntrypoint } from '../collaboration/assets/Live2DModelEntry';
 import { extractLive2DModelData } from '../../engine/Live2DModelData';
 
 export interface ResourceImageDimensions {
@@ -74,14 +75,10 @@ const MIME_BY_EXT: Record<string, string> = {
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 const AUDIO_EXT = /\.(mp3|wav|ogg|m4a|flac)$/i;
 const FONT_EXT = /\.(ttf|otf|woff2?)$/i;
-const MODEL_ENTRY = /(?:^|\/)(?:model\.json|model\.model3\.json)$/i;
-const ANY_MODEL_ENTRY = /(?:^|\/)model(?:\.model3)?\.json$/i;
 
 /** True for a file name that marks a Live2D model bundle entrypoint. */
 export function isLive2DModelEntryPath(relative: string): boolean {
-  return MODEL_ENTRY.test(relative)
-    || ANY_MODEL_ENTRY.test(relative)
-    || relative.replace(/\\/g, '/').toLowerCase().endsWith('.wmdl');
+  return isModelEntrypoint(relative);
 }
 
 export function resourceMimeType(path: string): string | undefined {

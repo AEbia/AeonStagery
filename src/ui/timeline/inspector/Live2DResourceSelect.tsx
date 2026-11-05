@@ -65,7 +65,7 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
   const options = (snapshot?.entries ?? []).filter(entry => entry.identity.kind === kind && entry.status === 'selectable').map(entry => ({
     value: entry.identity.key, label: entry.identity.key, primaryGroup: '模型资源', preserveLabel: true,
     description: [
-      ...entry.annotations.filter(annotation => annotation.characterId === charId).flatMap(annotation => annotation.description ? [annotation.description] : []),
+      ...entry.annotations.filter(annotation => annotation.annotationId || annotation.characterId === charId).flatMap(annotation => annotation.description ? [annotation.description] : []),
       `模型：${entry.identity.model}`,
     ].join(' · '),
   }));
