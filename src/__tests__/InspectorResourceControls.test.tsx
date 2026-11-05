@@ -3,13 +3,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InlineFilePicker } from '../ui/InlineFilePicker';
 import { CompanionPerformancePickers } from '../ui/timeline/inspector/panels/CompanionPerformancePickers';
-import type { DialogueCompanion } from '../api/types/semantic-scene';
+import { SCENE_SCHEMA_VERSION, type CurrentSceneDocument, type DialogueCompanion, type SceneStatement } from '../api/types/semantic-scene';
+import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
 import type { TimelineScene } from '../ui/timeline/semanticTimelineTypes';
-import type { TimelineAction } from '../ui/timeline/semanticTimelineTypes';
+import { TemplatePackageCatalog } from '../services/template-package/TemplatePackageCatalog';
+import { parseTemplatePackageManifest, type LoadedTemplatePackage } from '../services/template-package/TemplatePackageManifest';
+import { SemanticTimelineAuthoringService } from '../services/timeline-authoring/SemanticTimelineAuthoringService';
+import { AUTHORING_SCHEMA_VERSION } from '../api/types/authoring';
+import { sceneDocumentCodec } from '../services/semantic-scene';
 
 const state = vi.hoisted(() => ({
   adapter: {
-    getModelDataFromPath: vi.fn(),
+    readModel: vi.fn(),
     playMotion: vi.fn(),
     stopAllMotions: vi.fn(),
     setExpression: vi.fn(),
@@ -17,10 +22,23 @@ const state = vi.hoisted(() => ({
   assets: { importAssetPath: vi.fn(async () => 'background/imported.png') },
 }));
 
+
+const catalogServices = {
+  templatePackages: new TemplatePackageCatalog(),
+  projectResources: { getCurrentProject: () => ({}), resolveForRead: async (reference: string) => reference },
+  fileAccess: { readFile: async (path: string) => {
+    const data: { motions: string[]; expressions: string[] } = await state.adapter.readModel(path);
+    return { path, data: JSON.stringify({ FileReferences: {
+      Motions: Object.fromEntries(data.motions.map(key => [key, []])),
+      Expressions: data.expressions.map(Name => ({ Name })),
+    } }) };
+  } },
+};
+
 vi.mock('../ui/context/AppContext', () => ({
   useCharacterAdapter: () => state.adapter,
   useSceneAssetService: () => state.assets,
-  useOptionalApp: () => null,
+  useOptionalApp: () => ({ services: catalogServices }),
 }));
 vi.mock('../ui/AssetBrowserModal', () => ({
   AssetBrowserModal: ({ onSelect, onClose }: { onSelect: (path: string) => void; onClose: () => void }) => (
@@ -43,13 +61,100 @@ const companion: Extract<DialogueCompanion, { type: 'characterPerformance' }> = 
   params: { target: '$speaker' },
 };
 
+function companionDocument(time = 0, entrances: SceneStatement[] = []): CurrentSceneDocument {
+  return {
+    schemaVersion: SCENE_SCHEMA_VERSION, sceneId: sceneData.sceneId, meta: structuredClone(sceneData.meta),
+    statements: [...entrances, { id: 'line', time, type: 'dialogue',
+      params: { speakerId: 'hero', text: 'Hello', durationSeconds: 2 }, companions: [structuredClone(companion)] }],
+  };
+}
+
+function pickerProps(document: CurrentSceneDocument) {
+  const parent = document.statements.find((item) => item.type === 'dialogue');
+  const performance = parent?.companions?.find((item) => item.type === 'characterPerformance');
+  if (!parent || !performance) throw new Error('Missing companion fixture');
+  return {
+    companion: performance, parentStatementId: parent.id, context: new PerformanceSceneContext(document),
+    sceneData: { sceneId: document.sceneId, meta: document.meta, timeline: [] }, onChange: vi.fn(),
+  };
+}
+
 describe('Inspector resource controls', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    state.adapter.getModelDataFromPath.mockReset();
-    state.adapter.getModelDataFromPath.mockResolvedValue({ motions: ['mygo/hero/nod'], expressions: ['smile'] });
+    catalogServices.templatePackages.setPackages([]);
+    state.adapter.readModel.mockReset();
+    state.adapter.readModel.mockResolvedValue({ motions: ['mygo/hero/nod'], expressions: ['smile'] });
   });
   afterEach(cleanup);
+
+  function profilePackage(description: string): LoadedTemplatePackage {
+    return { source: { scope: 'user', packageRoot: '/templates/acting' }, manifest: parseTemplatePackageManifest({
+      manifestSchemaVersion: 2,
+      template: { id: 'acting', name: 'Acting', version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+      performanceProfiles: [{ schemaVersion: 1, id: 'acting-profile', name: 'Acting', characters: [{
+        id: 'hero', motions: [{ key: 'mygo/hero/nod', description }], expressions: [{ key: 'smile', description: '微笑' }],
+      }] }],
+    }) };
+  }
+
+  it('binds descriptions to the default model across outfit changes, template edits and disablement', async () => {
+    catalogServices.templatePackages.setPackages([profilePackage('默认模型点头')]);
+    const document = companionDocument(5, [{ id: 'change', type: 'characterPresence', time: 3,
+      params: { mode: 'enter', id: 'hero', model: 'figure/hero/outfit.model.json' } }]);
+    const view = render(<CompanionPerformancePickers {...pickerProps(document)} />);
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    expect(screen.queryByText(/默认模型点头/)).toBeNull();
+    expect(screen.getByText('模型：figure/hero/outfit.model.json')).toBeTruthy();
+
+    document.meta.characters![0].model = 'figure/hero/outfit.model.json';
+    view.rerender(<CompanionPerformancePickers {...pickerProps(document)} />);
+    await screen.findByText(/默认模型点头/);
+    act(() => { catalogServices.templatePackages.setPackages([profilePackage('修改后的点头说明')]); });
+    await screen.findByText(/修改后的点头说明/);
+    expect(screen.queryByText(/默认模型点头/)).toBeNull();
+    act(() => { catalogServices.templatePackages.setPackages([]); });
+    await waitFor(() => expect(screen.queryByText(/修改后的点头说明/)).toBeNull());
+    expect(await screen.findByRole('option', { name: 'mygo/hero/nod' })).toBeTruthy();
+  });
+
+  it('retries a failed read, blocks a selection after file failure, and saves resolved resource values through semantic authoring', async () => {
+    state.adapter.readModel.mockRejectedValue(new Error('Disk unavailable'));
+    let document = companionDocument();
+    const authoring = new SemanticTimelineAuthoringService();
+    const onChange = vi.fn((key: string, value: unknown) => {
+      const companion = document.statements[0].companions![0];
+      if (companion.type !== 'characterPerformance') throw new Error('Expected performance');
+      document = authoring.author(document, {
+        version: AUTHORING_SCHEMA_VERSION, correlationId: 'catalog-pick', origin: 'timeline-editor', kind: 'update-dialogue-companion',
+        locator: { statementId: 'line', companionId: companion.id },
+        patch: { params: { ...companion.params, [key]: value } },
+      }).document;
+    });
+    render(<CompanionPerformancePickers {...pickerProps(document)} onChange={onChange} />);
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    await screen.findByText('模型资源读取失败。修复文件后重试。');
+    expect(screen.queryByRole('option', { name: 'mygo/hero/nod' })).toBeNull();
+    state.adapter.readModel.mockResolvedValue({ motions: ['mygo/hero/nod'], expressions: ['smile'] });
+    fireEvent.click(screen.getByRole('button', { name: '重新读取资源' }));
+    const option = await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    state.adapter.readModel.mockRejectedValueOnce(new Error('File disappeared'));
+    fireEvent.click(option);
+    await screen.findByRole('alert');
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'mygo/hero/nod' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('combobox', { name: '表情' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'smile' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+    const saved = sceneDocumentCodec.prepareForSave(document);
+    const loaded = sceneDocumentCodec.parseAndValidate(JSON.parse(JSON.stringify(saved)));
+    expect(loaded.statements[0].companions![0].params).toMatchObject({
+      target: '$speaker', motion: { kind: 'resource', key: 'mygo/hero/nod' }, expression: 'smile',
+    });
+  });
 
   it('browses and clears assets without exposing a manual path input', () => {
     const onChange = vi.fn();
@@ -65,17 +170,16 @@ describe('Inspector resource controls', () => {
 
   it('uses the speaker model at the companion time and authors full resource keys with explicit previews', async () => {
     const onChange = vi.fn();
+    const document = companionDocument(5, [{ id: 'enter', type: 'characterPresence', time: 3,
+      params: { mode: 'enter', id: 'hero', model: 'figure/hero/summer.model.json' } }]);
     render(<CompanionPerformancePickers
-      companion={companion} speakerId="hero" atTime={5} sceneData={sceneData}
-      timelineActions={[{ action: 'addCharacter', time: 3, params: { id: 'hero', model: 'figure/hero/summer.model.json' } }]}
+      {...pickerProps(document)}
       onChange={onChange}
     />);
-    await waitFor(() => expect(state.adapter.getModelDataFromPath).toHaveBeenCalledWith('figure/hero/summer.model.json'));
+    await waitFor(() => expect(state.adapter.readModel).toHaveBeenCalledWith('figure/hero/summer.model.json'));
     await waitFor(() => expect(screen.getByRole('combobox', { name: '动作' }).textContent).not.toContain('加载中'));
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    expect(screen.getByRole('listbox', { name: '一级分组' })).toBeTruthy();
-    expect(screen.getByRole('listbox', { name: '二级分组' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '预览 mygo/hero/nod' }));
+    fireEvent.click(await screen.findByRole('button', { name: '预览 mygo/hero/nod' }));
     const frame = await screen.findByTitle('动作预览模型') as HTMLIFrameElement;
     const preview = vi.spyOn(frame.contentWindow!, 'postMessage');
     fireEvent.load(frame);
@@ -84,65 +188,77 @@ describe('Inspector resource controls', () => {
     }), '*'));
     expect(state.adapter.playMotion).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('option', { name: 'nod' }));
-    expect(onChange).toHaveBeenLastCalledWith('motion', { kind: 'resource', key: 'mygo/hero/nod' });
+    fireEvent.click(screen.getByRole('option', { name: /mygo\/hero\/nod/ }));
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('motion', { kind: 'resource', key: 'mygo/hero/nod' }));
     fireEvent.click(screen.getByRole('combobox', { name: '表情' }));
-    fireEvent.click(screen.getByRole('option', { name: 'smile' }));
-    expect(onChange).toHaveBeenLastCalledWith('expression', 'smile');
+    fireEvent.click(await screen.findByRole('option', { name: 'smile' }));
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('expression', 'smile'));
   });
 
   it('discards late model results when the companion target changes', async () => {
     let finishHero!: (data: { motions: string[]; expressions: string[] }) => void;
-    state.adapter.getModelDataFromPath.mockImplementation((path: string) => path.includes('/hero/')
+    state.adapter.readModel.mockImplementation((path: string) => path.includes('/hero/')
       ? new Promise((resolve) => { finishHero = resolve; })
       : Promise.resolve({ motions: ['side_wave'], expressions: [] }));
-    const props = { companion, speakerId: 'hero', atTime: 0, sceneData, timelineActions: [], onChange: vi.fn() };
+    const document = companionDocument();
+    const props = pickerProps(document);
     const view = render(<CompanionPerformancePickers {...props} />);
-    view.rerender(<CompanionPerformancePickers {...props} companion={{ ...companion, params: { target: 'side' } }} />);
+    document.statements[0].companions![0].params = { target: 'side' };
+    view.rerender(<CompanionPerformancePickers {...pickerProps(document)} />);
     await waitFor(() => expect(screen.getByRole('combobox', { name: '动作' }).textContent).not.toContain('加载中'));
     await act(async () => { finishHero({ motions: ['hero_nod'], expressions: [] }); });
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    expect(screen.getByRole('option', { name: 'side_wave' })).toBeTruthy();
+    expect(await screen.findByRole('option', { name: 'side_wave' })).toBeTruthy();
     expect(screen.queryByRole('option', { name: 'hero_nod' })).toBeNull();
   });
 
-  it('skips unchanged timeline scans and refreshes model data when query inputs change', async () => {
-    let visits = 0;
-    const timelineActions: TimelineAction[] = Array.from({ length: 20000 }, (_, time) => ({
-      action: 'dialogue', params: {}, get time() { visits++; return time; },
-    }));
-    timelineActions[10000] = {
-      action: 'addCharacter', time: 10000,
-      params: { id: 'hero', model: 'figure/hero/summer.model.json' },
-    };
-    const props = { companion, speakerId: 'hero', atTime: 20000, sceneData, timelineActions, onChange: vi.fn() };
+  it('discards a pending selection when the bound speaker changes before validation completes', async () => {
+    const document = companionDocument();
+    const onChange = vi.fn();
+    const view = render(<CompanionPerformancePickers {...pickerProps(document)} onChange={onChange} />);
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    const option = await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    let complete: ((data: { motions: string[]; expressions: string[] }) => void) | undefined;
+    state.adapter.readModel.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    fireEvent.click(option);
+    await waitFor(() => expect(complete).toBeTypeOf('function'));
+    const line = document.statements[0];
+    if (line.type !== 'dialogue') throw new Error('Expected dialogue');
+    line.params.speakerId = 'side';
+    view.rerender(<CompanionPerformancePickers {...pickerProps(document)} onChange={onChange} />);
+    await act(async () => { complete?.({ motions: ['mygo/hero/nod'], expressions: [] }); });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('refreshes resources after companion moves, model changes, speaker changes and default model edits', async () => {
+    const document = companionDocument(10, [{ id: 'enter', type: 'characterPresence', time: 8,
+      params: { mode: 'enter', id: 'hero', model: 'figure/hero/summer.model.json' } }]);
+    const props = pickerProps(document);
     const view = render(<CompanionPerformancePickers {...props} />);
     await waitFor(() => expect(screen.getByRole('combobox', { name: '动作' }).textContent).not.toContain('加载中'));
-    expect(state.adapter.getModelDataFromPath).toHaveBeenLastCalledWith('figure/hero/summer.model.json');
+    expect(state.adapter.readModel).toHaveBeenLastCalledWith('figure/hero/summer.model.json');
 
-    visits = 0;
     for (let index = 0; index < 5; index++) {
       view.rerender(<CompanionPerformancePickers {...props} onChange={vi.fn()} />);
     }
-    expect(visits).toBe(0);
-    expect(state.adapter.getModelDataFromPath).toHaveBeenCalledTimes(1);
+    expect(state.adapter.readModel).toHaveBeenCalledTimes(1);
 
-    view.rerender(<CompanionPerformancePickers {...props} atTime={5} />);
-    await waitFor(() => expect(state.adapter.getModelDataFromPath).toHaveBeenLastCalledWith('figure/hero/default.model.json'));
-    expect(visits).toBeGreaterThan(0);
+    document.statements[1].companions![0].offset = -5;
+    view.rerender(<CompanionPerformancePickers {...pickerProps(document)} />);
+    await waitFor(() => expect(state.adapter.readModel).toHaveBeenLastCalledWith('figure/hero/default.model.json'));
+    document.statements[0] = { id: 'enter', type: 'characterPresence', time: 3,
+      params: { mode: 'enter', id: 'hero', model: 'figure/hero/winter.model.json' } };
+    view.rerender(<CompanionPerformancePickers {...pickerProps(document)} />);
+    await waitFor(() => expect(state.adapter.readModel).toHaveBeenLastCalledWith('figure/hero/winter.model.json'));
 
-    view.rerender(<CompanionPerformancePickers {...props} timelineActions={[
-      { action: 'addCharacter', time: 3, params: { id: 'hero', model: 'figure/hero/winter.model.json' } },
-    ]} />);
-    await waitFor(() => expect(state.adapter.getModelDataFromPath).toHaveBeenLastCalledWith('figure/hero/winter.model.json'));
+    document.statements[1].params = { speakerId: 'side', text: 'Hello', durationSeconds: 2 };
+    view.rerender(<CompanionPerformancePickers {...pickerProps(document)} />);
+    await waitFor(() => expect(state.adapter.readModel).toHaveBeenLastCalledWith('figure/side/model.json'));
 
-    view.rerender(<CompanionPerformancePickers {...props} speakerId="side" />);
-    await waitFor(() => expect(state.adapter.getModelDataFromPath).toHaveBeenLastCalledWith('figure/side/model.json'));
-
-    view.rerender(<CompanionPerformancePickers {...props} atTime={0} sceneData={{
-      ...sceneData,
-      meta: { ...sceneData.meta, characters: [{ id: 'hero', name: '主角', model: 'figure/hero/new.model.json' }] },
-    }} />);
-    await waitFor(() => expect(state.adapter.getModelDataFromPath).toHaveBeenLastCalledWith('figure/hero/new.model.json'));
+    document.statements[1].params = { speakerId: 'hero', text: 'Hello', durationSeconds: 2 };
+    document.statements[1].time = 5;
+    document.meta.characters = [{ id: 'hero', name: '主角', model: 'figure/hero/new.model.json' }];
+    view.rerender(<CompanionPerformancePickers {...pickerProps(document)} />);
+    await waitFor(() => expect(state.adapter.readModel).toHaveBeenLastCalledWith('figure/hero/new.model.json'));
   });
 });

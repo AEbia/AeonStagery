@@ -26,7 +26,7 @@ const testState = vi.hoisted(() => {
     }],
   };
 
-  const getModelDataFromPath = vi.fn(async () => ({ motions: ['idle'], expressions: ['smile'] }));
+  const readModel = vi.fn(async (_path: string) => ({ motions: ['idle'], expressions: ['smile'] }));
   const prepareDialogueStyle = vi.fn(async () => ({}));
   return {
     semanticDocument: semanticDocument as any,
@@ -34,7 +34,7 @@ const testState = vi.hoisted(() => {
     compiledScene: null as any,
     currentProject: null as any,
     prepareDialogueStyle,
-    getModelDataFromPath,
+    readModel,
     semanticAuthoring: { author: vi.fn(async () => ({ createdStatementIds: ['created-dependency'] })) },
     customMotionConversion: { convert: vi.fn() },
     projectWorkspace: {
@@ -48,7 +48,7 @@ const testState = vi.hoisted(() => {
       subscribeTime: vi.fn(() => () => {}),
     },
     characterAdapter: {
-      getModelDataFromPath,
+      readModel,
       hasCharacter: vi.fn(() => true),
       playMotion: vi.fn(),
       sampleMotion: vi.fn(async () => ({})),
@@ -57,6 +57,18 @@ const testState = vi.hoisted(() => {
     },
   };
 });
+
+
+const catalogServices = {
+  projectResources: { getCurrentProject: () => ({}), resolveForRead: async (reference: string) => reference },
+  fileAccess: { readFile: async (path: string) => {
+    const data = await testState.readModel(path);
+    return { path, data: JSON.stringify({ FileReferences: {
+      Motions: Object.fromEntries(data.motions.map(key => [key, []])),
+      Expressions: data.expressions.map(Name => ({ Name })),
+    } }) };
+  } },
+};
 
 vi.mock('../ui/context/AppContext', () => ({
   useApp: () => ({
@@ -87,7 +99,10 @@ vi.mock('../ui/context/AppContext', () => ({
       },
     },
   }),
-  useOptionalApp: () => ({ services: { projectWorkspace: testState.projectWorkspace } }),
+  useOptionalApp: () => ({ services: {
+    projectWorkspace: testState.projectWorkspace,
+    ...catalogServices,
+  } }),
   useCharacterAdapter: () => testState.characterAdapter,
   useCollaborationPresence: () => ({ peers: [] }),
   useDocumentStore: () => ({
@@ -115,6 +130,45 @@ describe('ActionInspector', () => {
     testState.customMotionConversion.convert.mockReset();
     testState.semanticAuthoring.author.mockClear();
     testState.playbackAdapter.getCurrentTime.mockReturnValue(4);
+  });
+
+  it.each([true, false])('loads models at the selected source position across same-time changes (compiled: %s)', async (compiled) => {
+    const document: CurrentSceneDocument = {
+      schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'model-positions',
+      meta: testState.defaultSemanticDocument.meta,
+      statements: [
+        { id: 'before', time: 4, type: 'characterPerformance', params: { target: 'sakiko', motion: '' } },
+        { id: 'line', time: 4, type: 'dialogue', params: { speakerId: 'sakiko', text: 'Hello', durationSeconds: 2 }, companions: [
+          { id: 'attached', type: 'characterPerformance', anchor: 'end', offset: -2, params: { target: '$speaker', motion: '' } },
+        ] },
+        { id: 'change', time: 4, type: 'characterPresence', params: { id: 'sakiko', mode: 'enter', model: 'models/summer.model3.json' } },
+        { id: 'after', time: 4, type: 'characterPerformance', params: { target: 'sakiko', motion: '' } },
+      ],
+    };
+    const snapshot = () => readSemanticTimelineSnapshot({
+      getCurrentSceneDocumentSnapshot: () => document,
+      getCompiledSceneSnapshot: () => compiled ? sceneStatementCompiler.compile(document) : null,
+    });
+    const props = (id: string) => {
+      const semanticSnapshot = snapshot();
+      const selected = semanticSnapshot.items.find((item) => item.source.id === id);
+      if (!selected) throw new Error(`Missing source ${id}`);
+      return {
+        semanticSnapshot, sceneData: { sceneId: document.sceneId, meta: document.meta, timeline: [] },
+        selectedActionIds: { [selected.id]: true }, setSelectedIds: vi.fn(), updateAction: vi.fn(),
+        updateParam: vi.fn(), replaceSourceParams: vi.fn(), deleteAction: vi.fn(), onClose: vi.fn(),
+      };
+    };
+    testState.readModel.mockClear();
+    const view = render(<ActionInspector {...props('before')} />);
+    await waitFor(() => expect(testState.readModel).toHaveBeenLastCalledWith('models/sakiko.model3.json'));
+    view.rerender(<ActionInspector {...props('after')} />);
+    await waitFor(() => expect(testState.readModel).toHaveBeenLastCalledWith('models/summer.model3.json'));
+    view.rerender(<ActionInspector {...props('attached')} />);
+    await waitFor(() => expect(testState.readModel).toHaveBeenLastCalledWith('models/sakiko.model3.json'));
+    document.statements[1].companions![0].offset = -1;
+    view.rerender(<ActionInspector {...props('attached')} />);
+    await waitFor(() => expect(testState.readModel).toHaveBeenLastCalledWith('models/summer.model3.json'));
   });
 
   it.each(['blur', 'post'] as const)('selects arbitrary characters and environment layers for %s', async (effect) => {
@@ -202,7 +256,7 @@ describe('ActionInspector', () => {
   });
 
   it('loads model metadata only once when its own state updates', async () => {
-    testState.getModelDataFromPath.mockClear();
+    testState.readModel.mockClear();
 
     render(
       <ActionInspector
@@ -222,13 +276,13 @@ describe('ActionInspector', () => {
     );
 
     await waitFor(() => {
-      expect(testState.getModelDataFromPath).toHaveBeenCalledWith('models/sakiko.model3.json');
+      expect(testState.readModel).toHaveBeenCalledWith('models/sakiko.model3.json');
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
-    expect(testState.getModelDataFromPath).toHaveBeenCalledTimes(1);
+    expect(testState.readModel).toHaveBeenCalledTimes(1);
   });
 
   it('adds a lifecycle target dependency for the selected start statement at the playhead', async () => {
@@ -695,7 +749,7 @@ describe('ActionInspector', () => {
   });
 
   function renderPlayMotionInspector(motion: string) {
-    testState.getModelDataFromPath.mockResolvedValue({ motions: ['idle', 'wave'], expressions: [] });
+    testState.readModel.mockResolvedValue({ motions: ['idle', 'wave'], expressions: [] });
     testState.semanticDocument = {
       schemaVersion: 4,
       sceneId: 'scene_1',
@@ -745,7 +799,7 @@ describe('ActionInspector', () => {
     await waitFor(() => expect(screen.getByTestId('action-param-motion')).toBeTruthy());
     fireEvent.click(screen.getByTestId('action-param-motion'));
 
-    fireEvent.mouseEnter(screen.getByRole('option', { name: 'wave' }));
+    fireEvent.mouseEnter(await screen.findByRole('option', { name: 'wave' }));
     fireEvent.mouseLeave(screen.getByRole('listbox', { name: '可选项' }));
 
     expect(testState.characterAdapter.playMotion).not.toHaveBeenCalled();
@@ -758,7 +812,7 @@ describe('ActionInspector', () => {
     await waitFor(() => expect(screen.getByTestId('action-param-motion')).toBeTruthy());
     fireEvent.click(screen.getByTestId('action-param-motion'));
 
-    fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
+    fireEvent.click(await screen.findByRole('button', { name: '预览 wave' }));
     const frame = await screen.findByTitle('动作预览模型');
     expect(testState.characterAdapter.playMotion).not.toHaveBeenCalled();
 
@@ -775,7 +829,7 @@ describe('ActionInspector', () => {
     await waitFor(() => expect(screen.getByTestId('action-param-motion')).toBeTruthy());
     fireEvent.click(screen.getByTestId('action-param-motion'));
 
-    fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
+    fireEvent.click(await screen.findByRole('button', { name: '预览 wave' }));
     await screen.findByTitle('动作预览模型');
 
     fireEvent.mouseLeave(screen.getByRole('listbox', { name: '可选项' }));

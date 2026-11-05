@@ -1,67 +1,99 @@
-// Model-data (motions/expressions) loading for the inspector's active character model path.
-import React, { useEffect, useState } from 'react';
-import { resolveCharacterPerformanceTargetCharId } from '../characterPerformancePresentation';
-import { resolveActiveModelPath } from './entranceModelOptions';
-import type { TimelineAction, TimelineScene } from '../semanticTimelineTypes';
-import type { useCharacterAdapter } from '../../context/AppContext';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { SemanticAuthoringLocator } from '../../../api/types/authoring';
+import { Live2DPerformanceCatalog, type PerformanceCatalogQuery, type PerformanceCatalogSnapshot, type PerformanceSelectionResult } from '../../../services/live2d/Live2DPerformanceCatalog';
+import type { PerformanceSceneContext } from '../../../services/live2d/PerformanceSceneContext';
+import { ProjectPathResolver } from '../../../services/io/ProjectPathResolver';
+import { createPerformanceProfileProviderFromTemplatePackages } from '../../../services/template-package/TemplatePerformanceProfileProvider';
+import { useOptionalApp } from '../../context/AppContext';
 
-export function useModelData(args: {
-  characterAdapter: ReturnType<typeof useCharacterAdapter>;
-  sceneData: TimelineScene;
-  selectedIdsList: string[];
-  action: TimelineAction | undefined;
-  performanceTargetSpeakerId: string | undefined;
-  timelineActions: TimelineAction[];
-}) {
-  const { characterAdapter, sceneData, selectedIdsList, action, performanceTargetSpeakerId, timelineActions } = args;
-
-  const targetModelPath = React.useMemo(() => {
-    if (selectedIdsList.length !== 1 || !action) return undefined;
-    const charId = action.params.id || action.params.speakerId || action.params.targetCharacter
-      || (action.semanticType === 'characterPerformance'
-        ? resolveCharacterPerformanceTargetCharId(action, performanceTargetSpeakerId)
-        : undefined);
-    return charId
-      ? resolveActiveModelPath(sceneData, timelineActions, charId, action.time || 0)
-      : undefined;
-  }, [action, performanceTargetSpeakerId, sceneData, selectedIdsList.length, timelineActions]);
-
-  return { targetModelPath, ...useCharacterModelData(characterAdapter, targetModelPath) };
+export interface InspectorPerformanceCatalog {
+  readonly snapshot: PerformanceCatalogSnapshot | null;
+  readonly loading: boolean;
+  readonly refresh: () => void;
+  readonly select: (kind: 'motion' | 'expression', key: string) => Promise<PerformanceSelectionResult>;
 }
 
-const EMPTY_MODEL_DATA = { motions: [] as string[], expressions: [] as string[] };
+export function useModelData(args: {
+  context: PerformanceSceneContext | null;
+  locator: SemanticAuthoringLocator | undefined;
+}) {
+  return useCharacterModelData(args.context, args.locator);
+}
 
-export function useCharacterModelData(
-  characterAdapter: ReturnType<typeof useCharacterAdapter>,
-  targetModelPath: string | undefined,
-) {
-  const [loaded, setLoaded] = useState<{ path: string; data: typeof EMPTY_MODEL_DATA } | null>(null);
-
+export function useCharacterModelData(context: PerformanceSceneContext | null, locator: SemanticAuthoringLocator | undefined) {
+  const services = useOptionalApp()?.services;
+  const workspace = services?.projectWorkspace;
+  const templates = services?.templatePackages;
+  const roots = services?.libraryRoots;
+  const project = useSyncExternalStore(
+    listener => workspace?.subscribe(listener) ?? (() => {}),
+    () => workspace?.getCurrentProject() ?? null,
+  );
+  const templateRevision = useSyncExternalStore(
+    listener => templates?.subscribe(listener) ?? (() => {}),
+    () => templates?.getRevision() ?? 0,
+  );
+  const rootRevision = useSyncExternalStore(
+    listener => roots?.subscribe(listener) ?? (() => {}),
+    () => JSON.stringify(roots?.getRoots() ?? []),
+  );
+  const fileAccess = services?.fileAccess;
+  const resources = services?.projectResources;
+  const catalog = useMemo(() => {
+    if (!fileAccess) return null;
+    const paths = new ProjectPathResolver();
+    return new Live2DPerformanceCatalog(fileAccess, async reference => {
+      if (paths.isAbsolutePath(reference) || paths.isUrlLike(reference)) return reference;
+      return resources?.getCurrentProject()
+        ? resources.resolveForRead(reference)
+        : (await fileAccess.readAsset(reference)).path;
+    });
+  }, [fileAccess, resources]);
+  const locatorKey = JSON.stringify(locator);
+  // Timeline adapters can recreate wrappers on a render. Their canonical
+  // binding revision, rather than wrapper identity, controls resource reloads.
+  const positionInput = useRef({ context, locator });
+  positionInput.current = { context, locator };
+  const bindingRevision = context?.bindingRevision;
+  const query = useMemo<PerformanceCatalogQuery | null>(() => {
+    if (!bindingRevision || !locatorKey) return null;
+    const { context, locator } = positionInput.current;
+    return context && locator ? {
+      context, locator,
+      profileProvider: createPerformanceProfileProviderFromTemplatePackages(
+        templates?.getPackages() ?? [], project?.metadata.templates?.enabledTemplateIds,
+      ),
+      sourceRevision: JSON.stringify([project, rootRevision, templateRevision]),
+    } : null;
+  }, [bindingRevision, locatorKey, templates, project, rootRevision, templateRevision]);
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<{ query: PerformanceCatalogQuery; attempt: number; snapshot: PerformanceCatalogSnapshot } | null>(null);
+  const currentQuery = useRef(query);
+  currentQuery.current = query;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const refresh = useCallback(() => setAttempt(value => value + 1), []);
   useEffect(() => {
     let cancelled = false;
-
-    if (!targetModelPath) {
-      return;
-    }
-
-    void characterAdapter.getModelDataFromPath(targetModelPath)
-      .then((data) => {
-        if (cancelled) return;
-        setLoaded({ path: targetModelPath, data });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLoaded({ path: targetModelPath, data: EMPTY_MODEL_DATA });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [characterAdapter, targetModelPath]);
-
+    if (catalog && query) void catalog.query(query).then(snapshot => {
+      if (!cancelled) setLoaded({ query, attempt, snapshot });
+    });
+    return () => { cancelled = true; };
+  }, [catalog, query, attempt]);
+  const snapshot = loaded?.query === query && loaded.attempt === attempt ? loaded.snapshot : null;
+  const select = useCallback(async (kind: 'motion' | 'expression', key: string): Promise<PerformanceSelectionResult> => {
+    if (!catalog || !query) return { ok: false, reason: 'failed', revision: '' };
+    const fresh = await catalog.query(query);
+    if (!mounted.current || currentQuery.current !== query) return { ok: false, reason: 'target-mismatch', revision: fresh.revision };
+    setLoaded({ query, attempt, snapshot: fresh });
+    return catalog.resolveSelection(fresh, { kind: 'saved', resourceKind: kind, key });
+  }, [catalog, query, attempt]);
+  const resolved = query?.context.resolve(query.locator);
   return {
-    modelData: loaded && loaded.path === targetModelPath ? loaded.data : EMPTY_MODEL_DATA,
-    isModelDataLoading: Boolean(targetModelPath && loaded?.path !== targetModelPath),
+    targetModelPath: resolved?.ok ? resolved.value.model : undefined,
+    performanceCatalog: { snapshot, loading: Boolean(catalog && query && !snapshot), refresh, select } satisfies InspectorPerformanceCatalog,
   };
 }

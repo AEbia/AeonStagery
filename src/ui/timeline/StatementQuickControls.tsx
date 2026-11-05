@@ -1,14 +1,14 @@
 import { memo, useMemo, useRef } from 'react';
 import { useTimelineTextareaSize } from './useTimelineTextareaSize';
 import type { SemanticTimelineReadModelItem } from './semanticTimelineReadModel';
-import type { TimelineAction, TimelineScene } from './semanticTimelineTypes';
-import { useCharacterAdapter } from '../context/AppContext';
+import type { TimelineScene } from './semanticTimelineTypes';
+import type { PerformanceSceneContext } from '../../services/live2d/PerformanceSceneContext';
 import { CollaborativeDraftNotice, InlineNumericInput, useRemoteAwareStringDraft } from './FormComponents';
 import { getStatementQuickFields, quickCoordinateKeys } from './statementQuickFields';
 import { FormSelect } from '../FormSelect';
 import { InlineFilePicker } from '../InlineFilePicker';
-import { buildCharacterEntranceModelOptions, resolveActiveModelPath } from './inspector/entranceModelOptions';
-import { buildCharacterPerformanceTargetSelect, resolveCharacterPerformanceTargetCharId } from './characterPerformancePresentation';
+import { buildCharacterEntranceModelOptions } from './inspector/entranceModelOptions';
+import { buildCharacterPerformanceTargetSelect } from './characterPerformancePresentation';
 import { Live2DResourceSelect } from './inspector/Live2DResourceSelect';
 import { useCharacterModelData } from './inspector/useModelData';
 import { characterPerformanceMotionKey } from './inspector/dialogueCompanionModel';
@@ -57,22 +57,22 @@ function QuickTextInput({ value, label, dataTestId, multiline = false, expanded 
   </>;
 }
 
-function QuickPerformanceResourceSelect({ item, fieldKey, sceneData, timelineActions, disabled, onChange }: {
+function QuickPerformanceResourceSelect({ item, fieldKey, sceneData, performanceContext, disabled, onChange }: {
   item: SemanticTimelineReadModelItem;
   fieldKey: 'motion' | 'expression';
   sceneData: TimelineScene;
-  timelineActions: readonly TimelineAction[];
+  performanceContext: PerformanceSceneContext | null;
   disabled: boolean;
   onChange: (patch: QuickParamPatch) => void;
 }) {
-  const characterAdapter = useCharacterAdapter();
-  const charId = resolveCharacterPerformanceTargetCharId(item.displayAction, item.displayAction.resolvedSpeakerId);
-  const character = sceneData.meta.characters?.find((candidate) => candidate.id === charId);
-  const modelPath = useMemo(
-    () => charId ? resolveActiveModelPath(sceneData, timelineActions, charId, item.time) : undefined,
-    [sceneData, timelineActions, charId, item.time],
+  const resolved = useMemo(
+    () => performanceContext?.resolve(item.locator),
+    [performanceContext, item.locator],
   );
-  const { modelData, isModelDataLoading } = useCharacterModelData(characterAdapter, modelPath);
+  const charId = resolved?.ok ? resolved.value.characterId : undefined;
+  const character = sceneData.meta.characters?.find((candidate) => candidate.id === charId);
+  const modelPath = resolved?.ok ? resolved.value.model : undefined;
+  const { performanceCatalog } = useCharacterModelData(performanceContext, item.locator);
   const source = item.source.params as Record<string, unknown>;
   const isMotion = fieldKey === 'motion';
   const label = isMotion ? '动作名称' : '表情名';
@@ -86,8 +86,7 @@ function QuickPerformanceResourceSelect({ item, fieldKey, sceneData, timelineAct
         label={label}
         dataTestId={`action-param-${fieldKey}`}
         value={isMotion ? characterPerformanceMotionKey(source.motion) ?? '' : String(source.expression ?? '')}
-        options={isMotion ? modelData.motions : modelData.expressions}
-        loading={isModelDataLoading}
+        performanceCatalog={performanceCatalog}
         charId={charId} character={character} modelPath={modelPath}
         placeholder={isMotion ? '选择动作...' : '选择表情...'}
         clearable clearLabel={isMotion ? '（无动作）' : '（无表情）'}
@@ -110,10 +109,10 @@ function QuickPerformanceResourceSelect({ item, fieldKey, sceneData, timelineAct
   );
 }
 
-export const StatementQuickControls = memo(function StatementQuickControls({ item, sceneData, timelineActions, expanded = false, disabled, onChange }: {
+export const StatementQuickControls = memo(function StatementQuickControls({ item, sceneData, performanceContext, expanded = false, disabled, onChange }: {
   item: SemanticTimelineReadModelItem;
   sceneData: TimelineScene;
-  timelineActions: readonly TimelineAction[];
+  performanceContext: PerformanceSceneContext | null;
   expanded?: boolean;
   disabled: boolean;
   onChange: (patch: QuickParamPatch) => void;
@@ -249,7 +248,7 @@ export const StatementQuickControls = memo(function StatementQuickControls({ ite
           const motion = value && typeof value === 'object' ? value as { kind: string; key: string } : undefined;
           if (field.key === 'expression' || motion?.kind !== 'custom') {
             return <QuickPerformanceResourceSelect key={field.key} item={item} fieldKey={field.key}
-              sceneData={sceneData} timelineActions={timelineActions} disabled={disabled} onChange={onChange} />;
+              sceneData={sceneData} performanceContext={performanceContext} disabled={disabled} onChange={onChange} />;
           }
           return (
             <label key={field.key} className="timeline-item__inline-field">

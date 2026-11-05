@@ -21,8 +21,7 @@ export function resolveMotionPickerParam(ctx: InspectorParamContext, key: string
         kind="motion"
         label={base.label}
         value={motionValue}
-        options={ctx.modelData.motions}
-        loading={ctx.isModelDataLoading}
+        performanceCatalog={ctx.performanceCatalog}
         charId={charId}
         character={charMeta}
         modelPath={ctx.targetModelPath}
@@ -55,8 +54,7 @@ export function resolveMotionPickerParam(ctx: InspectorParamContext, key: string
         kind="expression"
         label={base.label}
         value={val || ''}
-        options={ctx.modelData.expressions}
-        loading={ctx.isModelDataLoading}
+        performanceCatalog={ctx.performanceCatalog}
         charId={charId}
         character={charMeta}
         modelPath={ctx.targetModelPath}

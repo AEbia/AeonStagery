@@ -9,6 +9,9 @@ export interface Option {
   group?: string;
   primaryGroup?: string;
   secondaryGroup?: string;
+  description?: string;
+  /** Keep opaque SDK keys intact instead of displaying only a slash suffix. */
+  preserveLabel?: boolean;
 }
 
 export interface SearchableSelectProps {
@@ -179,7 +182,7 @@ export const SearchableSelect = ({
     if (!s) return normalizedOptions;
     const tokens = s.split(/\s+/).filter(Boolean);
     return normalizedOptions.filter(opt => {
-      const target = `${opt.label} ${opt.value} ${opt.group || ''}`.toLowerCase();
+      const target = `${opt.label} ${opt.value} ${opt.group || ''} ${opt.description || ''}`.toLowerCase();
       return tokens.every(token => target.includes(token));
     });
   }, [normalizedOptions, search]);
@@ -771,6 +774,8 @@ export const SearchableSelect = ({
                     type="button"
                     role="option"
                     aria-selected={value === opt.value}
+                    aria-label={opt.preserveLabel ? opt.label : undefined}
+                    aria-describedby={opt.description ? `${controlId}-option-${index}-description` : undefined}
                     tabIndex={-1}
                     onMouseEnter={() => setActiveOptionIndex(index)}
                     onClick={() => selectOption(opt.value)}
@@ -791,8 +796,9 @@ export const SearchableSelect = ({
                   >
                     <span className="searchable-option__label" style={{ overflowWrap: 'anywhere' }}>
                       {/* Option rows hide the slash prefix (a/b -> b); the trigger combobox keeps the full key. */}
-                      {opt.label.split('/').pop()}
+                      {opt.preserveLabel ? opt.label : opt.label.split('/').pop()}
                     </span>
+                    {opt.description && <span id={`${controlId}-option-${index}-description`} className="searchable-option__meta" style={{ overflowWrap: 'anywhere' }}>{opt.description}</span>}
                     {search && opt.group && (
                       <span className="searchable-option__meta">{opt.group}</span>
                     )}

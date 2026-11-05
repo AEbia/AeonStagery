@@ -101,7 +101,7 @@ describe('Inline details resources', () => {
     expect(screen.getByRole('option', { name: '夏装' })).toBeTruthy();
     expect(screen.queryByRole('option', { name: '当前模型文件' })).toBeNull();
     fireEvent.keyDown(picker, { key: 'Escape' });
-    await waitFor(() => expect(state.characterAdapter.getModelDataFromPath).toHaveBeenCalledWith('alice.model3.json'));
+    await waitFor(() => expect(state.characterAdapter.readModel).toHaveBeenCalledWith('alice.model3.json'));
   });
 
   it('keeps motion and expression browsing and preview in the row while retaining conversion in details', async () => {

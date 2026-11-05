@@ -1,17 +1,10 @@
 import type {
   CurrentSceneDocument,
-  DialogueCompanion,
   SceneStatement,
 } from '../../api/types/semantic-scene';
+import { PerformanceSceneContext } from '../live2d/PerformanceSceneContext';
 import { sceneStatementDefinitionRegistry } from '../semantic-scene/SceneStatementDefinitionRegistry';
 import type { IFileAccess } from './IFileAccess';
-
-interface MotionEvent {
-  readonly time: number;
-  readonly order: number;
-  readonly source: SceneStatement | DialogueCompanion;
-  readonly speakerId?: string;
-}
 
 interface ResourceMotionModel {
   readonly directory: string;
@@ -64,42 +57,16 @@ export async function materializeResourceMotionDurations(
   resolveModelPath: (reference: string) => Promise<string>,
 ): Promise<void> {
   const resolver = new ResourceMotionDurationReader(fileAccess);
-  const characters = new Map((scene.meta.characters ?? []).map((character) => [character.id, character]));
-  const models = new Map((scene.meta.characters ?? [])
-    .filter((character) => character.model)
-    .map((character) => [character.id, character.model!]));
-  const events: MotionEvent[] = [];
-  let order = 0;
-  for (const statement of scene.statements) {
-    events.push({ time: statement.time, order: order++, source: statement });
-    for (const companion of statement.companions ?? []) {
-      events.push({
-        time: statement.time
-          + (companion.anchor === 'end' ? sceneStatementDefinitionRegistry.temporalExtent(statement) : 0)
-          + companion.offset,
-        order: order++,
-        source: companion,
-        speakerId: statement.type === 'dialogue' ? statement.params.speakerId : undefined,
-      });
-    }
-  }
-  events.sort((a, b) => a.time - b.time || a.order - b.order);
+  const context = new PerformanceSceneContext(scene);
 
   let sceneEnd = 0;
-  for (const event of events) {
+  for (const event of context.events) {
     const source = event.source;
-    if (source.type === 'characterPresence' && source.params.mode === 'enter') {
-      const character = characters.get(source.params.id);
-      // Match lowerCharacterPresence: model pickers materialize the selected
-      // variant path in params.model; the variant name alone is not a switch.
-      const model = source.params.model ?? character?.model;
-      if (model) models.set(source.params.id, model);
-      else models.delete(source.params.id);
-    }
     if (source.type === 'characterPerformance' && source.params.motion && source.params.motion.kind === 'resource') {
       const motion = source.params.motion;
-      const target = source.params.target === '$speaker' ? event.speakerId : source.params.target;
-      const model = target ? models.get(target) : undefined;
+      const resolved = context.resolve(event.locator);
+      const target = resolved.ok ? resolved.value.characterId : source.params.target;
+      const model = resolved.ok ? resolved.value.model : undefined;
       let duration = motion.durationSeconds && motion.durationSeconds > 0 ? motion.durationSeconds : 1;
       try {
         if (!model) throw new Error('No model bound to the motion target');

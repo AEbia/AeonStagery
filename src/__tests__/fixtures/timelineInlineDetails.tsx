@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   author: vi.fn(async (_intent: unknown) => ({})),
   openCustomMotionEditor: vi.fn(),
   characterAdapter: {
-    getModelDataFromPath: vi.fn(async () => ({ motions: ['wave'], expressions: ['smile'] })),
+    readModel: vi.fn(async (_path: string) => ({ motions: ['wave'], expressions: ['smile'] })),
     hasCharacter: vi.fn(() => true),
     playMotion: vi.fn(), stopAllMotions: vi.fn(), setExpression: vi.fn(),
   },
@@ -20,12 +20,23 @@ const state = vi.hoisted(() => ({
 
 export { state };
 
+const catalogServices = {
+  projectResources: { getCurrentProject: () => ({}), resolveForRead: async (reference: string) => reference },
+  fileAccess: { readFile: async (path: string) => {
+    const data = await state.characterAdapter.readModel(path);
+    return { path, data: JSON.stringify({ FileReferences: {
+      Motions: Object.fromEntries(data.motions.map(key => [key, []])),
+      Expressions: data.expressions.map(Name => ({ Name })),
+    } }) };
+  } },
+};
+
 vi.mock('../../ui/context/AppContext', () => ({
   useApp: () => ({
     stores: { editor: { setCopyBuffer: vi.fn() } },
     services: { semanticAuthoring: { author: state.author }, customMotionEditing: { open: state.openCustomMotionEditor } },
   }),
-  useOptionalApp: () => null,
+  useOptionalApp: () => ({ services: catalogServices }),
   useCharacterAdapter: () => state.characterAdapter,
   usePlaybackAdapter: () => ({ getCurrentTime: () => 0, subscribeTime: () => () => {}, seek: vi.fn(), play: vi.fn() }),
   useDocumentStore: () => ({
