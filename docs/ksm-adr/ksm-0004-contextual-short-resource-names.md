@@ -1,10 +1,13 @@
 ---
 status: draft
 last_verified: 2026-07-29
-implementation_status: first-version-core-complete-coverage-and-hardening-in-progress
+implementation_status: historical-snapshot-not-current
+last_reviewed: 2026-11-04
 ---
 
 # Contextual Short Resource Names
+
+> **历史草案，内容严重过时（2026-11-04 标注）。** 下文的版本、实施进展和 Live2D 接入顺序是旧快照，不作为当前实现或待办依据。当前代码梳理与非播放侧统一提案见 [ADR-0039](../adr/0039-live2d-performance-catalog.md)（proposed）；场景和自定义 Motion 的现行契约见 [ADR-0029](../adr/0029-live2d-custom-motion-keyframe-authoring.md)。原文保留用于追溯需求。
 
 AeonStagery 当前在 scene、角色目录和模板 manifest 中直接保存模型、背景、音频等文件路径。完整路径能够精确定位文件，但用户必须反复理解项目目录、模板包目录和 Live2D bundle 结构；同一角色的不同模型也难以自然共享 motion、expression 等表演资源。统一模板系统已经定义模板来源、启用顺序和 asset id，但仅靠 `assets.index` 逐项枚举大型社区资源包会产生明显维护负担。
 

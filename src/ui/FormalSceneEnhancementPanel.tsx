@@ -231,7 +231,6 @@ export function FormalSceneEnhancementPanel({ onClose }: { onClose?: () => void 
   const { document } = useSemanticDocument();
   const { settings } = useSettings();
   const composition = app.services?.aiProse;
-  const characterAdapter = app.adapters.character;
   const projectWorkspace = useProjectWorkspaceService();
   const currentProject = useSyncExternalStore(
     projectWorkspace ? (listener) => projectWorkspace.subscribe(listener) : () => () => {},
@@ -316,15 +315,13 @@ export function FormalSceneEnhancementPanel({ onClose }: { onClose?: () => void 
   }, []);
 
   const capabilityPorts = useEnhancementCapabilityPorts({
-    document,
-    characterAdapter: characterAdapter,
+    fileAccess: app.services?.fileAccess,
+    projectResources: app.services?.projectResources,
+    libraryRoots: app.services?.libraryRoots,
     templatePackages: app.services?.templatePackages ?? null,
     enabledTemplateIds: currentProject?.metadata.templates?.enabledTemplateIds ?? null,
   });
   const modelCapabilityPort = capabilityPorts.modelCapabilityPort;
-  const profileProvider = capabilityPorts.profileProvider;
-  const modelCapabilities = capabilityPorts.modelCapabilities;
-  const modelCapabilitiesLoading = capabilityPorts.loading;
   const aiTrace = useAiRequestTrace({ effort: settings.aiProse?.effort });
 
   const validateEnhancementResources = useCallback((candidate: NonNullable<typeof document>) => {
@@ -338,7 +335,6 @@ export function FormalSceneEnhancementPanel({ onClose }: { onClose?: () => void 
       llm: composition.llm,
       requestBudget: composition.configuration?.requestBudget,
       modelCapabilities: modelCapabilityPort,
-      profileProvider,
       runnerFactory: (options) => new EnhancementProcessorRunner({
         ...options,
         onStagePlanned: (stage, units) => {
@@ -359,7 +355,7 @@ export function FormalSceneEnhancementPanel({ onClose }: { onClose?: () => void 
         },
       }),
     });
-  }, [composition?.llm, composition?.configuration?.requestBudget, modelCapabilityPort, profileProvider]);
+  }, [composition?.llm, composition?.configuration?.requestBudget, modelCapabilityPort]);
 
   const validity = snapshot
     ? checkSceneEnhancementSnapshotValidity(snapshot, binding)
@@ -505,15 +501,6 @@ export function FormalSceneEnhancementPanel({ onClose }: { onClose?: () => void 
       setMessage(MISSING_CREDENTIAL_GUIDE_MESSAGE);
       return;
     }
-    if (modelCapabilitiesLoading) {
-      setMessage('正在读取角色模型能力，请稍后再运行表演指导。');
-      return;
-    }
-    const capabilityError = Object.values(modelCapabilities).find((entry) => entry.error)?.error;
-    if (capabilityError) {
-      setMessage(`角色模型能力读取失败：${capabilityError}`);
-      return;
-    }
     setBusy('performance');
     setRunnerNotice('表演指导运行中…');
     const token = ++runTokenRef.current;
@@ -551,7 +538,7 @@ export function FormalSceneEnhancementPanel({ onClose }: { onClose?: () => void 
     } finally {
       if (token === runTokenRef.current) setBusy('idle');
     }
-  }, [aiTrace, binding, commitSnapshot, document, modelCapabilities, modelCapabilitiesLoading, needsCredentialSetup, orchestrator, snapshot]);
+  }, [aiTrace, binding, commitSnapshot, document, needsCredentialSetup, orchestrator, snapshot]);
 
   const handleApply = useCallback(async () => {
     if (!document || !snapshot || !semanticAuthoring) {

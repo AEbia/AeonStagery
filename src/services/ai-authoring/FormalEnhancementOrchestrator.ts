@@ -1,6 +1,7 @@
 import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
 import type { SemanticScenePatchV1 } from '../../api/types/semantic-scene-patch';
 import type { AiProseLlmCompletionOptions } from './AiProseContracts';
+import type { EnhancementModelCapabilityPort } from './ModelCapabilityPort';
 import type { AiProseLlmService } from './AiProseLlmService';
 import {
   buildFormalStatementGroups,
@@ -10,7 +11,6 @@ import {
   EnhancementProcessorRunner,
   type EnhancementProcessorRunnerOptions,
   type EnhancementUnitCheckpointV1,
-  type ModelCapabilityPort,
 } from './EnhancementProcessorRunner';
 import {
   applyEnhancementStagePlan,
@@ -26,7 +26,6 @@ import {
   type SceneEnhancementUnitCheckpointSummaryV1,
   type SceneEnhancementVersionBindingV1,
 } from './SceneEnhancementSnapshot';
-import type { PerformanceProfileProvider } from './performance';
 import {
   createAiProseSegmentationPlan,
   validateAiProseBoundarySelection,
@@ -37,8 +36,7 @@ import type { CinematicCapabilityPort } from './CinematicCapabilityCatalog';
 
 export interface FormalEnhancementOrchestratorOptions {
   readonly llm: AiProseLlmService;
-  readonly profileProvider?: PerformanceProfileProvider | null;
-  readonly modelCapabilities?: ModelCapabilityPort;
+  readonly modelCapabilities?: EnhancementModelCapabilityPort;
   readonly cinematicCapabilities?: CinematicCapabilityPort;
   readonly maxVisibleCharsPerUnit?: number;
   readonly requestBudget?: AiProseRequestBudget;
@@ -53,7 +51,6 @@ export class FormalEnhancementOrchestrator {
     this.llm = options.llm;
     this.runner = (options.runnerFactory ?? ((opts) => new EnhancementProcessorRunner(opts)))({
       llm: options.llm,
-      profileProvider: options.profileProvider,
       modelCapabilities: options.modelCapabilities,
       cinematicCapabilities: options.cinematicCapabilities,
       maxVisibleCharsPerUnit: options.maxVisibleCharsPerUnit,

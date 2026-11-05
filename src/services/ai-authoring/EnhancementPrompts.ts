@@ -1,6 +1,6 @@
 import type { AiProseStage } from '../../api/types/ai-prose-authoring';
 import type { SemanticSceneLineViewV1 } from '../../api/types/semantic-scene-patch';
-import type { PerformanceCapabilityCatalogV1 } from './performance/PerformanceProfileTypes';
+import type { ScopedPerformanceCapabilityCatalog } from './ScopedPerformanceCapabilities';
 import type { CinematicCapabilityCatalogV1 } from './CinematicCapabilityCatalog';
 import { AI_PROSE_JSON_CONTRACTS, type AiProsePrompt } from './AiProsePrompts';
 
@@ -21,7 +21,8 @@ const PERFORMANCE_SYSTEM_RULES = [
   '听者反应必须有叙事动机，不机械全覆盖；无对白归属的独立动作才用 root characterPerformance。',
   'characterTransform 只能作为 root；characterPerformance 可作为 root 或 dialogue companion。',
   '禁止 delete/move/reorder 与 family replacement。',
-  'motion/expression 只能使用能力目录中的实际 keys；未配置模型时可补 lookAt/blink/transform，不能编造 motion/expression。',
+  '能力组的 lines 标出适用行；ranges 是按 (time, statementOrder, companionOrder) 排序的左闭右开区间，插入动作按其位置选组。同名 key 的说明仅属于所在模型组，禁止跨组借用。',
+  'motion/expression 只能使用当前位置能力组中的实际 keys；未配置模型时可补 lookAt/blink/transform，不能编造 motion/expression。',
 ].join('\n');
 
 const CINEMATIC_SYSTEM_RULES = [
@@ -38,7 +39,7 @@ const CINEMATIC_SYSTEM_RULES = [
 export function buildPerformanceEnhancementPrompt(input: {
   readonly storyText: string;
   readonly lineView: SemanticSceneLineViewV1;
-  readonly catalog: PerformanceCapabilityCatalogV1;
+  readonly catalog: ScopedPerformanceCapabilityCatalog;
   readonly unitKey: string;
 }): AiProsePrompt {
   return {
@@ -52,7 +53,7 @@ export function buildPerformanceEnhancementPrompt(input: {
       '精简行视图（寻址与现有约束；长正文可能已省略）：',
       JSON.stringify(input.lineView),
       '',
-      '表演能力目录（按角色去重，只发一次）：',
+      '表演能力目录（按角色、确切模型及适用行/位置区间分组）：',
       JSON.stringify(input.catalog),
     ].join('\n'),
   };

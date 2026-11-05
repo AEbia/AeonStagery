@@ -1,5 +1,6 @@
 import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
-import type { ModelCapabilityPort } from './EnhancementProcessorRunner';
+import { PerformanceSceneContext, type PerformanceSceneEvent } from '../live2d/PerformanceSceneContext';
+import { positionModelCapabilities, type EnhancementModelCapabilityPort, type ModelCapabilitySelectionResult } from './ModelCapabilityPort';
 
 export interface PerformanceCapabilityResourceDiagnostic {
   readonly gate: 'resource';
@@ -9,127 +10,73 @@ export interface PerformanceCapabilityResourceDiagnostic {
   readonly path?: string;
 }
 
-export function validatePerformanceResourceCapabilities(
+/** Validate the fully applied candidate, including edits to entrances and order. */
+export async function validatePerformanceResourceCapabilities(
   document: CurrentSceneDocument,
-  capabilities: ModelCapabilityPort,
-): readonly PerformanceCapabilityResourceDiagnostic[] {
-  const characters = new Map((document.meta.characters ?? []).map((character) => [character.id, character]));
+  capabilities: EnhancementModelCapabilityPort,
+): Promise<readonly PerformanceCapabilityResourceDiagnostic[]> {
+  const context = new PerformanceSceneContext(document);
+  const port = positionModelCapabilities(capabilities);
   const diagnostics: PerformanceCapabilityResourceDiagnostic[] = [];
+  const push = (code: string, message: string, path: string) => {
+    diagnostics.push({ gate: 'resource', severity: 'error', code, message, path });
+  };
 
-  for (const statement of document.statements) {
-    if (statement.type === 'characterPerformance') {
-      validatePerformanceFields({
-        params: statement.params as unknown as Record<string, unknown>,
-        target: readString(statement.params.target),
-        characters,
-        capabilities,
-        diagnostics,
-        path: `statement:${statement.id}.params`,
-      });
+  for (const event of context.events) {
+    if (event.source.type !== 'characterPerformance') continue;
+    const { motion, expression } = event.source.params;
+    const fields = [
+      ...(motion && motion.kind === 'resource' && motion.key ? [{ kind: 'motion' as const, key: motion.key }] : []),
+      ...(expression ? [{ kind: 'expression' as const, key: expression }] : []),
+    ];
+    if (!fields.length && (!motion || motion.kind !== 'custom')) continue;
+    const path = performancePath(event);
+    const position = context.resolve(event.locator);
+    if (!position.ok) {
+      const code = position.reason === 'unknown-character' ? 'performance_target_missing'
+        : position.reason === 'missing-target' || position.reason === 'missing-speaker' ? 'performance_target_unresolved'
+          : 'performance_position_unsupported';
+      push(code, `Performance position cannot be resolved: ${position.reason}`, `${path}.target`);
+      continue;
     }
-    if (statement.type !== 'dialogue' || !statement.companions) continue;
-    const speakerId = readString(statement.params.speakerId);
-    for (const companion of statement.companions) {
-      if (companion.type !== 'characterPerformance') continue;
-      validatePerformanceFields({
-        params: companion.params as unknown as Record<string, unknown>,
-        target: readString(companion.params.target),
-        speakerId,
-        characters,
-        capabilities,
-        diagnostics,
-        path: `statement:${statement.id}.companion:${companion.id}.params`,
-      });
+    // Custom tracks are self-contained. derivedFrom is provenance, never a
+    // resource permission or a persistent constraint on the target model.
+    for (const field of fields) {
+      let result: ModelCapabilitySelectionResult;
+      try {
+        result = await port.resolveSelectionAt({
+          document, locator: event.locator,
+          selection: { kind: 'saved', resourceKind: field.kind, key: field.key },
+        });
+      } catch (error) {
+        push('model_capabilities_unavailable', error instanceof Error ? error.message : String(error), path);
+        break;
+      }
+      if (result.ok) continue;
+      const fieldPath = `${path}.${field.kind}`;
+      switch (result.reason) {
+        case 'unconfigured':
+          push(`${field.kind}_without_model`, `${field.kind} "${field.key}" requires a configured model`, fieldPath);
+          break;
+        case 'failed':
+          push('model_capabilities_unavailable', result.message || `Model capabilities for "${position.value.model}" could not be read`, path);
+          break;
+        case 'target-mismatch':
+          push('performance_target_mismatch', `Performance target does not match the model at ${path}`, fieldPath);
+          break;
+        case 'unsupported':
+          push('performance_selection_unsupported', `${field.kind} "${field.key}" cannot be selected at this position`, fieldPath);
+          break;
+        case 'resource-not-found':
+          push(`${field.kind}_unavailable`, `${field.kind} "${field.key}" is not available on model "${position.value.model ?? position.value.characterId}"`, fieldPath);
+          break;
+      }
+      if (result.reason === 'failed') break;
     }
   }
-
   return diagnostics;
 }
 
-function validatePerformanceFields(input: {
-  readonly params: Readonly<Record<string, unknown>>;
-  readonly target?: string;
-  readonly speakerId?: string;
-  readonly characters: ReadonlyMap<string, NonNullable<CurrentSceneDocument['meta']['characters']>[number]>;
-  readonly capabilities: ModelCapabilityPort;
-  readonly diagnostics: PerformanceCapabilityResourceDiagnostic[];
-  readonly path: string;
-}): void {
-  const motion = readMotionKey(input.params.motion);
-  const expression = readNonEmptyString(input.params.expression);
-  if (!motion && !expression) return;
-
-  const targetId = input.target === '$speaker' ? input.speakerId : input.target;
-  if (!targetId) {
-    input.diagnostics.push({
-      gate: 'resource',
-      severity: 'error',
-      code: 'performance_target_unresolved',
-      message: `Performance target cannot be resolved at ${input.path}.target`,
-      path: `${input.path}.target`,
-    });
-    return;
-  }
-
-  if (!input.characters.has(targetId)) {
-    input.diagnostics.push({
-      gate: 'resource',
-      severity: 'error',
-      code: 'performance_target_missing',
-      message: `Performance target "${targetId}" is not present in the scene character directory`,
-      path: `${input.path}.target`,
-    });
-    return;
-  }
-
-  if (!input.capabilities.hasModelConfigured(targetId)) {
-    if (motion) pushUnavailable(input, 'motion_without_model', `Motion "${motion}" requires a configured model`, `${input.path}.motion`);
-    if (expression) pushUnavailable(input, 'expression_without_model', `Expression "${expression}" requires a configured model`, `${input.path}.expression`);
-    return;
-  }
-
-  if (input.capabilities.capabilitiesReadyForCharacter
-    && !input.capabilities.capabilitiesReadyForCharacter(targetId)) {
-    pushUnavailable(
-      input,
-      'model_capabilities_unavailable',
-      input.capabilities.capabilityErrorForCharacter?.(targetId)
-        ?? `Model capabilities for "${targetId}" are unavailable`,
-      input.path,
-    );
-    return;
-  }
-
-  if (motion && !input.capabilities.motionsForCharacter(targetId).includes(motion)) {
-    pushUnavailable(input, 'motion_unavailable', `Motion "${motion}" is not available on model "${targetId}"`, `${input.path}.motion`);
-  }
-  if (expression && !input.capabilities.expressionsForCharacter(targetId).includes(expression)) {
-    pushUnavailable(input, 'expression_unavailable', `Expression "${expression}" is not available on model "${targetId}"`, `${input.path}.expression`);
-  }
-}
-
-function readMotionKey(value: unknown): string | undefined {
-  if (typeof value === 'string') return value === '' ? undefined : value;
-  if (!value || typeof value !== 'object') return undefined;
-  const motion = value as { kind?: unknown; key?: unknown; derivedFrom?: { key?: unknown } };
-  if (motion.kind === 'resource') return readNonEmptyString(motion.key);
-  if (motion.kind === 'custom') return readNonEmptyString(motion.derivedFrom?.key);
-  return undefined;
-}
-
-function pushUnavailable(
-  input: { diagnostics: PerformanceCapabilityResourceDiagnostic[] },
-  code: string,
-  message: string,
-  path: string,
-): void {
-  input.diagnostics.push({ gate: 'resource', severity: 'error', code, message, path });
-}
-
-function readString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
-}
-
-function readNonEmptyString(value: unknown): string | undefined {
-  return readString(value);
+function performancePath({ locator }: PerformanceSceneEvent): string {
+  return `statement:${locator.statementId}${locator.kind === 'companion' ? `.companion:${locator.companionId}` : ''}.params`;
 }

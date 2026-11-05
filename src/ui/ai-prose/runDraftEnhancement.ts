@@ -17,7 +17,7 @@ interface DraftEnhancementInput {
   currentDraft: DraftSession;
   document: CurrentSceneDocument;
   documentVersion: number;
-  composition: AiProseAuthoringComposition;
+  composition: Pick<AiProseAuthoringComposition, 'llm'>;
   capabilityPorts: EnhancementCapabilityPortsV1;
   enableActing: boolean;
   enableCinematic: boolean;
@@ -125,7 +125,6 @@ export async function runDraftEnhancement({
     llm: composition.llm,
     modelCapabilities: capabilityPorts.modelCapabilityPort,
     cinematicCapabilities: capabilityPorts.cinematicCapabilityPort,
-    profileProvider: capabilityPorts.profileProvider,
     restoredUnits,
     onStagePlanned: (stage, units) => {
       unitOrders.set(stage, new Map(units.map((unit, index) => [unit.key, index])));

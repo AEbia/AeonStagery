@@ -167,14 +167,14 @@ export function useAiProseWorkbench(onClose?: () => void) {
   // drive run-time orchestration and restore-time fingerprint replay so unit
   // fingerprints stay consistent across a restart.
   const capabilityPorts = useEnhancementCapabilityPorts({
-    document,
-    characterAdapter: app.adapters.character,
+    fileAccess: app.services?.fileAccess,
+    projectResources: app.services?.projectResources,
+    libraryRoots: app.services?.libraryRoots,
     templatePackages: app.services?.templatePackages ?? null,
     enabledTemplateIds: project?.metadata.templates?.enabledTemplateIds ?? null,
   });
   // Restore reads the latest ports at replay time; keeping them out of the
-  // restore effect deps prevents the effect from restarting (and canceling)
-  // when model capabilities finish loading after mount.
+  // restore effect deps prevents a template refresh from restarting the draft load.
   const capabilityPortsRef = useRef(capabilityPorts);
   capabilityPortsRef.current = capabilityPorts;
 
@@ -367,7 +367,6 @@ export function useAiProseWorkbench(onClose?: () => void) {
           ? [...restored.characterExtraction.suggestedNames]
           : [...restored.confirmedMainCharacters]));
       setActiveStage(getResumeStage(restored));
-      setInitializing(false);
       if (!restored.sourceText) setInitializationMessage('输入完整正文后即可开始分段。');
       else setInitializationMessage(restored.status === 'applied' ? '已恢复上次草稿，该内容已写入正式时间线。' : '已恢复上次草稿；成功的故事段会被保留。');
       if (restored.status === 'active') {
@@ -397,6 +396,7 @@ export function useAiProseWorkbench(onClose?: () => void) {
               setEnhancementMessage('场景已变化，请重新运行增强。');
             } else {
               const latestDocument = documentRef.current ?? currentDocument;
+              const replayDocumentVersion = documentVersionRef.current;
               const projected = projectDraftSemanticScene({
                 baseDocument: latestDocument,
                 plan,
@@ -408,15 +408,21 @@ export function useAiProseWorkbench(onClose?: () => void) {
                   durationSeconds: statement.durationSeconds,
                 })),
               });
-              const { state } = replayEnhancementState({
+              const { state } = await replayEnhancementState({
                 document: projected,
                 state: restoredState,
                 ports: {
                   modelCapabilities: capabilityPortsRef.current.modelCapabilityPort,
                   cinematicCapabilities: capabilityPortsRef.current.cinematicCapabilityPort,
-                  profileProvider: capabilityPortsRef.current.profileProvider,
                 },
               });
+              if (cancelled) return;
+              if (documentVersionRef.current !== replayDocumentVersion || documentRef.current !== latestDocument) {
+                setEnhancementMessage('场景已变化，请重新运行增强。');
+                setInitializing(false);
+                return;
+              }
+              setDraftRef.current({ ...restored, enhancement: state });
               const stagePlan = enhancementStagePlanFromState(state);
               setEnhancementStagePlan(stagePlan.stages.length > 0 ? stagePlan : null);
               const invalidUnits = (state.performance?.units.filter((unit) => unit.status !== 'succeeded').length ?? 0)
@@ -430,6 +436,7 @@ export function useAiProseWorkbench(onClose?: () => void) {
           setEnhancementMessage(`增强状态恢复失败：${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      if (!cancelled) setInitializing(false);
     };
 
     void restore().catch((error) => {

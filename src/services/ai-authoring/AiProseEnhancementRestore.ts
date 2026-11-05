@@ -21,10 +21,11 @@ import {
   DEFAULT_LINE_VIEW_CONTEXT_CHARS,
   PERFORMANCE_PROCESSOR_VERSION,
   CINEMATIC_PROCESSOR_VERSION,
+  DEFAULT_MODEL_CAPABILITIES,
 } from './EnhancementUnitInput';
-import type { ModelCapabilityPort } from './EnhancementProcessorRunner';
+import type { EnhancementModelCapabilityPort } from './ModelCapabilityPort';
 import { rebasePatchLineLocators } from './EnhancementProcessorRunner';
-import type { PerformanceProfileProvider } from './performance';
+import { validatePerformanceResourceCapabilities } from './PerformanceCapabilityGate';
 import type { CinematicCapabilityPort } from './CinematicCapabilityCatalog';
 import {
   buildFormalStatementGroups,
@@ -303,15 +304,9 @@ export function invalidateEnhancementFromStage(
   return next;
 }
 
-/**
- * Optional capability ports for restore-time fingerprint recomputation. A unit
- * whose recomputation needs a missing port skips fingerprint verification (its
- * patch is still replayed as before). The draft restore path passes the same
- * ports the processor runner used at run time.
- */
+/** Fresh catalog ports shared with the runner; missing verification support fails closed. */
 export interface EnhancementReplayPortsV1 {
-  readonly modelCapabilities?: ModelCapabilityPort;
-  readonly profileProvider?: PerformanceProfileProvider | null;
+  readonly modelCapabilities?: EnhancementModelCapabilityPort;
   readonly cinematicCapabilities?: CinematicCapabilityPort;
 }
 
@@ -320,7 +315,7 @@ export interface EnhancementReplayPortsV1 {
  * enhancement path authored against (workbench always locks one narrative
  * segment, optionally split for request budget). Returns the units keyed by
  * their stable processing-unit key, or null when the current projection no
- * longer yields a comparable plan (verification is then skipped).
+ * longer yields a comparable plan (fingerprinted results are then invalidated).
  */
 function rebuildDraftProcessingUnits(
   document: CurrentSceneDocument,
@@ -346,7 +341,7 @@ function rebuildDraftProcessingUnits(
  * fingerprint is missing verification support (no port), the unit no longer
  * resolves in the current projection, or the recomputed fingerprint differs.
  */
-function verifyReplayedUnitFingerprint(input: {
+async function verifyReplayedUnitFingerprint(input: {
   readonly unit: AiProseEnhancementUnitCheckpointV1;
   readonly stage: AiProseEnhancementStageKind;
   readonly reference: CurrentSceneDocument;
@@ -355,25 +350,24 @@ function verifyReplayedUnitFingerprint(input: {
   readonly totalUnits: number;
   readonly ports: EnhancementReplayPortsV1;
   readonly unitsByKey: Map<string, TechnicalSplitUnitV1> | null;
-}): boolean {
+}): Promise<boolean> {
   const stored = input.unit.inputFingerprint;
   if (stored === undefined) return true;
-  if (!input.unitsByKey) return true;
-  if (input.stage === 'performance' && input.ports.modelCapabilities === undefined) return true;
-  if (input.stage === 'cinematic' && input.ports.cinematicCapabilities === undefined) return true;
+  if (!input.unitsByKey) return false;
+  if (input.stage === 'performance' && input.ports.modelCapabilities === undefined) return false;
+  if (input.stage === 'cinematic' && input.ports.cinematicCapabilities === undefined) return false;
 
   const unit = input.unitsByKey.get(input.unit.key);
   if (!unit) return false;
 
   try {
-    const recomputed = buildEnhancementUnitInputFingerprint({
+    const recomputed = await buildEnhancementUnitInputFingerprint({
       document: input.reference,
       stage: input.stage,
       unit,
       unitIndex: input.unitIndex,
       totalUnits: input.totalUnits,
       modelCapabilities: input.ports.modelCapabilities,
-      profileProvider: input.ports.profileProvider,
       cinematicCapabilities: input.ports.cinematicCapabilities,
       rescopeByTime: input.stage === 'cinematic',
       originalGroups: input.stage === 'cinematic' ? input.originalGroups : undefined,
@@ -387,91 +381,68 @@ function verifyReplayedUnitFingerprint(input: {
 }
 
 /**
- * Rebuild the current candidate scene from the deterministic baseline by
- * replaying every still-succeeded unit patch in stable order (performance
- * first, then cinematic). Before applying a unit's patch its stored input
- * fingerprint is recomputed against the unit's authored reference (the
- * original baseline for performance units, the rolling candidate for
- * cinematic units, mirroring the runner's concurrent/serial modes); a mismatch
- * invalidates the unit with `replay_failed` together with its downstream
- * results and skips the patch. Units without a stored fingerprint or whose
- * recomputation lacks a capability port are replayed without verification.
- * Returns the updated state and the replayed candidate (equal to the baseline
- * when nothing succeeded).
+ * Re-read each unit's catalog and replay onto the rolling candidate. Fingerprints
+ * use the authored reference (base for concurrent performance, rolling candidate
+ * for cinematic); resource permissions always use the fully applied candidate.
+ * A failure drops this unit and later results without discarding earlier valid units.
  */
-export function replayEnhancementState(input: {
+export async function replayEnhancementState(input: {
   readonly document: CurrentSceneDocument;
   readonly state: AiProseEnhancementStateV1;
   readonly ports?: EnhancementReplayPortsV1;
-}): { readonly state: AiProseEnhancementStateV1; readonly candidate: CurrentSceneDocument } {
+}): Promise<{ readonly state: AiProseEnhancementStateV1; readonly candidate: CurrentSceneDocument }> {
   const ports = input.ports ?? {};
   const unitsByKey = rebuildDraftProcessingUnits(input.document);
   const originalGroups = buildFormalStatementGroups(input.document);
-
+  const plannedKeys = [...(unitsByKey?.keys() ?? [])];
   let next = input.state;
   let candidate = input.document;
 
   for (const stage of ENHANCEMENT_STAGE_ORDER) {
     const checkpoint = next[stage];
     if (!checkpoint) continue;
-    const allUnits = checkpoint.units;
-
-    for (let index = 0; index < allUnits.length; index += 1) {
-      const unit = allUnits[index]!;
-      if (unit.status !== 'succeeded' || !unit.patch || unit.patch.operations.length === 0) {
-        continue;
-      }
-
-      const reference = stage === 'performance' ? input.document : candidate;
-      const verified = verifyReplayedUnitFingerprint({
-        unit,
-        stage,
-        reference,
-        originalGroups,
-        unitIndex: index,
-        totalUnits: allUnits.length,
-        ports,
-        unitsByKey,
-      });
-
-      if (!verified) {
-        // Invalidate the mismatched unit, then its stage and every later stage.
-        const units = checkpoint.units.map((checkpointUnit) => (
-          checkpointUnit.patch === unit.patch
-            ? invalidateEnhancementUnit(checkpointUnit, 'replay_failed')
-            : checkpointUnit
-        ));
-        next = { ...next, [stage]: { ...checkpoint, units, status: 'retryableFailed' } };
-        next = invalidateEnhancementFromStage(next, stage);
-        continue;
-      }
-
+    for (let index = 0; index < checkpoint.units.length; index += 1) {
+      const unit = checkpoint.units[index]!;
+      if (unit.status !== 'succeeded' || !unit.patch) continue;
       try {
-        // Persisted patches are always base-authored; performance patches are
-        // rebased here onto the rolling candidate (mirroring the runner's
-        // concurrent fold). A rebase failure means the unit's authored lines no
-        // longer resolve and falls into the replay_failed invalidation path.
+        const verified = await verifyReplayedUnitFingerprint({
+          unit, stage,
+          reference: stage === 'performance' ? input.document : candidate,
+          originalGroups,
+          unitIndex: plannedKeys.indexOf(unit.key),
+          totalUnits: plannedKeys.length,
+          ports, unitsByKey,
+        });
+        if (!verified) throw new Error('Unit input changed');
         const patch = stage === 'performance'
           ? rebasePatchLineLocators(input.document, candidate, unit.patch)
           : unit.patch;
         const result = applyEnhancementStagePlan(candidate, {
-          version: 1,
-          stages: [{ stage, patch }],
+          version: 1, stages: [{ stage, patch }],
         }, { materializePlaceholders: false });
+        const resourceIssues = await validatePerformanceResourceCapabilities(
+          result.candidate, ports.modelCapabilities ?? DEFAULT_MODEL_CAPABILITIES,
+        );
+        if (resourceIssues.length > 0) throw new Error(resourceIssues.map(issue => issue.message).join('; '));
         candidate = result.candidate;
       } catch {
-        // Patch no longer applies: same invalidation path as a fingerprint mismatch.
-        const units = checkpoint.units.map((checkpointUnit) => (
-          checkpointUnit.patch === unit.patch
-            ? invalidateEnhancementUnit(checkpointUnit, 'replay_failed')
-            : checkpointUnit
-        ));
-        next = { ...next, [stage]: { ...checkpoint, units, status: 'retryableFailed' } };
-        next = invalidateEnhancementFromStage(next, stage);
+        next = {
+          ...next,
+          [stage]: {
+            ...checkpoint, status: 'retryableFailed',
+            units: checkpoint.units.map((item, itemIndex) => itemIndex < index ? item
+              : invalidateEnhancementUnit(item, itemIndex === index ? 'replay_failed' : 'downstream_invalidated')),
+          },
+        };
+        const laterStages = ENHANCEMENT_STAGE_ORDER.slice(ENHANCEMENT_STAGE_ORDER.indexOf(stage) + 1);
+        for (const laterStage of laterStages) {
+          const later = next[laterStage];
+          if (later) next = { ...next, [laterStage]: invalidateStage(later, 'downstream_invalidated') };
+        }
+        break;
       }
     }
   }
-
   return { state: next, candidate };
 }
 

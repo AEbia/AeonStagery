@@ -32,7 +32,7 @@ const CURRENT: CurrentEnhancementVersionsV1 = {
     cinematic: 'cinematic-stage-policy/v2',
   },
   processorVersions: {
-    performance: 'performance-processor/v2',
+    performance: 'performance-processor/v3',
     cinematic: 'cinematic-processor/v2',
   },
 };
@@ -324,7 +324,7 @@ describe('invalidateEnhancementFromStage', () => {
 });
 
 describe('replayEnhancementState', () => {
-  it('replays succeeded patches onto the deterministic baseline in stable order', () => {
+  it('replays succeeded patches onto the deterministic baseline in stable order', async () => {
     const document = makeDocument();
     const lineView = new SemanticSceneLineView(document);
     const dialogueLine = lineView.internalLines().find((line) => line.kind === 'statement')!.line;
@@ -334,6 +334,7 @@ describe('replayEnhancementState', () => {
         succeededUnit({
           key: 'seg-0',
           status: 'succeeded',
+          inputFingerprint: undefined,
           patch: {
             version: 1,
             operations: [{
@@ -351,19 +352,20 @@ describe('replayEnhancementState', () => {
       ]),
     });
 
-    const { state: replayedState, candidate } = replayEnhancementState({ document, state });
+    const { state: replayedState, candidate } = await replayEnhancementState({ document, state, ports: { modelCapabilities: { hasModelConfigured: () => true, motionsForCharacter: () => ['wave'], expressionsForCharacter: () => [] } } });
     expect(replayedState.performance?.units[0]?.status).toBe('succeeded');
     const dialogue = candidate.statements.find((statement) => statement.type === 'dialogue');
     expect(dialogue?.companions?.length).toBe(2);
   });
 
-  it('invalidates a unit whose patch no longer applies and its downstream', () => {
+  it('invalidates a unit whose patch no longer applies and its downstream', async () => {
     const document = makeDocument();
     const state = makeState({
       performance: performanceStage([
         succeededUnit({
           key: 'seg-0',
           status: 'succeeded',
+          inputFingerprint: undefined,
           patch: {
             version: 1,
             operations: [{
@@ -386,14 +388,14 @@ describe('replayEnhancementState', () => {
       ]),
     });
 
-    const { state: replayedState } = replayEnhancementState({ document, state });
+    const { state: replayedState } = await replayEnhancementState({ document, state, ports: { modelCapabilities: { hasModelConfigured: () => true, motionsForCharacter: () => ['wave'], expressionsForCharacter: () => [] } } });
     expect(replayedState.performance?.units[0]?.status).toBe('retryableFailed');
     expect(replayedState.performance?.units[0]?.diagnostics?.[0]?.code).toBe('replay_failed');
     expect(replayedState.cinematic?.units[0]?.status).toBe('retryableFailed');
     expect(replayedState.cinematic?.units[0]?.diagnostics?.[0]?.code).toBe('downstream_invalidated');
   });
 
-  it('replays a performance unit against the created-only projection without backfilling pre-existing dialogues', () => {
+  it('replays a performance unit against the created-only projection without backfilling pre-existing dialogues', async () => {
     const formalDocument: CurrentSceneDocument = {
       schemaVersion: SCENE_SCHEMA_VERSION,
       sceneId: 'scene-1',
@@ -442,6 +444,7 @@ describe('replayEnhancementState', () => {
         succeededUnit({
           key: 'seg-0',
           status: 'succeeded',
+          inputFingerprint: undefined,
           patch: {
             version: 1,
             operations: [{
@@ -454,7 +457,7 @@ describe('replayEnhancementState', () => {
       ]),
     });
 
-    const { state: replayed, candidate } = replayEnhancementState({ document: projected, state });
+    const { state: replayed, candidate } = await replayEnhancementState({ document: projected, state, ports: { modelCapabilities: { hasModelConfigured: () => true, motionsForCharacter: () => ['wave'], expressionsForCharacter: () => [] } } });
     expect(replayed.performance?.units[0]?.status).toBe('succeeded');
     expect(replayed.performance?.units[0]?.diagnostics?.some(
       (diagnostic) => diagnostic.code === 'replay_failed',
@@ -495,7 +498,7 @@ describe('replayEnhancementState fingerprint verification', () => {
     return plan.units[0]!;
   }
 
-  function fingerprintFor(document: CurrentSceneDocument): string {
+  async function fingerprintFor(document: CurrentSceneDocument): Promise<string> {
     const unit = singleUnit(document);
     return buildEnhancementUnitInputFingerprint({
       document,
@@ -536,7 +539,7 @@ describe('replayEnhancementState fingerprint verification', () => {
     };
   }
 
-  it('invalidates a unit whose stored input fingerprint no longer matches the edited baseline and its downstream', () => {
+  it('invalidates a unit whose stored input fingerprint no longer matches the edited baseline and its downstream', async () => {
     const document = makeDocument();
     const edited = editedTextDocument();
     // Line locators are identical after a text-only edit, so the patch would
@@ -546,7 +549,7 @@ describe('replayEnhancementState fingerprint verification', () => {
         succeededUnit({
           key: 'seg-0',
           status: 'succeeded',
-          inputFingerprint: fingerprintFor(document),
+          inputFingerprint: await fingerprintFor(document),
           patch: waveFillPatch(companionLine(document)),
         }),
       ]),
@@ -563,7 +566,7 @@ describe('replayEnhancementState fingerprint verification', () => {
       ]),
     });
 
-    const { state: replayed, candidate } = replayEnhancementState({
+    const { state: replayed, candidate } = await replayEnhancementState({
       document: edited,
       state,
       ports: { modelCapabilities },
@@ -580,20 +583,20 @@ describe('replayEnhancementState fingerprint verification', () => {
     expect(replayed.cinematic?.units[0]?.diagnostics?.[0]?.code).toBe('downstream_invalidated');
   });
 
-  it('applies every patch without invalidation when the baseline is unchanged', () => {
+  it('applies every patch without invalidation when the baseline is unchanged', async () => {
     const document = makeDocument();
     const state = makeState({
       performance: performanceStage([
         succeededUnit({
           key: 'seg-0',
           status: 'succeeded',
-          inputFingerprint: fingerprintFor(document),
+          inputFingerprint: await fingerprintFor(document),
           patch: waveFillPatch(companionLine(document)),
         }),
       ]),
     });
 
-    const { state: replayed, candidate } = replayEnhancementState({
+    const { state: replayed, candidate } = await replayEnhancementState({
       document,
       state,
       ports: { modelCapabilities },
@@ -607,7 +610,7 @@ describe('replayEnhancementState fingerprint verification', () => {
     }
   });
 
-  it('skips fingerprint verification when no capability ports are provided', () => {
+  it('invalidates a fingerprinted unit when capability ports are unavailable', async () => {
     const document = makeDocument();
     const edited = editedTextDocument();
     const state = makeState({
@@ -615,28 +618,28 @@ describe('replayEnhancementState fingerprint verification', () => {
         succeededUnit({
           key: 'seg-0',
           status: 'succeeded',
-          inputFingerprint: fingerprintFor(document),
+          inputFingerprint: await fingerprintFor(document),
           patch: waveFillPatch(companionLine(document)),
         }),
       ]),
     });
 
-    const { state: replayed, candidate } = replayEnhancementState({
+    const { state: replayed, candidate } = await replayEnhancementState({
       document: edited,
       state,
     });
-    expect(replayed.performance?.units[0]?.status).toBe('succeeded');
+    expect(replayed.performance?.units[0]?.status).toBe('retryableFailed');
     const dialogue = candidate.statements.find((statement) => statement.id === 'd0');
     expect(dialogue?.type).toBe('dialogue');
     if (dialogue?.type === 'dialogue') {
-      expect(dialogue.companions?.[0]?.params).toMatchObject({ motion: { kind: 'resource', key: 'wave' } });
+      expect(dialogue.companions?.[0]?.params).not.toMatchObject({ motion: { kind: 'resource', key: 'wave' } });
     }
   });
 
-  function budgetSensitiveState(document: CurrentSceneDocument, budget: number, persistBudget: boolean): AiProseEnhancementStateV1 {
+  async function budgetSensitiveState(document: CurrentSceneDocument, budget: number, persistBudget: boolean): Promise<AiProseEnhancementStateV1> {
     const totalUnits = unitCount(document);
     const unit = unitAt(document, 0);
-    const fingerprint = buildEnhancementUnitInputFingerprint({
+    const fingerprint = await buildEnhancementUnitInputFingerprint({
       document,
       stage: 'performance',
       unit,
@@ -659,14 +662,14 @@ describe('replayEnhancementState fingerprint verification', () => {
     return makeState({ performance: performanceStage(units) });
   }
 
-  it('replays a unit whose fingerprint used a persisted non-default line view budget', () => {
+  it('replays a unit whose fingerprint used a persisted non-default line view budget', async () => {
     // Two+ units: the first unit's line view carries read-only context whose
     // extent depends on the context budget, so 6000 vs 12000 yield different
     // fingerprints. The persisted budget must make replay match.
     const document = multiUnitDocument();
-    const state = budgetSensitiveState(document, 12000, true);
+    const state = await budgetSensitiveState(document, 12000, true);
 
-    const { state: replayed, candidate } = replayEnhancementState({
+    const { state: replayed, candidate } = await replayEnhancementState({
       document,
       state,
       ports: { modelCapabilities },
@@ -679,11 +682,11 @@ describe('replayEnhancementState fingerprint verification', () => {
     }
   });
 
-  it('invalidates a non-default-budget fingerprint when the budget was not persisted', () => {
+  it('invalidates a non-default-budget fingerprint when the budget was not persisted', async () => {
     const document = multiUnitDocument();
-    const state = budgetSensitiveState(document, 12000, false);
+    const state = await budgetSensitiveState(document, 12000, false);
 
-    const { state: replayed } = replayEnhancementState({
+    const { state: replayed } = await replayEnhancementState({
       document,
       state,
       ports: { modelCapabilities },

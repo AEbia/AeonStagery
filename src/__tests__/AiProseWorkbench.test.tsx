@@ -95,9 +95,8 @@ const restoreMocks = vi.hoisted(() => ({
     ports?: {
       modelCapabilities?: unknown;
       cinematicCapabilities?: unknown;
-      profileProvider?: unknown;
     };
-  }) => ({ state: {}, candidate: {} })),
+  }) => ({ state: _input.state, candidate: _input.document })),
 }));
 
 const runnerMocks = vi.hoisted(() => ({
@@ -769,7 +768,6 @@ describe('AiProseWorkbench', () => {
     expect(replayCall.ports).toBeTruthy();
     expect(replayCall.ports!.modelCapabilities).toBeTruthy();
     expect(replayCall.ports!.cinematicCapabilities).toBeTruthy();
-    expect(replayCall.ports!.profileProvider).not.toBeNull();
 
     // Run path passes the identical port objects to the processor runner.
     act(() => result.current.setEnableActing(true));
@@ -779,12 +777,9 @@ describe('AiProseWorkbench', () => {
     const runnerOptions = runnerMocks.constructorOptions as {
       modelCapabilities?: unknown;
       cinematicCapabilities?: unknown;
-      profileProvider?: unknown;
     };
     expect(runnerOptions.modelCapabilities).toBe(replayCall.ports!.modelCapabilities);
     expect(runnerOptions.cinematicCapabilities).toBe(replayCall.ports!.cinematicCapabilities);
-    expect(runnerOptions.profileProvider).toBe(replayCall.ports!.profileProvider);
-    expect(runnerOptions.profileProvider).not.toBeNull();
   });
 
   it('restricts enhancement placeholder materialization to draft-created statements', async () => {

@@ -1,10 +1,13 @@
 ---
 status: draft
 last_verified: 2026-07-29
-implementation_status: decision-updated-for-semantic-scene-v3; implementation-pending
+implementation_status: historical-snapshot-not-current
+last_reviewed: 2026-11-04
 ---
 
 # Live2D Performance Resources and Parameter Curves
+
+> **历史草案，内容严重过时（2026-11-04 标注）。** 下文关于 scene v3、独立叠加参数轨道和 registry 尚待建立的描述不代表当前实现。自定义 Motion 以 [ADR-0029](../adr/0029-live2d-custom-motion-keyframe-authoring.md) 为准，runtime seam 以 [ADR-0019](../adr/0019-live2d-cubism-multiversion-runtime.md) 为准；资源目录与 AI 动作说明的现状梳理和非播放侧统一提案见 [ADR-0039](../adr/0039-live2d-performance-catalog.md)（proposed）。原文保留用于追溯需求。
 
 AeonStagery 当前只能按 Live2D 模型 JSON 已注册的 group/name 播放 motion 和 expression。用户在 Cubism Editor 中新建一个 `.mtn`、`.motion3.json`、`.exp.json` 或 `.exp3.json` 文件后，即使已经把文件放进项目，仍需手工修改 `model.json` 或 `model3.json` 才能在编辑器中选择和播放。这个要求把角色模型入口文件同时变成了 AeonStagery 的资源数据库，妨碍同一角色的多个 outfit 共用表演资源，也使社区模板更新容易与用户修改产生冲突。
 
