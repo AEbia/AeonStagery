@@ -49,7 +49,7 @@ export type EnhancementModelCapabilityPort = ModelCapabilityPort | FixedModelCap
 type CatalogQueryOptions = Pick<PerformanceCatalogQuery, 'profileProvider' | 'sourceRevision'>;
 
 export function createModelCapabilityPort(
-  catalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'>,
+  catalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'> & Partial<Pick<Live2DPerformanceCatalog, 'resolveAuthoredSelection'>>,
   options: () => CatalogQueryOptions = () => ({}),
 ): ModelCapabilityPort {
   const query = ({ document, locator }: ModelCapabilityQuery) => catalog.query({
@@ -64,7 +64,7 @@ export function createModelCapabilityPort(
         .map(entry => {
           const description = entry.annotations.find(annotation => annotation.annotationId || annotation.characterId === characterId)?.description;
           return { key: entry.identity.key, ...(description ? { description } : {}) };
-        });
+        }).concat((snapshot.packageEntries ?? []).filter(entry => entry.kind === kind).map(entry => ({ key: entry.key, ...(entry.description ? { description: entry.description } : {}) })));
       return {
         revision: snapshot.revision, position: snapshot.position, status: snapshot.status,
         motions: resources('motion'), expressions: resources('expression'),
@@ -73,7 +73,9 @@ export function createModelCapabilityPort(
     },
     async resolveSelectionAt(input) {
       const snapshot = await query(input);
-      const result = catalog.resolveSelection(snapshot, input.selection);
+      const result = catalog.resolveAuthoredSelection
+        ? await catalog.resolveAuthoredSelection(snapshot, input.selection)
+        : catalog.resolveSelection(snapshot, input.selection);
       if (!result.ok && result.reason === 'failed') return {
         ...result,
         message: snapshot.reads.flatMap(read => read.diagnostics.map(item => item.message)).join('; '),

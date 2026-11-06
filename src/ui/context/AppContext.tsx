@@ -28,6 +28,7 @@ import type { TemplatePerformanceProfileAuthoringService } from '../../services/
 import type { SemanticAuthoringApplicationService } from '../../services/timeline-authoring/SemanticAuthoringApplicationService';
 import type { AiProseAuthoringComposition } from '../../services/ai-authoring/AiProseAuthoringComposition';
 import type { ProjectAgentService } from '../../services/project-agent-service/ProjectAgentService';
+import type { PerformancePackageService } from '../../services/live2d/PerformancePackageService';
 import type { ResourceAuthoringService } from '../../services/resource-authoring';
 import type {
   CollaborationConnectionStatus,
@@ -62,6 +63,7 @@ interface AppContextValue {
     projectWorkspace?: IProjectWorkspaceService;
     projectResources?: ProjectResourceService;
     resourceAuthoring?: ResourceAuthoringService;
+    performancePackages?: PerformancePackageService;
     templateResourceFiles?: TemplateResourceFileService;
     libraryRoots?: ILibraryRoots;
     libraryCatalog?: LibraryCatalog;

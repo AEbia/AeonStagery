@@ -57,7 +57,7 @@ export function createProjectAgentPerformanceCatalogResolver(options: {
             const description = entry.annotations.find(annotation => annotation.annotationId || annotation.characterId === character.id)?.description;
             return [{ key: entry.identity.key, model: entry.identity.model, status: entry.status,
               ...(selection?.ok ? { value: selection.value } : {}), ...(description ? { description } : {}) }];
-          });
+          }).concat((snapshot.packageEntries ?? []).filter(entry => entry.kind === kind && (apply ? snapshot.position.ok && entry.model === snapshot.position.value.model : models.includes(entry.model) && (!query?.models || query.models.includes(entry.model)))).map(entry => ({ key: entry.key, model: entry.model, status: 'selectable' as const, ...(apply ? { value: kind === 'motion' ? { kind: 'resource' as const, key: entry.key } : entry.key } : {}), ...(entry.description ? { description: entry.description } : {}) })));
         return {
           characterId: character.id, name: character.name, fieldLevelDegrade: apply ? snapshot.status === 'unconfigured' : !character.model,
           ...(snapshot.position.ok ? { position: { ...snapshot.position.value, model: snapshot.position.value.model ?? null } } : {}),

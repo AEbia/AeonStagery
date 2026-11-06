@@ -1,3 +1,5 @@
+import { PerformancePackageService } from '../live2d/PerformancePackageService';
+import type { IFileAccess } from '../io/IFileAccess';
 import * as fs from 'fs';
 import * as path from 'path';
 import { sceneDocumentCodec } from '../semantic-scene';
@@ -241,6 +243,24 @@ export class StandaloneProjectAgentEngine {
       getExternalMounts,
     });
 
+    const packageFiles: IFileAccess = {
+      ...performanceFiles,
+      readAsset: performanceFiles.readFile,
+      readBinaryFile: async file => ({ path: file, data: Uint8Array.from(await fs.promises.readFile(file)).buffer }),
+      writeFile: async (file, data) => { await fs.promises.writeFile(file, data); },
+      writeBinaryFile: async (file, data) => { await fs.promises.writeFile(file, new Uint8Array(data)); },
+      replaceFile: (source, target) => fs.promises.rename(source, target),
+      ensureDir: async directory => { await fs.promises.mkdir(directory, { recursive: true }); },
+      copyFile: (source, target) => fs.promises.copyFile(source, target),
+      realpath: file => fs.promises.realpath(file),
+      basename: async file => path.basename(file), extname: async file => path.extname(file),
+      showOpenDialog: async () => null, showSaveDialog: async () => null,
+    };
+    const performancePackages = new PerformancePackageService(packageFiles, {
+      getProjectRoot: () => projectState.rootPath,
+      resolveForRead: resourcePorts.resolveForRead,
+      catalog: { getPackages: () => discovered.packages, refresh: async () => { discovered = await discoverPackages(); } },
+    });
     const rawPerformanceCatalog = new Live2DPerformanceCatalog(performanceFiles, resourcePorts.resolveForRead, async include => {
       const index = await new ResourceAuthoringIndexBuilder(performanceFiles).build(projectState, discovered.packages);
       for (const mount of getExternalMounts()) {
@@ -255,8 +275,8 @@ export class StandaloneProjectAgentEngine {
         if (!template) throw new Error(`Template is unavailable: ${candidate.namespace}`);
         return new TemplateAssetResolver(performanceFiles).resolveAsset(template, candidate.portablePath);
       }, include);
-    });
-    const performanceCatalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'> = {
+    }, performancePackages);
+    const performanceCatalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection' | 'resolveAuthoredSelection'> = {
       async query(input) {
         const fresh = await discoverPackages();
         if (fresh.issues.length) throw new Error(fresh.issues.map(issue => issue.message).join('; '));
@@ -264,6 +284,7 @@ export class StandaloneProjectAgentEngine {
         performanceProfiles = createPerformanceProfileProviderFromTemplatePackages(fresh.packages, metadata.templates?.enabledTemplateIds);
         return rawPerformanceCatalog.query({ ...input, profileProvider: performanceProfiles });
       },
+      resolveAuthoredSelection: (snapshot, selection) => rawPerformanceCatalog.resolveAuthoredSelection(snapshot, selection),
       resolveSelection: (snapshot, selection) => rawPerformanceCatalog.resolveSelection(snapshot, selection),
     };
     const performanceRevision = () => JSON.stringify([projectState.rootPath, metadata.projectId, metadata.assetRoots,

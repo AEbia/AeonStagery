@@ -167,6 +167,7 @@ export function useAiProseWorkbench(onClose?: () => void) {
   // drive run-time orchestration and restore-time fingerprint replay so unit
   // fingerprints stay consistent across a restart.
   const capabilityPorts = useEnhancementCapabilityPorts({
+    performancePackages: app.services?.performancePackages,
     fileAccess: app.services?.fileAccess,
     projectResources: app.services?.projectResources,
     libraryRoots: app.services?.libraryRoots,

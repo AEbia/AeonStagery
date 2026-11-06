@@ -1,3 +1,4 @@
+import type { PerformancePackageService } from '../../services/live2d/PerformancePackageService';
 import { localModelReadPath } from '../../services/io/localModelReadPath';
 import { useMemo, useSyncExternalStore } from 'react';
 import type { ILibraryRoots } from '../../api/interfaces';
@@ -64,8 +65,9 @@ export function useEnhancementCapabilityPorts(input: {
   readonly fileAccess?: Pick<IFileAccess, 'readFile' | 'readAsset' | 'stat'>;
   readonly projectResources?: Pick<ProjectResourceService, 'getCurrentProject' | 'resolveForRead'>;
   readonly libraryRoots?: Pick<ILibraryRoots, 'getRoots'>;
+  readonly performancePackages?: PerformancePackageService;
 }): EnhancementCapabilityPortsV1 {
-  const { fileAccess, projectResources: resources, libraryRoots } = input;
+  const { fileAccess, projectResources: resources, libraryRoots, performancePackages } = input;
   const performanceCatalog = useMemo(() => {
     if (!fileAccess) return null;
     const paths = new ProjectPathResolver();
@@ -75,8 +77,8 @@ export function useEnhancementCapabilityPorts(input: {
       return resources?.getCurrentProject()
         ? resources.resolveForRead(path)
         : (await fileAccess.readAsset(path)).path;
-    });
-  }, [fileAccess, resources]);
+    }, undefined, performancePackages);
+  }, [fileAccess, resources, performancePackages]);
   const templateCatalog = input.templatePackages ?? null;
   const templateRevision = useSyncExternalStore(
     listener => templateCatalog?.subscribe(listener) ?? (() => {}),

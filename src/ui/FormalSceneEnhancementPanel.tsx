@@ -315,6 +315,7 @@ export function FormalSceneEnhancementPanel({ onClose }: { onClose?: () => void 
   }, []);
 
   const capabilityPorts = useEnhancementCapabilityPorts({
+    performancePackages: app.services?.performancePackages,
     fileAccess: app.services?.fileAccess,
     projectResources: app.services?.projectResources,
     libraryRoots: app.services?.libraryRoots,

@@ -258,7 +258,7 @@ export class ValidationDaemon {
           if (!probe.exists) continue;
         }
         for (const selection of selections) {
-          const result = this.performanceCatalog.resolveSelection(snapshot, { kind: 'saved', resourceKind: selection.kind, key: selection.key });
+          const result = await performanceSession.resolveAuthoredSelection(snapshot, { kind: 'saved', resourceKind: selection.kind, key: selection.key });
           if (!result.ok) appendPerformanceSelectionIssue(issues, event, selection, snapshot, result);
           if (!result.ok && result.reason === 'failed') break;
         }
