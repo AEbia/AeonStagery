@@ -1,3 +1,4 @@
+import { localModelReadPath } from '../../../services/io/localModelReadPath';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { SemanticAuthoringLocator } from '../../../api/types/authoring';
 import { Live2DPerformanceCatalog, type PerformanceCatalogQuery, type PerformanceCatalogSnapshot, type PerformanceSelectionResult } from '../../../services/live2d/Live2DPerformanceCatalog';
@@ -43,10 +44,11 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     if (!fileAccess) return null;
     const paths = new ProjectPathResolver();
     return new Live2DPerformanceCatalog(fileAccess, async reference => {
-      if (paths.isAbsolutePath(reference) || paths.isUrlLike(reference)) return reference;
+      const path = localModelReadPath(reference);
+      if (paths.isAbsolutePath(path) || paths.isUrlLike(path)) return path;
       return resources?.getCurrentProject()
-        ? resources.resolveForRead(reference)
-        : (await fileAccess.readAsset(reference)).path;
+        ? resources.resolveForRead(path)
+        : (await fileAccess.readAsset(path)).path;
     });
   }, [fileAccess, resources]);
   const locatorKey = JSON.stringify(locator);
