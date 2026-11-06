@@ -1,0 +1,450 @@
+import { parseCubism3MotionBuffer } from '../../engine/live2d/cubism3MotionParser';
+import { writePerformancePackageArchive } from './PerformancePackageArchive';
+import { gt, valid } from 'semver';
+import type { IFileAccess } from '../io/IFileAccess';
+import type { ITemplatePackageCatalog } from '../template-package/TemplatePackageCatalog';
+import { parseTemplatePackageManifest, type TemplatePackageManifest } from '../template-package/TemplatePackageManifest';
+import { Live2DPerformanceSourceReader } from './Live2DPerformanceSourceReader';
+import { readLive2DPerformanceFileMetadata } from './Live2DPerformanceFileMetadata';
+import type { Live2DPerformanceReadResult } from './Live2DPerformanceSources';
+import { packageId, packagePath, packageRecord, packageString, parsePerformanceShortName, type PerformanceKind, type PerformancePackageEntry, type PerformancePackageFile } from './PerformancePackage';
+
+export interface AdoptedPerformancePackage {
+  readonly id: string;
+  readonly version: string;
+  readonly manifest: string;
+}
+export interface ProjectPerformancePackages {
+  readonly schemaVersion: 1;
+  /** First package wins. Only adopted package IDs participate in updates. */
+  readonly packages: readonly AdoptedPerformancePackage[];
+  readonly modelOwners: Readonly<Record<string, string>>;
+}
+export interface PerformancePackageDiagnostic {
+  readonly code: 'missing-file' | 'invalid-file' | 'update-failed';
+  readonly key: string;
+  readonly message: string;
+}
+export type PerformancePackageSelection = {
+  readonly kind: PerformanceKind;
+  readonly model: string;
+  readonly key: string;
+  readonly sourceKey: string;
+  readonly namespace?: string;
+  readonly description?: string;
+  readonly file: PerformancePackageFile;
+  readonly reference: string;
+  readonly runtimeFamily: 'cubism2' | 'cubism3-plus';
+} & (
+  | { readonly external: true; readonly entryId: string }
+  | { readonly external: false }
+);
+export interface PerformancePackageCapability {
+  readonly kind: PerformanceKind;
+  readonly key: string;
+  readonly sourceKey: string;
+  readonly model: string;
+  readonly namespace: string;
+  readonly runtimeFamily?: 'cubism2' | 'cubism3-plus';
+  readonly parameterIds?: readonly string[];
+  readonly description?: string;
+}
+export class PerformancePackageResolutionError extends Error {
+  constructor(readonly code: 'not-found' | 'ambiguous' | 'incompatible' | 'model-unavailable', message: string, readonly candidates: readonly string[] = []) {
+    super(message);
+    this.name = 'PerformancePackageResolutionError';
+  }
+}
+
+const STATE = 'template/performance-packages.json';
+const EMPTY: ProjectPerformancePackages = { schemaVersion: 1, packages: [], modelOwners: {} };
+type PackageOptions = {
+  readonly getProjectRoot: () => string | null;
+  readonly resolveForRead: (reference: string) => Promise<string>;
+  readonly catalog?: Pick<ITemplatePackageCatalog, 'getPackages' | 'refresh'>;
+  readonly onChanged?: () => void | Promise<void>;
+};
+export interface PerformancePackageReadSession {
+  readonly state: ProjectPerformancePackages;
+  readonly manifests: readonly TemplatePackageManifest[];
+  readonly diagnostics: readonly PerformancePackageDiagnostic[];
+  readonly models: Map<string, Promise<Live2DPerformanceReadResult>>;
+  readonly projectRoot: string | null;
+}
+
+/** Creation, project adoption and deterministic short-name lookup share one contract. */
+export class PerformancePackageService {
+  private writes: Promise<unknown> = Promise.resolve();
+  constructor(private readonly files: IFileAccess, private readonly options: PackageOptions) {}
+
+  async createFromModel(input: {
+    readonly model: string;
+    readonly destination: string;
+    readonly id: string;
+    readonly name: string;
+    readonly version: string;
+    readonly descriptions?: Readonly<Record<string, string>>;
+  }): Promise<{ readonly manifest: TemplatePackageManifest; readonly diagnostics: readonly PerformancePackageDiagnostic[]; readonly uniqueFiles: number }> {
+    packageId(input.id);
+    if (!valid(input.version)) throw new Error('Package version must be a semantic version');
+    const reader = new Live2DPerformanceSourceReader(this.files, this.options.resolveForRead);
+    const source = await reader.read(input.model);
+    if (source.status !== 'ready') throw new Error(source.diagnostics.map(item => item.message).join('; ') || 'Model is unavailable');
+    const diagnostics: PerformancePackageDiagnostic[] = [];
+    const entries: PerformancePackageEntry[] = [];
+    const blobs = new Set<string>();
+    for (const resource of source.entries) {
+      const variants: PerformancePackageFile[] = [];
+      for (const declaration of resource.declarations) {
+        const reference = declaration.file?.reference;
+        if (!reference) { diagnostics.push({ code: 'missing-file', key: resource.identity.key, message: 'Declaration has no resource file' }); continue; }
+        let bytes: Uint8Array;
+        try {
+          const path = await this.options.resolveForRead(reference);
+          bytes = this.files.readBinaryFile
+            ? new Uint8Array((await this.files.readBinaryFile(path)).data)
+            : new TextEncoder().encode((await this.files.readFile(path)).data);
+        } catch (error) {
+          diagnostics.push({ code: 'missing-file', key: resource.identity.key, message: String(error) });
+          continue;
+        }
+        try {
+          const metadata = inspectPackageFile(new TextDecoder().decode(bytes), resource.identity.kind, reference);
+          const suffix = { 'cubism2-motion': 'mtn', 'cubism3-motion': 'motion3.json', 'cubism2-expression': 'exp.json', 'cubism3-expression': 'exp3.json' }[metadata.format];
+          const hash = await digest(bytes);
+          const file = `resources/${hash}.${suffix}`;
+          if (!blobs.has(file)) {
+            const destination = await this.files.join(input.destination, file);
+            await this.files.ensureDir(await this.files.dirname(destination));
+            if (this.files.writeBinaryFile) await this.files.writeBinaryFile(destination, bytes.slice().buffer);
+            else await this.files.writeFile(destination, new TextDecoder().decode(bytes));
+            blobs.add(file);
+          }
+          variants.push({ file, format: metadata.format, parameterIds: metadata.parameterIds,
+            ...(metadata.durationSeconds !== undefined ? { durationSeconds: metadata.durationSeconds } : {}),
+            ...((declaration.fadeInSeconds ?? metadata.fadeInSeconds) !== undefined ? { fadeInSeconds: declaration.fadeInSeconds ?? metadata.fadeInSeconds } : {}),
+            ...((declaration.fadeOutSeconds ?? metadata.fadeOutSeconds) !== undefined ? { fadeOutSeconds: declaration.fadeOutSeconds ?? metadata.fadeOutSeconds } : {}),
+          });
+        } catch (error) { diagnostics.push({ code: 'invalid-file', key: resource.identity.key, message: String(error) }); }
+      }
+      if (!variants.length) continue;
+      const sourceKey = resource.identity.key;
+      const slash = sourceKey.lastIndexOf('/');
+      entries.push({ id: `${resource.identity.kind}:${sourceKey}:${resource.modelSource.composition.map(member => `${member.slot}:${member.index ?? 0}`).join('/')}`,
+        kind: resource.identity.kind, name: sourceKey.slice(slash + 1), sourceKey,
+        ...(slash >= 0 ? { owner: sourceKey.slice(0, slash) } : {}),
+        ...(input.descriptions?.[sourceKey] !== undefined ? { description: input.descriptions[sourceKey] } : {}), files: variants });
+    }
+    const manifest = parseTemplatePackageManifest({ manifestSchemaVersion: 2,
+      template: { id: input.id, name: input.name, version: input.version, compatibility: { sceneSchemaVersion: 5 } },
+      assets: { index: [...blobs].sort().map(file => ({ id: file, path: file })) },
+      performanceResources: { schemaVersion: 1, entries },
+    });
+    await this.atomicJson(await this.files.join(input.destination, 'manifest.v2.json'), manifest);
+    return { manifest, diagnostics, uniqueFiles: blobs.size };
+  }
+
+  /** Stream a community ZIP to the host's file writer; never retain the entire archive. */
+  async exportArchive(packageRoot: string, write: (bytes: Uint8Array) => Promise<void>): Promise<void> {
+    const manifest = parseTemplatePackageManifest(JSON.parse((await this.files.readFile(await this.files.join(packageRoot, 'manifest.v2.json'))).data));
+    if (!manifest.performanceResources) throw new Error('Not a performance package');
+    const files = new Set([...(manifest.assets?.index ?? []).map(asset => packagePath(asset.path)), ...manifest.performanceResources.entries.flatMap(entry => entry.files.map(file => file.file))]);
+    await writePerformancePackageArchive([
+      { name: 'manifest.v2.json', read: async () => new TextEncoder().encode(JSON.stringify(manifest, null, 2)) },
+      ...[...files].sort().map(name => ({ name, read: async () => {
+        const path = await this.contained(packageRoot, name);
+        return this.files.readBinaryFile ? new Uint8Array((await this.files.readBinaryFile(path)).data) : new TextEncoder().encode((await this.files.readFile(path)).data);
+      } })),
+    ], write);
+  }
+
+  async refreshInstalledPackages(): Promise<boolean> {
+    const previous = JSON.stringify(await this.readState());
+    const current = await this.createReadSession();
+    const changed = previous !== JSON.stringify(current.state);
+    if (changed) await this.options.onChanged?.();
+    return changed;
+  }
+
+  /** Existing directory packages and imported ZIP packages enter through the same validation. */
+  async adopt(packageRoot: string): Promise<ProjectPerformancePackages> {
+    return this.mutate(async (state, root) => {
+      const adopted = await this.copyPackage(packageRoot, root);
+      const packages = [...state.packages];
+      const index = packages.findIndex(item => item.id === adopted.id);
+      if (index < 0) packages.push(adopted); else packages[index] = { ...packages[index], ...adopted };
+      return { ...state, packages };
+    });
+  }
+
+  async bindModelOwner(model: string, owner: string): Promise<ProjectPerformancePackages> {
+    packageString(model); packagePath(owner);
+    return this.mutate(async state => ({ ...state, modelOwners: { ...state.modelOwners, [model]: owner } }));
+  }
+
+  async setPackageOrder(ids: readonly string[]): Promise<ProjectPerformancePackages> {
+    return this.mutate(async state => {
+      if (ids.length !== state.packages.length || new Set(ids).size !== ids.length || ids.some(id => !state.packages.some(item => item.id === id))) throw new Error('Package order must contain each adopted package exactly once');
+      return { ...state, packages: ids.map(id => state.packages.find(item => item.id === id)!) };
+    });
+  }
+
+  /** Update explanations without changing file identities or adding aliases. */
+  async writeDescriptions(id: string, descriptions: Readonly<Record<string, string>>): Promise<void> {
+    const root = this.requireProjectRoot();
+    await this.serial(async () => {
+      const state = await this.readState(root);
+      const adopted = state.packages.find(item => item.id === id);
+      if (!adopted) throw new Error(`Package is not adopted: ${id}`);
+      const path = await this.projectPath(adopted.manifest, root);
+      const manifest = parseTemplatePackageManifest(JSON.parse((await this.files.readFile(path)).data));
+      const resource = manifest.performanceResources!;
+      for (const [key, value] of Object.entries(descriptions)) {
+        if (typeof value !== 'string' || !resource.entries.some(entry => entry.id === key)) throw new Error(`Unknown description entry: ${key}`);
+      }
+      manifest.performanceResources = { ...resource, entries: resource.entries.map(entry => descriptions[entry.id] === undefined ? entry : { ...entry, description: descriptions[entry.id] }) };
+      await this.atomicJson(path, manifest);
+    });
+    if (root === this.options.getProjectRoot()) await this.options.onChanged?.();
+  }
+
+  async readState(root: string | null = this.options.getProjectRoot()): Promise<ProjectPerformancePackages> {
+    if (!root) return structuredClone(EMPTY);
+    const path = await this.projectPath(STATE, root);
+    if (!await this.files.exists(path)) return structuredClone(EMPTY);
+    const raw = packageRecord(JSON.parse((await this.files.readFile(path)).data));
+    if (raw.schemaVersion !== 1 || !Array.isArray(raw.packages)) throw new Error('Unsupported project performance configuration');
+    const packages = raw.packages.map(value => {
+      const item = packageRecord(value);
+      const id = packageId(item.id), version = packageString(item.version), manifest = packagePath(item.manifest);
+      if (!valid(version) || !manifest.startsWith(`template/performance-packages/${id}/`)) throw new Error('Invalid adopted package');
+      return { ...item, id, version, manifest };
+    });
+    if (new Set(packages.map(item => item.id)).size !== packages.length) throw new Error('Duplicate adopted package');
+    const owners = packageRecord(raw.modelOwners);
+    for (const owner of Object.values(owners)) packagePath(owner);
+    return { ...raw, schemaVersion: 1, packages, modelOwners: owners as Record<string, string> };
+  }
+
+  async createReadSession(): Promise<PerformancePackageReadSession> {
+    const diagnostics: PerformancePackageDiagnostic[] = [];
+    const root = this.options.getProjectRoot();
+    await this.serial(async () => {
+      const state = await this.readState(root);
+      if (!root || !state.packages.length) return;
+      let changed = false;
+      const packages = [...state.packages];
+      for (const [index, adopted] of packages.entries()) {
+        const latest = this.options.catalog?.getPackages().filter(pkg => pkg.manifest.template.id === adopted.id && pkg.source.packageRoot && valid(pkg.manifest.template.version) && gt(pkg.manifest.template.version, adopted.version))
+          .sort((a, b) => gt(a.manifest.template.version, b.manifest.template.version) ? -1 : gt(b.manifest.template.version, a.manifest.template.version) ? 1 : 0)[0];
+        if (!latest?.source.packageRoot) continue;
+        try { packages[index] = { ...adopted, ...await this.copyPackage(latest.source.packageRoot, root) }; changed = true; }
+        catch (error) { diagnostics.push({ code: 'update-failed', key: adopted.id, message: String(error) }); }
+      }
+      if (changed) await this.atomicJson(await this.projectPath(STATE, root), { ...state, packages });
+    });
+    const state = await this.readState(root);
+    const manifests = await Promise.all(state.packages.map(async adopted => {
+      const manifest = parseTemplatePackageManifest(JSON.parse((await this.files.readFile(await this.projectPath(adopted.manifest, root))).data));
+      if (manifest.template.id !== adopted.id || manifest.template.version !== adopted.version || !manifest.performanceResources) throw new Error('Adopted package identity changed');
+      return manifest;
+    }));
+    if (root !== this.options.getProjectRoot()) throw new Error('Active project changed during package preparation');
+    return { state, manifests, diagnostics, models: new Map(), projectRoot: root };
+  }
+
+  async resolve(model: string, kind: PerformanceKind, key: string, session?: PerformancePackageReadSession): Promise<PerformancePackageSelection> {
+    const read = session ?? await this.createReadSession();
+    if (read.projectRoot !== this.options.getProjectRoot()) throw new Error('Active project changed during package resolution');
+    let pending = read.models.get(model);
+    if (!pending) { pending = new Live2DPerformanceSourceReader(this.files, this.options.resolveForRead).read(model); read.models.set(model, pending); }
+    const source = await pending;
+    if (source.status !== 'ready') throw new PerformancePackageResolutionError('model-unavailable', source.diagnostics.map(item => item.message).join('; '));
+    const primary = source.entries.filter(entry => entry.identity.kind === kind && entry.modelSource.composition.every(member => member.slot === 'modelRelativePath'));
+    const exact = primary.find(entry => entry.identity.key === key);
+    const owner = read.state.modelOwners[model];
+    // Opaque original SDK keys remain exact, including keys containing '/'.
+    if (exact) return this.modelSelection(model, kind, key, exact);
+    const input = parsePerformanceShortName(key);
+    const eligible = (entryOwner: string | undefined) => input.owner
+      ? entryOwner === input.owner || entryOwner?.split('/').at(-1) === input.owner
+      : entryOwner === owner || entryOwner === undefined;
+    const rank = (entryOwner: string | undefined) => entryOwner === (input.owner ?? owner) ? 0 : 1;
+    if (!input.namespace) {
+      const matches = primary.filter(entry => entry.identity.key.split('/').at(-1) === input.name && eligible(entry.identity.key.includes('/') ? entry.identity.key.slice(0, entry.identity.key.lastIndexOf('/')) : undefined));
+      if (matches.length) {
+        const preferred = matches.filter(entry => rank(entry.identity.key.includes('/') ? entry.identity.key.slice(0, entry.identity.key.lastIndexOf('/')) : undefined) === Math.min(...matches.map(item => rank(item.identity.key.includes('/') ? item.identity.key.slice(0, item.identity.key.lastIndexOf('/')) : undefined))));
+        if (preferred.length > 1) throw new PerformancePackageResolutionError('ambiguous', `Ambiguous model performance: ${key}`, preferred.map(entry => entry.identity.key));
+        return this.modelSelection(model, kind, key, preferred[0]);
+      }
+    }
+    for (const [index, manifest] of read.manifests.entries()) {
+      if (input.namespace && manifest.template.id !== input.namespace) continue;
+      const matches = manifest.performanceResources!.entries.filter(entry => entry.kind === kind && entry.name === input.name && eligible(entry.owner));
+      if (!matches.length) continue;
+      const priority = Math.min(...matches.map(entry => rank(entry.owner)));
+      const preferred = matches.filter(entry => rank(entry.owner) === priority);
+      if (preferred.length !== 1) throw new PerformancePackageResolutionError('ambiguous', `Ambiguous package performance: ${key}`, preferred.map(entry => `${manifest.template.id}@${entry.owner ? `${entry.owner}:` : ''}${entry.name}`));
+      const entry = preferred[0], file = entry.files[0];
+      const adopted = read.state.packages[index];
+      const reference = `${adopted.manifest.slice(0, adopted.manifest.lastIndexOf('/'))}/${file.file}`;
+      const targetFamily = source.models.find(item => item.runtimeFamily !== 'wmdl' && item.composition.every(member => member.slot === 'modelRelativePath'))?.runtimeFamily;
+      const runtimeFamily = file.format.startsWith('cubism2') ? 'cubism2' : 'cubism3-plus';
+      if (targetFamily !== runtimeFamily) throw new PerformancePackageResolutionError('incompatible', `Performance format ${runtimeFamily} is incompatible with ${targetFamily}`);
+      return { kind, model, key, sourceKey: entry.sourceKey, namespace: manifest.template.id, entryId: entry.id, description: entry.description, file, reference,
+        runtimeFamily, external: true };
+    }
+    throw new PerformancePackageResolutionError('not-found', `Performance is unavailable: ${model} · ${kind} · ${key}`);
+  }
+
+  /** Bounded consumers paginate this read model; no curve files are loaded. */
+  async listForModel(model: string, session?: PerformancePackageReadSession): Promise<readonly PerformancePackageCapability[]> {
+    const read = session ?? await this.createReadSession();
+    const owner = read.state.modelOwners[model];
+    const output = new Map<string, PerformancePackageCapability>();
+    const implicitNames = new Set<string>();
+    for (const manifest of read.manifests) {
+      const groups = new Map<string, PerformancePackageEntry[]>();
+      const implicit = new Map<string, PerformancePackageEntry[]>();
+      for (const entry of manifest.performanceResources!.entries) {
+        const group = JSON.stringify([entry.kind, entry.owner, entry.name]);
+        const grouped = groups.get(group) ?? [];
+        grouped.push(entry);
+        groups.set(group, grouped);
+        if (entry.owner === owner || entry.owner === undefined) {
+          const id = `${entry.kind}:${entry.name}`;
+          const items = implicit.get(id) ?? [];
+          items.push(entry);
+          implicit.set(id, items);
+        }
+      }
+      const capability = (entry: PerformancePackageEntry, key: string): PerformancePackageCapability => ({
+        kind: entry.kind, key, sourceKey: entry.sourceKey, model, namespace: manifest.template.id,
+        description: entry.description, parameterIds: entry.files[0].parameterIds,
+        runtimeFamily: entry.files[0].format.startsWith('cubism2') ? 'cubism2' : 'cubism3-plus',
+      });
+      for (const entries of groups.values()) {
+        if (entries.length !== 1) continue;
+        const entry = entries[0];
+        const qualified = `${manifest.template.id}@${entry.owner ? `${entry.owner}:` : ''}${entry.name}`;
+        output.set(`${entry.kind}:${qualified}`, capability(entry, qualified));
+      }
+      for (const [id, entries] of implicit) {
+        if (implicitNames.has(id)) continue;
+        // A collision in the winning package blocks fallback to later packages.
+        implicitNames.add(id);
+        const owned = entries.filter(entry => entry.owner === owner);
+        const preferred = owned.length ? owned : entries;
+        if (preferred.length === 1) output.set(id, capability(preferred[0], preferred[0].name));
+      }
+    }
+    return [...output.values()];
+  }
+
+  private async modelSelection(model: string, kind: PerformanceKind, key: string, source: Live2DPerformanceReadResult['entries'][number]): Promise<PerformancePackageSelection> {
+    const declared = source.declarations[0];
+    if (!declared?.file) throw new PerformancePackageResolutionError('not-found', `Model performance has no file: ${key}`);
+    const path = await this.options.resolveForRead(declared.file.reference);
+    const metadata = readLive2DPerformanceFileMetadata((await this.files.readFile(path)).data, kind, { kind: 'file', reference: declared.file.reference, resolvedPath: path });
+    return { model, kind, key, sourceKey: source.identity.key, external: false, reference: declared.file.reference,
+      runtimeFamily: source.modelSource.runtimeFamily === 'cubism2' ? 'cubism2' : 'cubism3-plus',
+      file: { file: declared.file.reference, format: metadata.format, parameterIds: metadata.parameterIds,
+        durationSeconds: metadata.durationSeconds, fadeInSeconds: declared.fadeInSeconds ?? metadata.fadeInSeconds, fadeOutSeconds: declared.fadeOutSeconds ?? metadata.fadeOutSeconds } };
+  }
+
+  private async copyPackage(root: string, projectRoot: string): Promise<AdoptedPerformancePackage> {
+    const manifest = parseTemplatePackageManifest(JSON.parse((await this.files.readFile(await this.files.join(root, 'manifest.v2.json'))).data));
+    const id = packageId(manifest.template.id), version = manifest.template.version;
+    if (!valid(version) || !manifest.performanceResources) throw new Error('Not a supported performance package');
+    // Immutable generations keep a failed copy from damaging the adopted version.
+    const generation = crypto.randomUUID();
+    const destination = `template/performance-packages/${id}/${version}-${generation}`;
+    const copied = new Set<string>();
+    const inspected = new Map<string, ReturnType<typeof inspectPackageFile>>();
+    for (const entry of manifest.performanceResources.entries) for (const file of entry.files) {
+      const source = await this.contained(root, file.file);
+      const target = await this.projectPath(`${destination}/${file.file}`, projectRoot);
+      const metadataKey = JSON.stringify([file.file, entry.kind]);
+      let actual = inspected.get(metadataKey);
+      if (!actual) {
+        actual = inspectPackageFile((await this.files.readFile(source)).data, entry.kind, file.file);
+        inspected.set(metadataKey, actual);
+      }
+      if (actual.format !== file.format || JSON.stringify(actual.parameterIds) !== JSON.stringify(file.parameterIds) || actual.durationSeconds !== file.durationSeconds) throw new Error(`Performance metadata disagrees with file: ${file.file}`);
+      if (copied.has(file.file)) continue;
+      await this.files.ensureDir(await this.files.dirname(target));
+      await this.files.copyFile(source, target);
+      copied.add(file.file);
+    }
+    const manifestPath = `${destination}/manifest.v2.json`;
+    await this.atomicJson(await this.projectPath(manifestPath, projectRoot), manifest);
+    return { id, version, manifest: manifestPath };
+  }
+
+  private async contained(root: string, relative: string): Promise<string> {
+    packagePath(relative);
+    const path = await this.files.join(root, relative);
+    if (!this.files.realpath) throw new Error('Package adoption requires canonical path containment');
+    {
+      const base = (await this.files.realpath(root)).replace(/\\/g, '/').replace(/\/$/, '');
+      const resolved = (await this.files.realpath(path)).replace(/\\/g, '/');
+      if (!resolved.startsWith(`${base}/`)) throw new Error(`Package file escapes root: ${relative}`);
+    }
+    return path;
+  }
+  private requireProjectRoot(): string {
+    const root = this.options.getProjectRoot();
+    if (!root) throw new Error('No active project');
+    return root;
+  }
+  private async projectPath(relative: string, root: string | null = this.options.getProjectRoot()): Promise<string> {
+    if (!root) throw new Error('No active project');
+    return this.files.join(root, packagePath(relative));
+  }
+  private async atomicJson(path: string, value: unknown): Promise<void> {
+    if (!this.files.replaceFile) throw new Error('Atomic file replacement is required');
+    await this.files.ensureDir(await this.files.dirname(path));
+    const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+    await this.files.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+    await this.files.replaceFile(temporary, path);
+  }
+  private async mutate(update: (state: ProjectPerformancePackages, root: string) => Promise<ProjectPerformancePackages>): Promise<ProjectPerformancePackages> {
+    const root = this.requireProjectRoot();
+    const state = await this.serial(async () => {
+      const state = await update(await this.readState(root), root);
+      await this.atomicJson(await this.projectPath(STATE, root), state);
+      return state;
+    });
+    if (root === this.options.getProjectRoot()) await this.options.onChanged?.();
+    return state;
+  }
+  private serial<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.writes.then(operation);
+    this.writes = result.catch(() => {});
+    return result;
+  }
+}
+
+async function digest(bytes: Uint8Array): Promise<string> {
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice().buffer))].map(value => value.toString(16).padStart(2, '0')).join('');
+}
+
+function inspectPackageFile(text: string, kind: PerformanceKind, reference: string) {
+  const metadata = readLive2DPerformanceFileMetadata(text, kind, { kind: 'file', reference, resolvedPath: reference });
+  if (metadata.format === 'cubism3-motion') {
+    parseCubism3MotionBuffer(new TextEncoder().encode(text).buffer);
+  } else if (kind === 'expression') {
+    const json = packageRecord(JSON.parse(text));
+    const modern = metadata.format === 'cubism3-expression';
+    const parameters: unknown = modern ? json.Parameters : json.params;
+    if (!Array.isArray(parameters)) throw new Error('Expression parameters must be an array');
+    for (const raw of parameters) {
+      const parameter = packageRecord(raw);
+      const value = modern ? parameter.Value : parameter.val;
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Invalid expression parameter value');
+      const blend = modern ? parameter.Blend : parameter.calc;
+      if (blend !== undefined && !(modern ? ['Add', 'Multiply', 'Overwrite'] : ['add', 'mult', 'set']).includes(String(blend))) throw new Error('Invalid expression blend');
+    }
+  }
+  return metadata;
+}

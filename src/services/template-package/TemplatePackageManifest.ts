@@ -1,3 +1,4 @@
+import { parsePerformancePackage, type PerformancePackageDocument } from '../live2d/PerformancePackage';
 import { parsePerformanceAnnotationDocument, CompatiblePerformanceAnnotationSession, type PerformanceAnnotationDocument } from '../live2d/PerformanceAnnotations';
 import type { ProjectTemplateDefaults } from '../../api/types/project';
 import type { TemplateVoiceProfile } from '../voice/VoiceAuthoringTypes';
@@ -144,6 +145,7 @@ export interface TemplatePackageManifest {
   voiceProfiles?: TemplateVoiceProfile[];
   performanceProfiles?: PerformanceProfileManifestEntryV1[];
   performanceAnnotations?: PerformanceAnnotationDocument[];
+  performanceResources?: PerformancePackageDocument;
   visualRecipes?: Array<Record<string, unknown>>;
   sceneBlueprints?: Array<Record<string, unknown>>;
   lightingPresets?: Array<Record<string, unknown>>;
@@ -253,6 +255,7 @@ export function parseTemplatePackageManifest(input: unknown): TemplatePackageMan
   parsed.dialogueStyles = optionalArray(manifest.dialogueStyles, 'dialogueStyles').map(parseDialogueStyle);
   parsed.voiceProfiles = optionalArray(manifest.voiceProfiles, 'voiceProfiles').map((profile, index) => parseTemplateVoiceProfile(profile, `voiceProfiles[${index}]`));
   parsed.performanceProfiles = parsePerformanceProfileManifestEntries(manifest.performanceProfiles);
+  if (manifest.performanceResources !== undefined) parsed.performanceResources = parsePerformancePackage(manifest.performanceResources);
   parsed.performanceAnnotations = optionalArray(manifest.performanceAnnotations, 'performanceAnnotations').map(value => {
     parsePerformanceAnnotationDocument(value);
     // The embedded artifact owns its compatibility source across package transport.
