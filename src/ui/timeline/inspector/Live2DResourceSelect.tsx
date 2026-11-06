@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SearchableSelect, type SearchableSelectProps } from '../../SearchableSelect';
 import { Live2DResourcePreview } from '../../live2d/Live2DResourcePreview';
 import type { Live2DPerformanceKind } from '../../../engine/runtime/Live2DRuntimeContracts';
@@ -64,13 +64,13 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
   };
   const hints = resolveCharacterModelHints(charId, character, modelPath);
   const { snapshot, loading, refresh, select } = performanceCatalog;
-  const options = (snapshot?.entries ?? []).filter(entry => entry.identity.kind === kind && entry.status === 'selectable').map(entry => ({
+  const options = useMemo(() => (snapshot?.entries ?? []).filter(entry => entry.identity.kind === kind && entry.status === 'selectable').map(entry => ({
     value: entry.identity.key, label: entry.identity.key, primaryGroup: '模型资源', preserveLabel: true,
     description: [
       ...entry.annotations.filter(annotation => annotation.annotationId || annotation.characterId === charId).flatMap(annotation => annotation.description ? [annotation.description] : []),
       `模型：${entry.identity.model}`,
     ].join(' · '),
-  }));
+  })), [snapshot, kind, charId]);
   const statusText = loading ? '正在读取模型资源…' : !snapshot ? '资源读取服务不可用。' : snapshot.status === 'failed'
     ? '模型资源读取失败。修复文件后重试。' : snapshot.status === 'unconfigured' ? '角色未配置模型。'
       : snapshot.status === 'target-mismatch' ? '当前位置未绑定有效角色。'

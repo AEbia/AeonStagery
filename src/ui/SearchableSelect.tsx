@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect, useLayoutEffect, useId, useCallba
 import { createPortal } from 'react-dom';
 import { IconSearch, IconX, IconChevronDown, IconPlay, IconRefresh } from './icons';
 import { useOutsidePointerDown } from './hooks/useOutsidePointerDown';
+import { useVirtualSelectOptions } from './hooks/useVirtualSelectOptions';
 
 export interface Option {
   value: string;
@@ -344,6 +345,9 @@ export const SearchableSelect = ({
     return opts;
   }, [filteredOptions, search, activePrimaryGroup, currentSecondaryGroups.length, activeSecondaryGroup, value, clearable, clearLabel]);
 
+  const optionWindow = useVirtualSelectOptions(displayedOptions, activeOptionIndex, isOpen);
+  const visibleOptions = optionWindow.indices.map(index => ({ option: displayedOptions[index], index }));
+
   const closeSelect = useCallback(() => {
     setIsOpen(false);
   }, []);
@@ -404,10 +408,10 @@ export const SearchableSelect = ({
   }, [displayedOptions.length]);
 
   useEffect(() => {
-    if (!isOpen || activeOptionIndex < 0) return;
+    if (!isOpen || activeOptionIndex < 0 || optionWindow.virtualized) return;
     const optionEl = document.getElementById(`${controlId}-option-${activeOptionIndex}`);
     optionEl?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeOptionIndex, controlId, isOpen]);
+  }, [activeOptionIndex, controlId, isOpen, optionWindow.virtualized]);
 
   useEffect(() => {
     if (isOpen) inputRef.current?.focus({ preventScroll: true });
@@ -736,11 +740,13 @@ export const SearchableSelect = ({
 
             {/* Options Pane */}
             <div
+              ref={optionWindow.setElement}
               id={listboxId}
               role="listbox"
               aria-label="可选项"
               style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '6px' }}
               className="custom-scrollbar"
+              onScroll={optionWindow.virtualized ? optionWindow.onScroll : undefined}
             >
               {options.length === 0 && (
                 <div style={{ padding: '40px 20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>
@@ -754,71 +760,78 @@ export const SearchableSelect = ({
                 </div>
               )}
 
-              {displayedOptions.map((opt, index) => (
-                <div
-                  key={opt.value}
-                  className={`searchable-option ${value === opt.value ? 'selected' : ''}`}
-                  role="presentation"
-                  data-active={activeOptionIndex === index || undefined}
-                  style={{
-                    padding: '5px 12px',
-                    borderRadius: 'var(--radius-sm)',
-                    marginBottom: '2px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <button
-                    id={`${controlId}-option-${index}`}
-                    type="button"
-                    role="option"
-                    aria-selected={value === opt.value}
-                    aria-label={opt.preserveLabel ? opt.label : undefined}
-                    aria-describedby={opt.description ? `${controlId}-option-${index}-description` : undefined}
-                    tabIndex={-1}
-                    onMouseEnter={() => setActiveOptionIndex(index)}
-                    onClick={() => selectOption(opt.value)}
-                    className="searchable-option__button"
+              <div style={optionWindow.virtualized ? { position: 'relative', height: optionWindow.totalHeight } : undefined}>
+                {visibleOptions.map(({ option: opt, index }) => (
+                  <div
+                    key={opt.value}
+                    data-option-index={index}
+                    className={`searchable-option ${value === opt.value ? 'selected' : ''}`}
+                    role="presentation"
+                    data-active={activeOptionIndex === index || undefined}
+                    onFocusCapture={() => setActiveOptionIndex(index)}
                     style={{
-                      flex: 1,
-                      minWidth: 0,
-                      border: 0,
-                      color: 'inherit',
-                      background: 'transparent',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      padding: '3px 0',
+                      ...(optionWindow.virtualized ? { position: 'absolute', top: optionWindow.offsets[index], left: 0, right: 0 } as const : {}),
+                      padding: '5px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      marginBottom: '2px',
                       display: 'flex',
-                      flexDirection: 'column',
-                      gap: 2,
+                      alignItems: 'center',
+                      gap: 6,
                     }}
                   >
-                    <span className="searchable-option__label" style={{ overflowWrap: 'anywhere' }}>
-                      {/* Option rows hide the slash prefix (a/b -> b); the trigger combobox keeps the full key. */}
-                      {opt.preserveLabel ? opt.label : opt.label.split('/').pop()}
-                    </span>
-                    {opt.description && <span id={`${controlId}-option-${index}-description`} className="searchable-option__meta" style={{ overflowWrap: 'anywhere' }}>{opt.description}</span>}
-                    {search && opt.group && (
-                      <span className="searchable-option__meta">{opt.group}</span>
-                    )}
-                  </button>
-                  {onPreview && Boolean(opt.value) && (
                     <button
-                      className="btn btn--icon"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onPreview(opt.value);
+                      id={`${controlId}-option-${index}`}
+                      type="button"
+                      role="option"
+                      aria-posinset={optionWindow.virtualized ? index + 1 : undefined}
+                      aria-setsize={optionWindow.virtualized ? displayedOptions.length : undefined}
+                      aria-selected={value === opt.value}
+                      aria-label={opt.preserveLabel ? opt.label : undefined}
+                      aria-describedby={opt.description ? `${controlId}-option-${index}-description` : undefined}
+                      tabIndex={-1}
+                      onMouseEnter={() => setActiveOptionIndex(index)}
+                      onClick={() => selectOption(opt.value)}
+                      className="searchable-option__button"
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        border: 0,
+                        color: 'inherit',
+                        background: 'transparent',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        padding: '3px 0',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 2,
                       }}
-                      title="预览"
-                      aria-label={`预览 ${opt.label}`}
-                      style={{ width: 22, height: 22, flexShrink: 0, fontSize: 10 }}
                     >
-                      <IconPlay width={10} height={10} />
+                      <span className="searchable-option__label" style={{ overflowWrap: 'anywhere' }}>
+                        {/* Option rows hide the slash prefix (a/b -> b); the trigger combobox keeps the full key. */}
+                        {opt.preserveLabel ? opt.label : opt.label.split('/').pop()}
+                      </span>
+                      {opt.description && <span id={`${controlId}-option-${index}-description`} className="searchable-option__meta" style={{ overflowWrap: 'anywhere' }}>{opt.description}</span>}
+                      {search && opt.group && (
+                        <span className="searchable-option__meta">{opt.group}</span>
+                      )}
                     </button>
-                  )}
-                </div>
-              ))}
+                    {onPreview && Boolean(opt.value) && (
+                      <button
+                        className="btn btn--icon"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPreview(opt.value);
+                        }}
+                        title="预览"
+                        aria-label={`预览 ${opt.label}`}
+                        style={{ width: 22, height: 22, flexShrink: 0, fontSize: 10 }}
+                      >
+                        <IconPlay width={10} height={10} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
 
               {search && filteredOptions.length > MAX_SEARCH_RESULTS && (
                 <div style={{ padding: '6px 12px', fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center', borderTop: '1px solid var(--border-subtle)' }}>

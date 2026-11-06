@@ -171,6 +171,43 @@ describe('ActionInspector', () => {
     await waitFor(() => expect(testState.readModel).toHaveBeenLastCalledWith('models/summer.model3.json'));
   });
 
+  it.each(['motion', 'expression'] as const)('opens a large %s list in the property inspector without mounting the entire catalog', async kind => {
+    const resources = {
+      motions: Array.from({ length: 1000 }, (_, index) => `motion-${index}`),
+      expressions: Array.from({ length: 1000 }, (_, index) => `expression-${index}`),
+    };
+    testState.readModel.mockResolvedValueOnce(resources).mockResolvedValueOnce(resources).mockResolvedValueOnce(resources);
+    const document: CurrentSceneDocument = {
+      schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'large-inspector-catalog',
+      meta: testState.defaultSemanticDocument.meta,
+      statements: [{ id: 'performance', time: 0, type: 'characterPerformance',
+        params: { target: 'sakiko', motion: '', expression: '' } }],
+    };
+    const semanticSnapshot = readSemanticTimelineSnapshot({
+      getCurrentSceneDocumentSnapshot: () => document,
+      getCompiledSceneSnapshot: () => null,
+    });
+    const replaceSourceParams = vi.fn();
+    const view = render(<ActionInspector
+      semanticSnapshot={semanticSnapshot}
+      sceneData={{ sceneId: document.sceneId, meta: document.meta, timeline: [] }}
+      selectedActionIds={{ performance: true }} setSelectedIds={vi.fn()}
+      updateAction={vi.fn()} updateParam={vi.fn()} replaceSourceParams={replaceSourceParams}
+      deleteAction={vi.fn()} onClose={vi.fn()}
+    />);
+    fireEvent.click(screen.getByTestId(`action-param-${kind}`));
+    await screen.findByRole('option', { name: `${kind}-0` });
+    expect(view.baseElement.querySelectorAll('.searchable-option').length).toBeLessThanOrEqual(40);
+    const search = screen.getByRole('searchbox');
+    fireEvent.keyDown(search, { key: 'End' });
+    expect(screen.getByRole('option', { name: `${kind}-999` })).toBeTruthy();
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await waitFor(() => expect(replaceSourceParams).toHaveBeenCalledWith('performance', {
+      target: 'sakiko', motion: kind === 'motion' ? { kind: 'resource', key: 'motion-999' } : '',
+      expression: kind === 'expression' ? 'expression-999' : '',
+    }));
+  });
+
   it('preserves companion edits made while a resource selection is being validated', async () => {
     let document: CurrentSceneDocument = {
       schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'pending-resource-selection',
