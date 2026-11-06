@@ -7,7 +7,7 @@ import { discoverExternalPerformanceFiles } from '../services/live2d/ExternalPer
 import { createModelCapabilityPort } from '../services/ai-authoring/ModelCapabilityPort';
 import { TemplatePackageDiscovery } from '../services/template-package/TemplatePackageDiscovery';
 import { TemplatePackageCatalog } from '../services/template-package/TemplatePackageCatalog';
-import { createLoadedTemplatePackage } from '../services/template-package/TemplatePackageLoader';
+import { createLoadedTemplatePackage, createTemplatePackageView } from '../services/template-package/TemplatePackageLoader';
 import { TemplatePerformanceProfileAuthoringService } from '../services/template-package/TemplatePerformanceProfileAuthoring';
 import { createPerformanceProfileProviderFromTemplatePackages } from '../services/template-package/TemplatePerformanceProfileProvider';
 import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
@@ -45,7 +45,7 @@ function memory() {
   const catalog = new TemplatePackageCatalog();
   const discovery = new TemplatePackageDiscovery(fileAccess);
   catalog.setRefreshHandler(async () => {
-    const result = await discovery.discoverFromLibraryRoots({ libraryRoots: ['/user', '/project'], projectRoot: '/project' });
+    const result = await discovery.discoverFromLibraryRoots({ libraryRoots: ['/user', '/project', '/library'], projectRoot: '/project' });
     if (result.issues.length) throw new Error(result.issues.map(issue => issue.message).join('; '));
     catalog.setPackages(result.packages);
   });
@@ -68,6 +68,33 @@ function memory() {
 }
 
 describe('exact performance annotation authoring', () => {
+  it.each(['user', 'project'] as const)('edits a library annotation in %s scope without relocating its resources or conflicting with the original', async scope => {
+    const f = memory();
+    const root = '/library/templates/acting';
+    const manifestPath = `${root}/manifest.v2.json`;
+    const original = JSON.stringify({ manifestSchemaVersion: 2,
+      template: { id: 'acting', name: 'Acting', version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+      assets: { root: 'assets', index: [{ id: 'acting.model', path: 'assets/model.model3.json', kind: 'live2dModel' }] },
+      performanceAnnotations: [baseDocument],
+    });
+    f.files.set(manifestPath, original);
+    f.files.set(`${root}/assets/model.model3.json`, model);
+    await f.catalog.refresh();
+    const target = f.service.listAnnotationTargets()[0];
+    const document = { ...target.document, annotations: target.document.annotations.map(item => ({ ...item, description: 'Edited wave' })) };
+    await f.service.saveAnnotations({ draft: { ...target, scope, document }, originalTemplateId: target.templateId, sourceDocument: target.document });
+
+    const view = createTemplatePackageView([...f.catalog.getPackages()]);
+    const asset = view.assetEntries.find(item => item.id === 'acting.model')!;
+    expect((await f.fileAccess.readFile(`${asset.source.packageRoot}/${asset.path}`)).data).toBe(model);
+    expect(asset.source.packageRoot).toBe(root);
+    expect(f.files.get(manifestPath)).toBe(original);
+    expect((await f.query()).entries[0].annotations[0]?.description).toBe('Edited wave');
+    expect((await f.query()).diagnostics).not.toContainEqual(expect.objectContaining({ code: 'annotation-conflict' }));
+    expect(f.service.listAnnotationTargets()).toHaveLength(1);
+    expect(f.service.listAnnotationTargets()[0].document).toEqual(document);
+  });
+
   it('selects a real resource, saves through the editor, reopens, and binds only to its exact model', async () => {
     const f = memory();
     render(<PerformanceAnnotationEditor service={f.service} revision={0} />);
@@ -118,7 +145,7 @@ describe('exact performance annotation authoring', () => {
     expect(project.revision).not.toBe(template.revision);
     // Project annotations remain explicit project facts even with no enabled distributable templates.
     expect(createPerformanceProfileProviderFromTemplatePackages(f.catalog.getPackages(), [])?.listAnnotations?.()).toHaveLength(1);
-    await f.service.saveAnnotations({ draft: { ...f.service.createAnnotationDraft('project'), document: { ...baseDocument, id: 'conflict', annotations: [{ ...baseDocument.annotations[0], description: 'Another wave' }] } } });
+    await f.service.saveAnnotations({ draft: { ...f.service.createAnnotationDraft('project'), document: { ...baseDocument, id: 'project', annotations: [{ ...baseDocument.annotations[0], description: 'Another wave' }] } } });
     const conflict = await f.query();
     expect(conflict.entries[0].annotations).toEqual([]);
     expect(conflict.diagnostics).toContainEqual(expect.objectContaining({ code: 'annotation-conflict' }));

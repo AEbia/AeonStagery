@@ -170,7 +170,7 @@ describe('Live2DPerformanceCatalog', () => {
   it('keeps unsupported composition members out of writes and preserves the SDK key through semantic authoring and saving', async () => {
     const f = fixture();
     f.doc.meta.characters![0].model = 'hero.wmdl';
-    f.files.set('/project/hero.wmdl', JSON.stringify({ modelRelativePath: 'default.model3.json', subModels: [{ modelRelativePath: 'other.model3.json' }] }));
+    f.files.set('/project/hero.wmdl', JSON.stringify({ modelRelativePath: 'default.model3.json', subModels: [{ modelRelativePath: 'other.model3.json' }, { modelRelativePath: 'default.model3.json' }] }));
     const snapshot = await f.query();
     const sub = snapshot.entries.find(entry => entry.identity.model === 'other.model3.json')!;
     expect(f.catalog.resolveSelection(snapshot, { kind: 'modelEntry', identity: sub.identity })).toMatchObject({ ok: false, reason: 'unsupported' });

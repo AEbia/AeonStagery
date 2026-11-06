@@ -26,7 +26,7 @@ export class ValidationDaemon {
   private validationStore: ValidationStore;
   private projectResources: ProjectResourceService;
   private getBasePath: () => string;
-  private readonly performanceCatalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'>;
+  private readonly performanceCatalog: Pick<Live2DPerformanceCatalog, 'createReadSession' | 'resolveSelection'>;
 
   private assetCache: Map<string, AssetCacheEntry> = new Map();
   private imageSizeCache = new Map<string, Promise<ImageSize | undefined>>();
@@ -48,7 +48,7 @@ export class ValidationDaemon {
     validationStore: ValidationStore,
     projectResources: ProjectResourceService,
     getBasePath: () => string,
-    performanceCatalog?: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'>,
+    performanceCatalog?: Pick<Live2DPerformanceCatalog, 'createReadSession' | 'resolveSelection'>,
     private projectChanges?: Pick<ProjectSession, 'subscribe'>,
   ) {
     this.documentStore = documentStore;
@@ -240,6 +240,7 @@ export class ValidationDaemon {
       }
 
       const context = new PerformanceSceneContext(document);
+      const performanceSession = this.performanceCatalog.createReadSession();
       for (const event of context.events) {
         if (event.source.type !== 'characterPerformance') continue;
         const { motion, expression } = event.source.params;
@@ -249,7 +250,7 @@ export class ValidationDaemon {
           ...(expression ? [{ kind: 'expression' as const, key: expression }] : []),
         ];
         if (!selections.length) continue;
-        const snapshot = await this.performanceCatalog.query({ context, locator: event.locator, purpose: 'apply' });
+        const snapshot = await performanceSession.query({ context, locator: event.locator, purpose: 'apply' });
         if (!isCurrent()) return;
         if (snapshot.status === 'failed' && snapshot.position.ok && snapshot.position.value.model) {
           const probe = await this.probeAsset(snapshot.position.value.model);

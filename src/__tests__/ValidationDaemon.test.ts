@@ -63,6 +63,7 @@ describe('ValidationDaemon', () => {
   afterEach(() => {
     daemon.dispose();
     delete (global as any).window;
+    vi.restoreAllMocks();
   });
 
   it('runs Stage 1 immediately on document change', async () => {
@@ -567,10 +568,11 @@ describe('ValidationDaemon', () => {
       ['base.model3.json', JSON.stringify({ FileReferences: { Motions: { base: [{ File: 'base.motion3.json' }] } } })],
       ['outfit.model3.json', JSON.stringify({ FileReferences: { Motions: { outfit: [{ File: 'outfit.motion3.json' }] } } })],
     ]);
-    const catalog = new Live2DPerformanceCatalog({ readFile: async path => {
+    const readFile = vi.fn(async (path: string) => {
       const data = files.get(path); if (data === undefined) throw new Error(`Missing ${path}`); return { path, data };
-    } }, async reference => reference);
-    const query = vi.spyOn(catalog, 'query');
+    });
+    const catalog = new Live2DPerformanceCatalog({ readFile }, async reference => reference);
+    const query = vi.spyOn(Live2DPerformanceCatalog.prototype, 'query');
     daemon.dispose();
     daemon = new ValidationDaemon(documentStore, validationStore, projectResourcesMock as ProjectResourceService, () => '/base/path', catalog);
     const candidate: CurrentSceneDocument = {
@@ -598,6 +600,7 @@ describe('ValidationDaemon', () => {
       { kind: 'companion', statementId: 'dialogue-after', companionId: 'after' },
       { kind: 'statement', statementId: 'same-time-after' },
     ]);
+    expect(readFile.mock.calls.map(([path]) => path)).toEqual(['base.model3.json', 'outfit.model3.json']);
     const next = structuredClone(candidate);
     next.statements = next.statements.filter(statement => statement.id !== 'switch');
     documentStore._replaceCurrentSceneDocumentSnapshot(next);
@@ -608,6 +611,7 @@ describe('ValidationDaemon', () => {
       'scene.statements["same-time-after"].params.motion',
     ]);
     expect(query.mock.calls.at(-1)?.[0].context.document.statements.some(statement => statement.id === 'switch')).toBe(false);
+    expect(readFile.mock.calls.map(([path]) => path)).toEqual(['base.model3.json', 'outfit.model3.json', 'base.model3.json']);
     vi.useRealTimers();
   });
 
@@ -620,7 +624,7 @@ describe('ValidationDaemon', () => {
       const data = files.get(path); if (data === undefined) throw new Error(`Missing ${path}`); return { path, data };
     });
     const catalog = new Live2DPerformanceCatalog({ readFile }, async reference => reference);
-    const query = vi.spyOn(catalog, 'query');
+    const query = vi.spyOn(Live2DPerformanceCatalog.prototype, 'query');
     daemon.dispose();
     daemon = new ValidationDaemon(documentStore, validationStore, projectResourcesMock as ProjectResourceService, () => '/base/path', catalog);
     const candidate: CurrentSceneDocument = { schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'states', meta: { title: 'States', characters: [
@@ -629,6 +633,7 @@ describe('ValidationDaemon', () => {
       { id: 'custom', type: 'characterPerformance', time: 0, params: { target: 'empty', motion: { kind: 'custom', durationSeconds: 1, fadeInSeconds: 0, derivedFrom: { key: 'deleted-source' }, tracks: [{ parameterId: 'ParamX', keyframes: [{ time: 0, value: 0, segment: { type: 'linear' } }, { time: 1, value: 1 }] }] } } },
       { id: 'empty', type: 'characterPerformance', time: 2, params: { target: 'empty', motion: { kind: 'resource', key: 'wave' } } },
       { id: 'failed', type: 'characterPerformance', time: 3, params: { target: 'failed', expression: 'smile' } },
+      { id: 'failed-again', type: 'characterPerformance', time: 3.5, params: { target: 'failed', expression: 'smile' } },
       { id: 'unset', type: 'characterPerformance', time: 4, params: { target: 'unset', expression: 'smile' } },
     ] };
     vi.useFakeTimers();
@@ -639,12 +644,15 @@ describe('ValidationDaemon', () => {
     expect(validationStore.issues.filter(issue => issue.code?.startsWith('performance.'))).toEqual([
       expect.objectContaining({ actionId: 'empty', code: 'performance.resource-not-found' }),
       expect.objectContaining({ actionId: 'failed', code: 'performance.failed', message: expect.stringContaining('读取失败') }),
+      expect.objectContaining({ actionId: 'failed-again', code: 'performance.failed' }),
       expect.objectContaining({ actionId: 'unset', code: 'performance.unconfigured' }),
     ]);
+    expect(readFile.mock.calls.map(([path]) => path)).toEqual(['base.model3.json', 'bad.model3.json']);
     files.set('bad.model3.json', JSON.stringify({ FileReferences: { Expressions: [{ Name: 'smile', File: 'smile.exp3.json' }] } }));
     daemon.triggerAsyncValidation();
     await vi.runAllTimersAsync();
     expect(validationStore.issues.filter(issue => issue.code === 'performance.failed')).toEqual([]);
+    expect(readFile.mock.calls.map(([path]) => path)).toEqual(['base.model3.json', 'bad.model3.json', 'base.model3.json', 'bad.model3.json']);
     expect(candidate.statements[0].params).toMatchObject({ motion: { derivedFrom: { key: 'deleted-source' } } });
     vi.useRealTimers();
   });

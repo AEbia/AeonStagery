@@ -120,11 +120,11 @@ export class TemplatePerformanceProfileAuthoringService {
   ) {}
 
   listAnnotationTargets(packages: readonly LoadedTemplatePackage[] = this.catalog.getPackages()): EditablePerformanceAnnotationTarget[] {
-    return createTemplatePackageView([...packages]).packages.flatMap(pkg => (pkg.manifest.performanceAnnotations ?? []).map(document => ({
-      templateId: pkg.manifest.template.id, templateName: pkg.manifest.template.name,
-      scope: pkg.source.scope === 'project' ? 'project' as const : 'user' as const,
+    return createTemplatePackageView([...packages]).performanceAnnotations.map(({ document, source }) => ({
+      templateId: source.templateId, templateName: source.templateName,
+      scope: source.scope === 'project' ? 'project' as const : 'user' as const,
       document: structuredClone(document),
-    })));
+    }));
   }
 
   async listAnnotationResources() { return this.options.listAnnotationResources?.() ?? []; }
@@ -145,7 +145,7 @@ export class TemplatePerformanceProfileAuthoringService {
     const sourceTemplate = input.originalTemplateId ? this.getEffectiveTemplatePackage(input.originalTemplateId) : undefined;
     if (input.originalTemplateId && !sourceTemplate) throw new Error('说明模板已被移除，请重新选择。');
     if (sourceTemplate && input.sourceDocument) {
-      const current = sourceTemplate.manifest.performanceAnnotations?.find(document => document.id === input.sourceDocument?.id);
+      const current = this.listAnnotationTargets().find(target => target.templateId === input.originalTemplateId && target.document.id === input.sourceDocument?.id)?.document;
       if (JSON.stringify(current) !== JSON.stringify(input.sourceDocument)) throw new Error('资源说明已在其他位置发生变化，请重新载入后再保存。');
     }
     if (input.originalTemplateId && draft.templateId !== input.originalTemplateId) throw new Error('已有模板的 ID 不能修改。');
@@ -158,7 +158,14 @@ export class TemplatePerformanceProfileAuthoringService {
     } else destination = await this.resolveDestination(draft.templateId, sourceTemplate);
     await this.fileAccess.ensureDir(destination.packageRoot);
     const existing = await this.readAuthoredManifest(destination.manifestPath);
-    const base = existing ?? (sourceTemplate ? structuredClone(sourceTemplate.manifest) as unknown as JsonRecord : {});
+    // Relocated overrides contain annotations only. Resource-bearing records must
+    // keep their original package root in the merged view.
+    const sourceManifest = sourceTemplate?.manifest;
+    const base = existing ?? (sourceManifest
+      ? structuredClone(sourceTemplate.source.packageRoot === destination.packageRoot
+        ? sourceManifest
+        : { template: sourceManifest.template, performanceAnnotations: sourceManifest.performanceAnnotations }) as unknown as JsonRecord
+      : {});
     const template = base.template && typeof base.template === 'object' ? base.template as JsonRecord : {};
     const documents = Array.isArray(base.performanceAnnotations) ? base.performanceAnnotations : [];
     const manifest = { ...base, manifestSchemaVersion: 2,

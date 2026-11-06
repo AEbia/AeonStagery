@@ -99,20 +99,37 @@ function revisionOf(value: unknown): string {
   return `performance:${(hash >>> 0).toString(16)}:${json.length}`;
 }
 
-/** Derived, non-playing read model. Every query reads fresh; failures are never cached. */
+interface PerformanceFileVersion {
+  readonly path: string;
+  readonly content: string;
+  readonly mtimeMs?: number;
+  readonly sizeBytes?: number;
+}
+
+interface PerformanceModelRead {
+  readonly result: Live2DPerformanceReadResult;
+  readonly versions: readonly PerformanceFileVersion[];
+}
+
+/** Derived, non-playing read model. Independent queries and sessions read fresh. */
 export class Live2DPerformanceCatalog {
+  private sessionReads?: Map<string, Promise<PerformanceModelRead>>;
+
   constructor(
     private readonly fileAccess: Pick<IFileAccess, 'readFile' | 'stat'>,
     private readonly resolveForRead: (reference: string) => Promise<string>,
     private readonly discoverExternalFiles?: (includeFileMetadata: boolean) => Promise<ExternalPerformanceDiscoveryResult>,
   ) {}
 
-  async query(input: PerformanceCatalogQuery): Promise<PerformanceCatalogSnapshot> {
-    const position = input.context.resolve(input.locator);
-    const activeModel = position.ok ? position.value.model : undefined;
-    const characters = input.context.document.meta.characters ?? [];
-    const diagnostics: PerformanceCatalogDiagnostic[] = [];
-    const versions: { path: string; content: string; mtimeMs?: number; sizeBytes?: number }[] = [];
+  /** Share model facts only within one validation pass; discard the session afterwards. */
+  createReadSession(): Live2DPerformanceCatalog {
+    const session = new Live2DPerformanceCatalog(this.fileAccess, this.resolveForRead, this.discoverExternalFiles);
+    session.sessionReads = new Map();
+    return session;
+  }
+
+  private async readModel(model: string, includeFileMetadata: boolean): Promise<PerformanceModelRead> {
+    const versions: PerformanceFileVersion[] = [];
     const reader = new Live2DPerformanceSourceReader({
       readFile: async (path) => {
         const file = await this.fileAccess.readFile(path);
@@ -121,11 +138,31 @@ export class Live2DPerformanceCatalog {
         return file;
       },
     }, this.resolveForRead);
+    const result = await reader.read(model, { includeFileMetadata });
+    return { result, versions };
+  }
+
+  async query(input: PerformanceCatalogQuery): Promise<PerformanceCatalogSnapshot> {
+    const position = input.context.resolve(input.locator);
+    const activeModel = position.ok ? position.value.model : undefined;
+    const characters = input.context.document.meta.characters ?? [];
+    const diagnostics: PerformanceCatalogDiagnostic[] = [];
+    const versions: PerformanceFileVersion[] = [];
+    const sharedReads = this.sessionReads ?? new Map<string, Promise<PerformanceModelRead>>();
     const pending = new Map<string, Promise<Live2DPerformanceReadResult>>();
     const read = (model: string) => {
       let result = pending.get(model);
       if (!result) {
-        result = reader.read(model, { includeFileMetadata: input.includeFileMetadata });
+        const readKey = JSON.stringify([model, input.includeFileMetadata ?? false]);
+        let facts = sharedReads.get(readKey);
+        if (!facts) {
+          facts = this.readModel(model, input.includeFileMetadata ?? false);
+          sharedReads.set(readKey, facts);
+        }
+        result = facts.then(facts => {
+          versions.push(...facts.versions);
+          return facts.result;
+        });
         pending.set(model, result);
       }
       return result;
@@ -199,6 +236,12 @@ export class Live2DPerformanceCatalog {
     const displayedReads = input.purpose === 'browse'
       ? await Promise.all([...new Set([...(input.models ?? []), ...characters.flatMap((character) => character.model ? [character.model] : []), ...(activeModel ? [activeModel] : []), ...exactSources.flatMap(source => source.document.annotations.flatMap(annotation => annotation.resource.kind === 'modelEntry' ? [annotation.resource.model] : []))])].map(read))
       : activeRead ? [activeRead] : [];
+    const activeEntries = new Map<string, Live2DPerformanceSource>();
+    for (const entry of activeRead?.entries ?? []) {
+      const id = identityKey(entry.identity);
+      // Preserve the first occurrence, including a primary model repeated as a submodel.
+      if (!activeEntries.has(id)) activeEntries.set(id, entry);
+    }
     const entries: PerformanceCatalogEntry[] = [];
     const seen = new Set<string>();
     for (const result of displayedReads) {
@@ -207,7 +250,7 @@ export class Live2DPerformanceCatalog {
         const id = identityKey(resource.identity);
         if (seen.has(id)) continue;
         seen.add(id);
-        const applicable = activeRead?.entries.find((entry) => identityKey(entry.identity) === id);
+        const applicable = activeEntries.get(id);
         const primary = applicable?.modelSource.composition.every((member) => member.slot === 'modelRelativePath');
         entries.push({ ...resource, annotations: annotations.get(id) ?? [], status:
           result.status === 'failed' ? 'failed' : !applicable ? 'target-mismatch'

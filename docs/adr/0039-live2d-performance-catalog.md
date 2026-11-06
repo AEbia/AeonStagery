@@ -98,7 +98,7 @@ interface PerformanceResourceIdentity {
 | 可选择状态 | 上下文解析与当前 scene 创作能力 | 区分已发现、读取失败、目标不匹配、当前链路不支持 |
 | 时长覆盖、场景 fade、关键帧 | 场景中的 Motion 输出 | 不回写为资源默认值，不覆盖源元数据 |
 
-技术 metadata 按需读取。只查询名字和说明时，不为了构造目录而采样所有动作或加载 Live2D runtime。运行时最终的参数兼容报告继续由现有 runtime seam 负责，目录不能把静态检查包装成已经播放验证。
+技术 metadata 仅供编辑器内部按需读取，不进入任何 AI 的资源目录、工具结果或提示词，包括时长、参数 ID 和源 fade。只查询名字和说明时，不为了构造目录而采样所有动作或加载 Live2D runtime。运行时最终的参数兼容报告继续由现有 runtime seam 负责，目录不能把静态检查包装成已经播放验证。
 
 ## 4. 共享目录的接口与数据流
 
@@ -133,7 +133,9 @@ flowchart TD
 
 ### 已实现的 Inspector 目录
 
-[Live2DPerformanceCatalog](../../src/services/live2d/Live2DPerformanceCatalog.ts) 基于 source reader 提供 `query()` 和 `resolveSelection()`。查询快照保留模型、资源类型、原始 key、声明来源、v1 画像来源、可选状态和 revision；浏览模式可按模型保留同名条目，应用模式仅以当前位置的活动模型解析可写值。快照克隆并冻结读取结果，不回写模型、画像或场景。
+[Live2DPerformanceCatalog](../../src/services/live2d/Live2DPerformanceCatalog.ts) 基于 source reader 提供 `query()` 和 `resolveSelection()`。查询快照保留模型、资源类型、原始 key、声明来源、v1 画像来源、可选状态和 revision；浏览模式可按模型保留同名条目，应用模式仅以当前位置的活动模型解析可写值。快照克隆并冻结读取结果，不回写模型、画像或场景。 独立查询读取当前文件；后台校验通过 `createReadSession()` 在单次校验中复用模型声明、读取诊断和文件版本，每个位置仍独立解析角色与活动模型。读取会话不跨校验轮次保留，后续校验会重新读取文件，包括上一轮失败的模型。
+
+资源标注文档按 `(templateId, documentId)` 应用包优先级，再检查独立来源的冲突；编辑器与读取入口使用同一有效文档集合。跨目录保存说明只创建标注覆盖包，资源声明继续由原包拥有，避免把资源路径迁到空目录。
 
 旧画像继续使用现有角色 ID / 规范化 alias 和模板优先级解析，仅绑定默认模型的真实声明；WMDL 旧画像绑定主模型。未声明 key、默认模型缺失或读取失败保留诊断，换装模型不继承默认模型说明。WMDL 副模型条目保留来源，但现有场景编码不能单独指向该成员，选择返回 `unsupported`。
 
@@ -161,8 +163,8 @@ flowchart TD
 
 ### Agent、发现与标注的实施对齐
 
-- [Agent resolver](../../src/services/project-agent-service/ProjectAgentPerformanceCatalogResolver.ts) 与 [read tools](../../src/services/project-agent/ProjectAgentReadTools.ts) 直接消费目录。浏览保留各模型来源、说明、状态以及独立文件的显式来源；`includeFileMetadata` 才读取文件技术信息。应用查询接受 source statement/companion ID 或带 before-ID 的拟插入位置，由宿主转换 canonical locator。位置决定活动模型，浏览筛选不覆盖应用位置。
-- 分页身份包含目的、位置、筛选、metadata 选项及 revision；变化时返回 `pagination_changed`，从 offset 0 重新查询。16 KiB 的注入与工具预算保持有界，分页不拼接不同查询的旧结果。
+- [Agent resolver](../../src/services/project-agent-service/ProjectAgentPerformanceCatalogResolver.ts) 与 [read tools](../../src/services/project-agent/ProjectAgentReadTools.ts) 直接消费目录。浏览保留各模型来源、说明、状态以及独立文件的显式来源。Agent 不提供 `includeFileMetadata` 参数，不读取或返回模型声明和独立文件的技术 metadata；AI 输出边界按允许字段投影，旧调用参数也不能启用元数据。应用查询接受 source statement/companion ID 或带 before-ID 的拟插入位置，由宿主转换 canonical locator。位置决定活动模型，浏览筛选不覆盖应用位置。
+- 分页身份包含目的、位置、筛选及 revision；变化时返回 `pagination_changed`，从 offset 0 重新查询。16 KiB 的注入与工具预算保持有界，分页不拼接不同查询的旧结果。
 - [严格写入 gate](../../src/services/project-agent-service/ProjectAgentAuthoringGate.ts) 对完整候选调用位置化资源 gate。编辑器和[独立宿主](../../src/services/project-agent-standalone/StandaloneProjectAgentEngine.ts) 均装配共享目录，恢复和最终提交继续验证。独立宿主每次查询重新发现模板与标注。
 - [独立文件发现](../../src/services/live2d/ExternalPerformanceFiles.ts) 复用项目 figure 根、启用模板资产根和挂载根的资源索引，覆盖 `.mtn`、`.motion3.json`、`.exp.json`、`.exp3.json`。身份保留稳定引用，文件 metadata 与声明分开；外部文件及未解析标注不进入当前 scene 可写集合。
 - [后台诊断器](../../src/engine/daemons/ValidationDaemon.ts) 使用 canonical events 和共享目录，删除自身的模型时间推导、JSON 清单解析及组合模型 key 并集。

@@ -27,9 +27,9 @@ export function createPerformanceProfileProviderFromTemplatePackages(
   );
   const projectPackages = createTemplatePackageView([...packages]).packages.filter(pkg => pkg.source.scope === 'project');
   const annotationPackages = [...view.packages, ...projectPackages.filter(pkg => !view.packages.includes(pkg))];
-  const annotations: PerformanceAnnotationSource[] = annotationPackages.flatMap(pkg => (pkg.manifest.performanceAnnotations ?? []).map(document => ({
-    document, scope: pkg.source.scope === 'project' ? 'project' as const : 'template' as const, templateId: pkg.manifest.template.id, namespace: pkg.manifest.template.id,
-  })));
+  const annotations: PerformanceAnnotationSource[] = createTemplatePackageView(annotationPackages).performanceAnnotations.map(({ document, source }) => ({
+    document, scope: source.scope === 'project' ? 'project' as const : 'template' as const, templateId: source.templateId, namespace: source.templateId,
+  }));
   if (view.performanceProfiles.length === 0 && annotations.length === 0) return null;
   const sources: PerformanceProfileSourceV1[] = view.performanceProfiles.map((profile) => ({
     profile: {
