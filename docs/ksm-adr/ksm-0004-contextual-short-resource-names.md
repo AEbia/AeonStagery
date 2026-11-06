@@ -9,6 +9,8 @@ last_reviewed: 2026-11-04
 
 > **历史草案，内容严重过时（2026-11-04 标注）。** 下文的版本、实施进展和 Live2D 接入顺序是旧快照，不作为当前实现或待办依据。当前代码梳理与非播放侧统一契约见 [ADR-0039](../adr/0039-live2d-performance-catalog.md)（accepted，已实现）；场景和自定义 Motion 的现行契约见 [ADR-0029](../adr/0029-live2d-custom-motion-keyframe-authoring.md)。原文保留用于追溯需求。
 
+
+Live2D 短名和可复用动作包的现行实现以 [ADR-0041](../adr/0041-live2d-performance-packages.md) 为准；本文保留为历史草案。
 AeonStagery 当前在 scene、角色目录和模板 manifest 中直接保存模型、背景、音频等文件路径。完整路径能够精确定位文件，但用户必须反复理解项目目录、模板包目录和 Live2D bundle 结构；同一角色的不同模型也难以自然共享 motion、expression 等表演资源。统一模板系统已经定义模板来源、启用顺序和 asset id，但仅靠 `assets.index` 逐项枚举大型社区资源包会产生明显维护负担。
 
 短资源名应当减轻用户对路径和默认上下文的负担。调用处已经知道资源字段类型，角色语句通常已经知道目标角色，对话也已经知道说话人，因此不应要求用户重复填写 `live2d/anon/motions/idle01.motion3.json`。同时，短名不能依赖不可解释的扫描顺序，也不能因为模板顺序变化而在用户不知情时切换到另一个文件。

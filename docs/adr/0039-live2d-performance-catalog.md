@@ -6,6 +6,8 @@ implementation_status: implemented
 
 # Live2D 动作资源与 AI 语义统一方案
 
+2026-11-06：可采用动作包、模型归属短名和外部资源播放接入由 [ADR-0041](0041-live2d-performance-packages.md) 扩展。本文的独立文件只浏览约束继续适用于未采用文件。
+
 共享场景位置投影与表演目录已接入 Inspector、AI 增强和恢复、编辑器与独立 Agent，以及后台诊断器。独立文件发现和精确标注创作已实现（第 4、5 节）；标注采用独立 artifact（[ADR-0040](0040-performance-annotation-artifact.md)），scene 和旧 v1 profile 的持久化格式保持原契约。第 2 节保留实施前背景，当前实施对齐见第 4 节。
 
 [KSM-0004](../ksm-adr/ksm-0004-contextual-short-resource-names.md) 和
