@@ -1,0 +1,89 @@
+import type { CurrentSceneDocument, PreparedCompiledScene } from '../../api/types/semantic-scene';
+import type { Live2DPerformanceResource } from '../../engine/runtime/Live2DRuntimeContracts';
+import { PerformanceSceneContext } from './PerformanceSceneContext';
+import { PerformancePackageResolutionError, type PerformancePackageReadSession, type PerformancePackageSelection, type PerformancePackageService } from './PerformancePackageService';
+
+/** Resolve once per scene preparation; source keys stay authored and dynamic. */
+export async function preparePerformancePackages(
+  packages: PerformancePackageService,
+  source: CurrentSceneDocument,
+  prepared: PreparedCompiledScene,
+  resolveRuntimeUri: (reference: string) => Promise<string>,
+  session: PerformancePackageReadSession | undefined = undefined,
+): Promise<PreparedCompiledScene> {
+  session ??= await packages.createReadSession();
+  if (!session.state.packages.length && !Object.keys(session.state.modelOwners).length) return prepared;
+  const context = new PerformanceSceneContext(source);
+  const resources = new Map<string, { model: string; resource: Live2DPerformanceResource }>();
+  const motionSelections = new Map<string, NonNullable<PreparedCompiledScene['live2dMotionSelections']>[number]>();
+  const actions = [];
+  for (const action of prepared.actions) {
+    const params = action.params;
+    const motion = params.motion;
+    const motionKey = action.action === 'playMotion' && motion && typeof motion === 'object' && !Array.isArray(motion) && 'kind' in motion && motion.kind === 'resource' && 'key' in motion && typeof motion.key === 'string' ? motion.key : undefined;
+    // Regeneration also needs the dependency after a resource becomes custom.
+    const derivedFrom = action.action === 'playMotion' && motion && typeof motion === 'object' && !Array.isArray(motion) && 'kind' in motion && motion.kind === 'custom' && 'derivedFrom' in motion ? motion.derivedFrom : undefined;
+    const derivedKey = derivedFrom && typeof derivedFrom === 'object' && !Array.isArray(derivedFrom) && 'key' in derivedFrom && typeof derivedFrom.key === 'string' ? derivedFrom.key : undefined;
+    const expressionKey = action.action === 'setExpression' && typeof params.expression === 'string' ? params.expression : undefined;
+    const key = motionKey ?? derivedKey ?? expressionKey;
+    if (!key) { actions.push(action); continue; }
+    const locator = action.source.companionId
+      ? { kind: 'companion' as const, statementId: action.source.statementId, companionId: action.source.companionId }
+      : { kind: 'statement' as const, statementId: action.source.statementId };
+    const position = context.resolve(locator);
+    if (!position.ok || !position.value.model) {
+      // Incomplete scenes keep unavailable characters off stage; their saved
+      // performances must remain editable without rejecting healthy peers.
+      actions.push(action);
+      continue;
+    }
+    let selected: PerformancePackageSelection;
+    try {
+      selected = await packages.resolve(position.value.model, motionKey || derivedKey ? 'motion' : 'expression', key, session);
+    } catch (error) {
+      // Unavailable model targets degrade like other prepared assets. A saved
+      // custom motion also stays playable after its derivation source is removed.
+      if (!derivedKey && !(error instanceof PerformancePackageResolutionError && error.code === 'model-unavailable')) throw error;
+      actions.push(action);
+      continue;
+    }
+    // Runtime keys include content-generation references so a package upgrade
+    // invalidates timeline signatures, Seek snapshots and Bake caches together.
+    const runtimeKey = selected.external ? `@performance/${selected.kind}/${encodeURIComponent(selected.entryId)}/${selected.reference}` : selected.sourceKey;
+    let samplingResource: Live2DPerformanceResource | undefined;
+    if (selected.external) {
+      if (!selected.file.parameterIds.length) {
+        if (derivedKey) { actions.push(action); continue; }
+        throw new Error(`Performance has no executable parameters: ${key}`);
+      }
+      let runtimeUri: string;
+      try { runtimeUri = await resolveRuntimeUri(selected.reference); }
+      catch (error) {
+        if (!derivedKey) throw error;
+        actions.push(action);
+        continue;
+      }
+      const resource: Live2DPerformanceResource = {
+        runtimeKey, kind: selected.kind, runtimeFamily: selected.runtimeFamily,
+        asset: { source: selected.reference, runtimeUri },
+        metadata: { requiredParameterIds: [...selected.file.parameterIds], allowPartial: true,
+          fadeIn: selected.file.fadeInSeconds, fadeOut: selected.file.fadeOutSeconds },
+      };
+      if (derivedKey) samplingResource = resource;
+      else resources.set(JSON.stringify([selected.model, runtimeKey]), { model: selected.model, resource });
+    }
+    if (selected.kind === 'motion') motionSelections.set(JSON.stringify([selected.model, key]), { model: selected.model, key, runtimeKey,
+      ...(samplingResource ? { samplingResource } : {}) });
+    actions.push(derivedKey ? action : { ...action, params: motionKey
+      ? { ...params, motion: { ...(motion as Record<string, import('../../api/types/semantic-scene').PreparedRuntimeValue>), key: runtimeKey } }
+      : { ...params, expression: runtimeKey } });
+  }
+  return freeze({ ...prepared, actions, live2dPerformances: [...resources.values()], live2dMotionSelections: [...motionSelections.values()] });
+}
+function freeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.values(value).forEach(freeze);
+    Object.freeze(value);
+  }
+  return value;
+}

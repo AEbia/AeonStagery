@@ -1,3 +1,6 @@
+import { Live2DPerformanceRegistry } from './runtime/Live2DPerformanceRegistry';
+import type { PreparedCompiledScene } from '../api/types/semantic-scene';
+import type { PreparedPerformance } from './runtime/Live2DRuntimeContracts';
 /**
  * AeonStagery — Live2D Model Resources
  *
@@ -55,6 +58,7 @@ type OwnedModel = {
   reusable: () => boolean;
   // Constituents are owned separately; the composite has no texture of its own.
   constituents?: Live2DResourceModel[];
+  sourcePath?: string;
 };
 
 type WmdlConfig = {
@@ -71,6 +75,10 @@ export class Live2DModelResources {
   private readonly tasks = new Set<Promise<void>>();
   private readonly owned = new Map<Live2DResourceModel, OwnedModel>();
   private readonly textureRefs = new Map<string, number>();
+  private performances: NonNullable<PreparedCompiledScene['live2dPerformances']> = [];
+  private readonly performanceBindings = new Map<Live2DResourceModel, { registry: Live2DPerformanceRegistry; id: string; signature: string; keys: Set<string> }>();
+  private readonly performanceTasks = new WeakMap<Live2DResourceModel, Promise<void>>();
+  private readonly compatibilityReports = new Map<Live2DResourceModel, readonly PreparedPerformance[]>();
   private epoch = 0;
   private closed = false;
   private acquisitionVersion = 0;
@@ -81,6 +89,93 @@ export class Live2DModelResources {
     private getAdapter: (runtime: Live2DRuntimeDescriptor) => Live2DRuntimeAdapter = getLive2DRuntimeAdapter,
     private readonly purpose: 'stage' | 'bake' = 'stage',
   ) {}
+
+  private readonly motionSelections = new Map<string, Map<string, NonNullable<PreparedCompiledScene['live2dMotionSelections']>[number]>>();
+
+  async prepareMotionSampling(model: Live2DResourceModel, sourcePath: string, key: string): Promise<string> {
+    let runtimeKey = key;
+    const previous = this.performanceTasks.get(model) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(async () => {
+      const selected = this.motionSelections.get(sourcePath)?.get(key);
+      runtimeKey = selected?.runtimeKey ?? key;
+      const bound = this.performanceBindings.get(model);
+      if (!selected?.samplingResource || !bound || bound.keys.has(runtimeKey)) return;
+      const report = await bound.registry.prepare(sourcePath, selected.samplingResource);
+      if (!report.registered) throw new Error(report.compatibility.diagnostics.join('; '));
+      bound.keys.add(runtimeKey);
+      this.compatibilityReports.set(model, [...this.compatibilityReports.get(model) ?? [], report]);
+    });
+    this.performanceTasks.set(model, task);
+    await task;
+    return runtimeKey;
+  }
+
+  async configurePerformances(
+    resources: NonNullable<PreparedCompiledScene['live2dPerformances']>,
+    selections: NonNullable<PreparedCompiledScene['live2dMotionSelections']> = [],
+  ): Promise<void> {
+    this.performances = resources;
+    this.motionSelections.clear();
+    for (const selection of selections) {
+      let model = this.motionSelections.get(selection.model);
+      if (!model) { model = new Map(); this.motionSelections.set(selection.model, model); }
+      model.set(selection.key, selection);
+    }
+    for (const [model, owner] of this.owned) {
+      if (!owner.pooled && owner.sourcePath) await this.preparePerformances(model, owner.sourcePath);
+    }
+  }
+
+  getPerformanceReports(): readonly PreparedPerformance[] {
+    return [...this.compatibilityReports.values()].flat();
+  }
+
+  private clearPerformances(model: Live2DResourceModel): void {
+    const bound = this.performanceBindings.get(model);
+    if (bound) bound.registry.releaseModel(bound.id);
+    this.performanceBindings.delete(model);
+    this.compatibilityReports.delete(model);
+  }
+
+  private preparePerformances(model: Live2DResourceModel, sourcePath: string): Promise<void> {
+    const previous = this.performanceTasks.get(model) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(() => this.registerPerformances(model, sourcePath));
+    this.performanceTasks.set(model, task);
+    return task;
+  }
+
+  private async registerPerformances(model: Live2DResourceModel, sourcePath: string): Promise<void> {
+    const owner = this.owned.get(model);
+    if (!owner || owner.pooled || owner.sourcePath !== sourcePath) return;
+    const selected = this.performances.filter(item => item.model === sourcePath);
+    const selections = [...this.motionSelections.get(sourcePath)?.values() ?? []];
+    const signature = JSON.stringify([selected, selections]);
+    if (this.performanceBindings.get(model)?.signature === signature) return;
+    this.clearPerformances(model);
+    if (!selected.length && !selections.some(item => item.samplingResource)) return;
+    // WMDL external resources belong exclusively to its main concrete model.
+    const concrete = owner.constituents?.[0] ?? model;
+    const concreteOwner = this.owned.get(concrete)!;
+    const runtimeFamily = concreteOwner.adapter.id === 'untitled-pixi-live2d-engine-cubism' ? 'cubism3-plus' : 'cubism2';
+    const handle = concreteOwner.adapter.createModelHandle(sourcePath, concrete, { ...concreteOwner.runtime, runtimeFamily, adapterId: concreteOwner.adapter.id });
+    const registry = new Live2DPerformanceRegistry();
+    registry.bindModel(sourcePath, { handle, runtimeFamily });
+    const keys = new Set<string>();
+    this.performanceBindings.set(model, { registry, id: sourcePath, signature, keys });
+    const reports: PreparedPerformance[] = [];
+    try {
+      for (const item of selected) {
+        const report = await registry.prepare(sourcePath, item.resource);
+        reports.push(report);
+        if (!report.registered) throw new Error(report.compatibility.diagnostics.join('; '));
+        keys.add(item.resource.runtimeKey);
+      }
+      if (this.performanceBindings.get(model)?.registry === registry) this.compatibilityReports.set(model, reports);
+    } catch (error) {
+      if (this.performanceBindings.get(model)?.registry === registry) this.clearPerformances(model);
+      throw error;
+    }
+  }
 
   public setWmdlConfigRegistry(registry: WmdlConfigRegistry): void {
     this.wmdlConfigRegistry = registry;
@@ -174,6 +269,7 @@ export class Live2DModelResources {
     const owner = this.owned.get(model);
     if (!owner || owner.pooled) return;
     try {
+      this.clearPerformances(model);
       model.parent?.removeChild(model);
       model.autoUpdate = false;
       for (const concrete of owner.constituents ?? [model]) {
@@ -396,11 +492,15 @@ export class Live2DModelResources {
           acquired.length = 0;
           throw error;
         }
+        for (const child of acquired) delete this.owned.get(child)!.sourcePath;
         this.owned.set(model, { url, runtime, adapter, epoch, pooled: false, reusable, constituents: acquired.slice() });
       } else {
         model = await this.takeConcrete(url, runtime, epoch, isCurrent, fallbackRenderer, reusable);
         if (!model) return null;
       }
+      if (!isCurrent()) return null;
+      this.owned.get(model)!.sourcePath = sourcePath;
+      await this.preparePerformances(model, sourcePath);
       if (!isCurrent()) return null;
       this.resetVisualState(model);
       const borrowed = model;
@@ -443,6 +543,7 @@ export class Live2DModelResources {
   private destroyOwnedModel(model: Live2DResourceModel, keepSharedTextures: boolean): void {
     const owner = this.owned.get(model);
     if (!owner) return;
+    this.clearPerformances(model);
     this.owned.delete(model);
     Reflect.deleteProperty(model, '_characterEntry');
     if (!owner.constituents) {
@@ -749,8 +850,8 @@ export class Live2DModelResources {
 
   /** Resolve a catalog/resource motion key to the runtime group in a model. */
   public async resolveMotionKey(modelPath: string, requestedKey: string): Promise<string> {
-    const key = requestedKey.trim();
-    if (!key) return key;
+    const key = requestedKey;
+    if (!key.trim()) return key;
     const data = await this.getModelDataFromPath(modelPath);
     if (data.motions.includes(key)) return key;
     const leaf = key.split('/').at(-1) ?? key;

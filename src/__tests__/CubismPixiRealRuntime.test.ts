@@ -122,6 +122,30 @@ describe.skipIf(!corePath || !entry || !fs.existsSync(entry))('real Cubism Core 
       load.mockRestore();
     }
   });
+  it('plays and samples package motions and lazily registers expressions through the real Core', async () => {
+    const model = await createModel();
+    model.internalModel.motionManager.expressionManager = undefined;
+    const handle = new CubismPixiLive2DAdapter().createModelHandle('package', model, { runtimeFamily: 'cubism3-plus', adapterId: 'untitled-pixi-live2d-engine-cubism', supported: true });
+    const motion = JSON.stringify({ Version: 3, Meta: { Duration: 1, Fps: 30, Loop: false, CurveCount: 1, TotalSegmentCount: 1, TotalPointCount: 2, UserDataCount: 0, TotalUserDataSize: 0 }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1, 20] }] });
+    const expression = JSON.stringify({ Type: 'Live2D Expression', Parameters: [{ Id: 'ParamAngleX', Value: 10, Blend: 'Overwrite' }] });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async uri => new Response(String(uri).endsWith('.motion3.json') ? motion : expression));
+    const motionKey = '@performance/motion/package';
+    const expressionKey = '@performance/expression/package';
+    try {
+      expect(await handle.externalPerformances.register({ runtimeKey: motionKey, kind: 'motion', runtimeFamily: 'cubism3-plus', asset: { source: 'wave.motion3.json', runtimeUri: 'https://package/wave.motion3.json' }, metadata: { fadeIn: 0, fadeOut: 0, requiredParameterIds: ['ParamAngleX'], allowPartial: true } })).toMatchObject({ status: 'compatible' });
+      expect(await handle.motion.sampleMotion(motionKey, { fps: 30 })).toMatchObject({ status: 'sampled', metadata: { durationSeconds: 1, fadeInSeconds: 0, fadeOutSeconds: 0 }, motion: { tracks: [{ parameterId: 'ParamAngleX' }] } });
+      expect(await model.startMotion(motionKey, 0, 3, 0.5, 0)).toBe(true);
+      model.update(0);
+      expect(handle.parameters.getParameterValues()?.find(parameter => parameter.name === 'ParamAngleX')?.value).toBeCloseTo(10, 1);
+      expect(await handle.externalPerformances.register({ runtimeKey: expressionKey, kind: 'expression', runtimeFamily: 'cubism3-plus', asset: { source: 'smile.exp3.json', runtimeUri: 'https://package/smile.exp3.json' } })).toMatchObject({ status: 'compatible' });
+      expect(handle.expression.getAvailableExpressions()).toContain(expressionKey);
+      expect(model.internalModel.settings.motions[motionKey]).toBeUndefined();
+      handle.externalPerformances.unregister(motionKey);
+      handle.externalPerformances.unregister(expressionKey);
+      expect(handle.motion.getAvailableMotions()).not.toContain(motionKey);
+      expect(handle.expression.getAvailableExpressions()).not.toContain(expressionKey);
+    } finally { fetch.mockRestore(); }
+  });
   it('plays converted custom motion through timeline seek using real Core geometry', async () => {
     const source: { FileReferences: { Motions: Record<string, { File: string }[]> } } = JSON.parse(fs.readFileSync(entry!, 'utf8'));
     const motionKey = process.env.AEON_CUBISM_TEST_MOTION ?? Object.keys(source.FileReferences.Motions)[0];

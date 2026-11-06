@@ -415,7 +415,23 @@ export class CubismPixiLive2DAdapter implements Live2DRuntimeAdapter {
       if (!target) {
         return { status: 'unsupported', diagnostics: ['Cubism 3+ motion settings are unavailable.'] };
       }
-      const parsed = await loadCubism3Motion(target, motionKey, undefined, { fps: options.fps });
+      const externalSource: unknown = model?.getExternalMotionSource?.(motionKey);
+      let samplingTarget = target;
+      let sourceFades: { fadeInSeconds?: number; fadeOutSeconds?: number } = {};
+      if (externalSource && typeof externalSource === 'object' && 'source' in externalSource) {
+        const asset = externalSource.source;
+        if (asset && typeof asset === 'object' && 'runtimeUri' in asset && typeof asset.runtimeUri === 'string') {
+          const metadata = 'metadata' in externalSource ? externalSource.metadata as import('./Live2DRuntimeContracts').Live2DPerformanceMetadata | undefined : undefined;
+          sourceFades = { fadeInSeconds: metadata?.fadeIn, fadeOutSeconds: metadata?.fadeOut };
+          const settings = target.settings as { getEyeBlinkParameters?: () => readonly string[]; getLipSyncParameters?: () => readonly string[] };
+          samplingTarget = { kind: 'cubism3-plus', settings: {
+            getEyeBlinkParameters: settings.getEyeBlinkParameters?.bind(settings),
+            getLipSyncParameters: settings.getLipSyncParameters?.bind(settings),
+            motions: { [motionKey]: [{ File: asset.runtimeUri, FadeInTime: metadata?.fadeIn, FadeOutTime: metadata?.fadeOut }] },
+          } };
+        }
+      }
+      const parsed = await loadCubism3Motion(samplingTarget, motionKey, undefined, { fps: options.fps, ...sourceFades });
       return {
         status: 'sampled',
         metadata: {

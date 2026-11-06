@@ -6,6 +6,8 @@ import gsap from 'gsap';
 import ScriptEngine from '../engine/ScriptEngine';
 import { live2DManager } from '../engine/Live2DManager';
 import { scheduleAddCharacter } from '../engine/actions/addCharacter';
+import type { CharacterEntry } from '../engine/Live2DConfig';
+import { live2DStageState } from './helpers/live2DStageState';
 
 // Regression for the collaboration-stall chain:
 //   _doSeek reconstruct -> character model resource check -> throw
@@ -46,6 +48,54 @@ beforeEach(() => {
 });
 
 describe('ScriptEngine reconstruct-seek degrades missing character model resources', () => {
+  it.each([
+    ['figure/hero/model.json', '@mount/library/hero/model.json', true],
+    ['@mount/library/hero/model.json', 'figure/hero/model.json', true],
+    ['@mount/library/hero/model.json', '@mount/library/hero/model.json', false],
+  ] as const)('reconciles source changes from %s to %s even at the same runtime URL', async (previous, sourceModel, reload) => {
+    const runtimeUri = 'asset://localhost/D:/resolved/hero/model.json';
+    const engine = makeEngine([{ _id: 'add', action: 'addCharacter', time: 0,
+      params: { id: 'hero', model: runtimeUri, sourceModel } }]);
+    const stage = live2DStageState(live2DManager);
+    stage.characters.set('hero', {
+      id: 'hero', modelPath: runtimeUri, sourceModel: previous, config: {},
+      adapterId: 'pixi-live2d-display-cubism2',
+    } satisfies Pick<CharacterEntry, 'id' | 'modelPath' | 'sourceModel' | 'config' | 'adapterId'>);
+    const spies = mockReconstructSeek();
+    // Exercise the real detached-info boundary used by reconstruction.
+    spies.getCharacterInfo.mockRestore();
+    spies.listCharacters.mockReturnValue(['hero']);
+    spies.hasCharacter.mockImplementation(id => stage.characters.has(id));
+    spies.removeCharacter.mockImplementation(id => { stage.characters.delete(id); });
+    vi.spyOn(engine as unknown as { syncAllStates: () => Promise<void> }, 'syncAllStates').mockResolvedValue(undefined);
+    vi.spyOn(engine as unknown as { takeSnapshot: () => void }, 'takeSnapshot').mockImplementation(() => {});
+
+    try {
+      await engine.seek(1, true);
+      if (reload) {
+        expect(spies.removeCharacter).toHaveBeenCalledWith('hero');
+        expect(spies.addCharacter).toHaveBeenCalledWith('hero', runtimeUri, expect.anything(), sourceModel);
+      } else {
+        expect(spies.removeCharacter).not.toHaveBeenCalled();
+        expect(spies.addCharacter).not.toHaveBeenCalled();
+      }
+    } finally {
+      stage.characters.clear();
+    }
+  });
+
+  it('passes the authored model identity through reconstruct seek after URL preparation', async () => {
+    const sourceModel = '@mount/library/hero/model.json';
+    const runtimeUri = 'asset://localhost/D:/resolved/hero/model.json';
+    const engine = makeEngine([{ _id: 'add', action: 'addCharacter', time: 0,
+      params: { id: 'hero', model: runtimeUri, sourceModel } }]);
+    const spies = mockReconstructSeek();
+    vi.spyOn(engine as unknown as { syncAllStates: () => Promise<void> }, 'syncAllStates').mockResolvedValue(undefined);
+    vi.spyOn(engine as unknown as { takeSnapshot: () => void }, 'takeSnapshot').mockImplementation(() => {});
+    await engine.seek(1, true);
+    expect(spies.addCharacter).toHaveBeenCalledWith('hero', runtimeUri, expect.anything(), sourceModel);
+  });
+
   it('leaves an empty-model character off stage instead of rejecting the whole projection', async () => {
     (globalThis as any).window.AeonStagery = {
       services: {
@@ -68,8 +118,8 @@ describe('ScriptEngine reconstruct-seek degrades missing character model resourc
       // The old Maginot line threw here; the whole scene commit would roll back.
       await expect(engine.seek(1, true)).resolves.toBeUndefined();
 
-      expect(spies.addCharacter).not.toHaveBeenCalledWith('broken', expect.anything(), expect.anything());
-      expect(spies.addCharacter).toHaveBeenCalledWith('good', 'asset://localhost/figure/g.json', expect.anything());
+      expect(spies.addCharacter.mock.calls.map(call => call[0])).not.toContain('broken');
+      expect(spies.addCharacter).toHaveBeenCalledWith('good', 'asset://localhost/figure/g.json', expect.anything(), 'figure/g.json');
       // The rest of the projection ran: phase-2 state sync executed.
       expect(syncAllStates).toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('broken'));
@@ -131,8 +181,8 @@ describe('ScriptEngine reconstruct-seek degrades missing character model resourc
 
     try {
       await expect(engine.seek(1, true)).resolves.toBeUndefined();
-      expect(spies.addCharacter).not.toHaveBeenCalledWith('missing', expect.anything(), expect.anything());
-      expect(spies.addCharacter).toHaveBeenCalledWith('good', 'asset://localhost/figure/g.json', expect.anything());
+      expect(spies.addCharacter.mock.calls.map(call => call[0])).not.toContain('missing');
+      expect(spies.addCharacter).toHaveBeenCalledWith('good', 'asset://localhost/figure/g.json', expect.anything(), 'figure/g.json');
     } finally {
       Object.values(spies).forEach((s) => s.mockRestore());
     }

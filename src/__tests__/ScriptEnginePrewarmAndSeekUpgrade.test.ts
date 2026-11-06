@@ -124,7 +124,7 @@ describe('ScriptEngine seek auto-upgrade on model path change', () => {
       await engine.seek(0, false);
 
       expect(removeChar).toHaveBeenCalledWith('mychar');
-      expect(addChar).toHaveBeenCalledWith('mychar', 'asset://localhost/figure/new.json', expect.anything());
+      expect(addChar).toHaveBeenCalledWith('mychar', 'asset://localhost/figure/new.json', expect.anything(), 'figure/new.json');
     } finally {
       hasChar.mockRestore();
       listChars.mockRestore();

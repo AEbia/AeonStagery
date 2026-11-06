@@ -184,7 +184,7 @@ export class Cubism2PixiLive2DModelControls implements Live2DRuntimeControlPort 
   getAvailableMotions(model: any): string[] {
     const motions = new Set<string>();
     for (const target of this.getConcreteModels(model)) {
-      const settingsMotions = target?.internalModel?.settings?.motions;
+      const settingsMotions = target?.internalModel?.motionManager?.definitions ?? target?.internalModel?.settings?.motions;
       if (!settingsMotions) continue;
       for (const key of Object.keys(settingsMotions)) {
         motions.add(key);
@@ -197,7 +197,7 @@ export class Cubism2PixiLive2DModelControls implements Live2DRuntimeControlPort 
   getAvailableExpressions(model: any): string[] {
     const expressions = new Set<string>();
     for (const target of this.getConcreteModels(model)) {
-      const settingsExpressions = target?.internalModel?.settings?.expressions;
+      const settingsExpressions = target?.internalModel?.motionManager?.expressionManager?.definitions ?? target?.internalModel?.settings?.expressions;
       for (const name of readExpressionNames(settingsExpressions)) {
         expressions.add(name);
       }
@@ -336,7 +336,7 @@ export class Cubism2PixiLive2DModelControls implements Live2DRuntimeControlPort 
     const tasks = this.getConcreteModels(model).map((target) => {
       const internalModel = target?.internalModel;
       const motionManager = internalModel?.motionManager;
-      const motions = internalModel?.settings?.motions || {};
+      const motions = motionManager?.definitions ?? internalModel?.settings?.motions ?? {};
       if (!motionManager || !motions[motionKey]) return Promise.resolve();
       return motionManager.loadMotion(motionKey, 0);
     });
@@ -889,7 +889,7 @@ export class Cubism2PixiLive2DModelControls implements Live2DRuntimeControlPort 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
   hasMotionGroup(model: any, motionKey: string): boolean {
     for (const target of this.getConcreteModels(model)) {
-      const motions = target?.internalModel?.settings?.motions;
+      const motions = target?.internalModel?.motionManager?.definitions ?? target?.internalModel?.settings?.motions;
       if (motions && motions[motionKey]) return true;
     }
     return false;
@@ -914,7 +914,7 @@ export class Cubism2PixiLive2DModelControls implements Live2DRuntimeControlPort 
       }))
       .filter((target) => {
         if (!target.motionManager) return false;
-        const motions = target.internalModel?.settings?.motions || {};
+        const motions = target.motionManager?.definitions ?? target.internalModel?.settings?.motions ?? {};
         return !!motions[motionKey];
       });
 
@@ -987,7 +987,7 @@ export class Cubism2PixiLive2DModelControls implements Live2DRuntimeControlPort 
     options: Live2DMotionSamplingOptions,
     transaction?: Live2DClockTransaction,
   ): Promise<Live2DMotionSamplingResult> {
-    const targets = this.#getMotionSamplingTargets(model);
+    const targets = this.#getMotionSamplingTargets(model).filter(target => !motionKey.startsWith('@performance/') || Boolean(Reflect.get(target.motionManager, 'definitions')?.[motionKey]));
     if (targets.length === 0) {
       return { status: 'unsupported', diagnostics: ['Cubism 2 motion sampling requires a loaded motion manager.'] };
     }

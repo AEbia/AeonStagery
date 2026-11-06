@@ -1,3 +1,5 @@
+import { PerformancePackageService } from '../services/live2d/PerformancePackageService';
+import { preparePerformancePackages } from '../services/live2d/PerformancePackagePreparation';
 import { DocumentStore } from '../ui/store/DocumentStore';
 import { PlaybackStore } from '../ui/store/PlaybackStore';
 import { EditorStore } from '../ui/store/EditorStore';
@@ -281,6 +283,7 @@ export interface BootstrapContext {
     projectWorkspace: ProjectWorkspaceService;
     projectResources: ProjectResourceService;
     resourceAuthoring: ResourceAuthoringService;
+    performancePackages: PerformancePackageService;
     templateResourceFiles: TemplateResourceFileService;
     projectDependencies: ProjectDependencyComposition;
     libraryRoots: LibraryRoots;
@@ -353,7 +356,7 @@ export function bootstrap(options?: {
         if (!document) return [];
         const characters = document.meta.characters ?? [];
         const context = new PerformanceSceneContext(document);
-        const catalog = new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include));
+        const catalog = new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include), performancePackages);
         const models = characters.flatMap(character => [character.model, ...(character.variants ?? []).map(variant => variant.model)]).filter((model): model is string => !!model);
         const snapshot = await catalog.query({ context, purpose: 'browse', models, locator: { kind: 'insert-statement', statementIndex: document.statements.length, time: 0, target: characters[0]?.id ?? '' } });
         if (snapshot.reads.some(read => read.status === 'failed')) throw new Error(snapshot.reads.flatMap(read => read.diagnostics.map(item => item.message)).join('；'));
@@ -380,6 +383,17 @@ export function bootstrap(options?: {
     templatePackageCatalog,
   );
   
+  const performancePackages = new PerformancePackageService(fileAccess, {
+    getProjectRoot: () => projectSession.getCurrentProject()?.rootPath ?? null,
+    resolveForRead: reference => projectResources.resolveForRead(reference),
+    catalog: templatePackageCatalog,
+    onChanged: async () => {
+      resourceAuthoring.invalidate();
+      const source = documentStore.getCurrentSceneDocumentSnapshot();
+      if (source) await semanticDocumentCoordinator.applyDocument(source, documentStore.filePath ?? undefined);
+    },
+  });
+
   // Synchronously instantiate a clean WmdlConfigRegistry instance per session
   const wmdlConfigRegistry = new WmdlConfigRegistry();
 
@@ -393,7 +407,21 @@ export function bootstrap(options?: {
 
   const semanticPipeline = new SemanticScenePipeline({
     resolveAsset: (source, assetContext) => sceneAssets.resolveSemanticRuntimeAsset(source, assetContext),
-    prepareSource: (source) => sceneAssets.normalizeSemanticSource(source),
+    createPreparation: async () => {
+      const session = await performancePackages.createReadSession();
+      return {
+        prepareSource: source => sceneAssets.normalizeSemanticSource(source, session.state.packages.length || Object.keys(session.state.modelOwners).length
+          ? async (model, key) => {
+            const selected = await performancePackages.resolve(model, 'motion', key, session);
+            // Native playback spans the composition; keep its existing maximum
+            // constituent duration. Package resources play on the main model.
+            return selected.external ? selected.file.durationSeconds : { nativeKey: selected.sourceKey };
+          }
+          : undefined),
+        preparePerformances: (source, prepared) => preparePerformancePackages(performancePackages, source, prepared,
+          reference => sceneAssets.resolveSemanticRuntimeAsset(reference, { action: prepared.actions[0], paramPath: 'performance' }), session),
+      };
+    },
   });
   const stageAdapter = new StageAdapter();
   let activeVideoFormat = DEFAULT_VIDEO_FORMAT;
@@ -588,7 +616,7 @@ export function bootstrap(options?: {
     getExternalMounts: () => settingsManager.get('externalLibraryMounts') ?? [],
   });
   const projectAgentPerformanceCatalog = new Live2DPerformanceCatalog(fileAccess,
-    reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include));
+    reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include), performancePackages);
   const projectAgentPerformanceProfiles = createLazyPerformanceProfileProvider(() =>
     createPerformanceProfileProviderFromTemplatePackages(templatePackageCatalog.getPackages(),
       projectSession.getCurrentProject()?.metadata.templates?.enabledTemplateIds));
@@ -1021,6 +1049,9 @@ export function bootstrap(options?: {
   const disposeTemplateDiscovery = libraryRoots.subscribe(() => {
     void refreshDiscoveredTemplates();
   });
+  const disposePerformancePackageUpdates = templatePackageCatalog.subscribe(() => {
+    void performancePackages.refreshInstalledPackages().catch(error => console.error('[performance-packages] Update failed:', error));
+  });
   templatePackageCatalog.setRefreshHandler(refreshDiscoveredTemplates);
   void templatePackageCatalog.refresh();
   // Inject wmdlConfigRegistry directly to Live2DManager and PreBakeDaemon
@@ -1082,7 +1113,7 @@ export function bootstrap(options?: {
     validationStore,
     projectResources,
     () => getScriptEngine()?.getBasePath() ?? '',
-    new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference)),
+    new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference), undefined, performancePackages),
     projectSession,
   );
   validationDaemon.start();
@@ -1170,6 +1201,7 @@ export function bootstrap(options?: {
       projectWorkspace,
       projectResources,
       resourceAuthoring,
+      performancePackages,
       projectDependencies,
       libraryRoots,
       libraryCatalog,
@@ -1214,6 +1246,7 @@ export function bootstrap(options?: {
       projectWorkspace,
       projectResources,
       resourceAuthoring,
+      performancePackages,
       projectDependencies,
       libraryRoots,
       libraryCatalog,
@@ -1248,6 +1281,7 @@ export function bootstrap(options?: {
       disposeAiProseProviderSettings();
       disposeAiProseReadingSpeed();
       disposeTemplateDiscovery();
+      disposePerformancePackageUpdates();
       disposeDaemon();
       validationDaemon.dispose();
       disposeProjectDependencyReset();

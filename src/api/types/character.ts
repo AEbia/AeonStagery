@@ -6,6 +6,8 @@ import type { Live2DDeterminismCapabilities } from '../../engine/runtime/Live2DR
 export interface CharacterInfo {
   readonly id: string;
   readonly modelPath: string;
+  /** Stable authored reference; distinct sources can resolve to one runtime URL. */
+  readonly sourceModel?: string;
   readonly adapterId: Live2DAdapterId;
   readonly config: CharacterConfig;
   readonly determinism: Live2DDeterminismCapabilities;

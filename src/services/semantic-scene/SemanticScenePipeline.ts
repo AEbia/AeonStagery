@@ -1,5 +1,6 @@
 import type {
   CurrentSceneDocument,
+  PreparedCompiledScene,
   SemanticSceneBundle,
 } from '../../api/types/semantic-scene';
 import {
@@ -17,9 +18,15 @@ export type SemanticSourceReadiness = (
   document: CurrentSceneDocument,
 ) => CurrentSceneDocument | Promise<CurrentSceneDocument>;
 
-export interface SemanticScenePipelineOptions {
-  readonly resolveAsset: RuntimeAssetResolver;
+export interface SemanticScenePreparation {
   readonly prepareSource?: SemanticSourceReadiness;
+  readonly preparePerformances?: (source: CurrentSceneDocument, prepared: PreparedCompiledScene) => Promise<PreparedCompiledScene>;
+}
+
+export interface SemanticScenePipelineOptions extends SemanticScenePreparation {
+  readonly resolveAsset: RuntimeAssetResolver;
+  /** Isolate per-call resource snapshots across concurrent scene preparations. */
+  readonly createPreparation?: () => Promise<SemanticScenePreparation>;
   readonly codec?: SceneDocumentCodec;
   readonly compiler?: SceneStatementCompiler;
 }
@@ -28,7 +35,9 @@ export class SemanticScenePipeline {
   private readonly codec: SceneDocumentCodec;
   private readonly compiler: SceneStatementCompiler;
   private readonly runtimeAssetPreparer: RuntimeAssetPreparer;
+  private readonly createPreparation?: SemanticScenePipelineOptions['createPreparation'];
   private readonly prepareSource?: SemanticSourceReadiness;
+  private readonly preparePerformances?: SemanticScenePipelineOptions['preparePerformances'];
 
   constructor(options: SemanticScenePipelineOptions) {
     this.codec = options.codec ?? sceneDocumentCodec;
@@ -36,7 +45,9 @@ export class SemanticScenePipeline {
     this.runtimeAssetPreparer = new RuntimeAssetPreparer({
       resolveAsset: options.resolveAsset,
     });
+    this.createPreparation = options.createPreparation;
     this.prepareSource = options.prepareSource;
+    this.preparePerformances = options.preparePerformances;
   }
 
   async processRawJson(rawJson: string): Promise<SemanticSceneBundle> {
@@ -48,7 +59,10 @@ export class SemanticScenePipeline {
       isSceneDocumentLike(input) ? input : undefined,
     );
     const parsed = this.codec.parseAndValidate(input);
-    const readySource = this.prepareSource ? await this.prepareSource(parsed) : parsed;
+    const preparation = await this.createPreparation?.();
+    const prepareSource = preparation?.prepareSource ?? this.prepareSource;
+    const preparePerformances = preparation?.preparePerformances ?? this.preparePerformances;
+    const readySource = prepareSource ? await prepareSource(parsed) : parsed;
     // The codec already detached, validated and froze parsed. Revalidate only
     // when source readiness actually produced a different document.
     const validatedSource = readySource === parsed ? parsed : this.codec.parseAndValidate(readySource);
@@ -56,7 +70,8 @@ export class SemanticScenePipeline {
       ? withSceneDocumentCanonicalOrder(validatedSource, canonicalOrder)
       : validatedSource;
     const compiled = this.compiler.compile(source);
-    const prepared = await this.runtimeAssetPreparer.prepare(compiled);
+    const assets = await this.runtimeAssetPreparer.prepare(compiled);
+    const prepared = preparePerformances ? await preparePerformances(source, assets) : assets;
     return Object.freeze({ source, compiled, prepared });
   }
 }

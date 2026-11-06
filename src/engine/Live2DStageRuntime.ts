@@ -163,7 +163,7 @@ export class Live2DStageRuntime {
     return container;
   }
 
-  async addCharacter(id: string, modelJsonPath: string, config: CharacterConfig = {}): Promise<void> {
+  async addCharacter(id: string, modelJsonPath: string, config: CharacterConfig = {}, sourceModel = modelJsonPath): Promise<void> {
     const targetMap = this.characters;
     const epoch = this.stageEpoch;
     if (targetMap.has(id)) this.removeCharacter(id);
@@ -259,6 +259,7 @@ export class Live2DStageRuntime {
             id,
             model,
             modelPath: modelJsonPath,
+            sourceModel,
             modelUrl,
             releaseModel: release,
             runtime,
@@ -315,7 +316,7 @@ export class Live2DStageRuntime {
           this.rollbackEntrance(id, staging);
           throw error;
         }
-      }, () => stageManager.getApp().renderer);
+      }, () => stageManager.getApp().renderer, sourceModel);
   }
 
   private syncCurrentCamera(): { position: Vec2; zoom: number } | null {

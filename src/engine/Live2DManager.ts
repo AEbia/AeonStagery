@@ -85,6 +85,17 @@ class Live2DManager {
   private readonly rimLights: Live2DRimLightController;
   private readonly logger = getLogger('Live2DManager');
 
+  getPerformanceReports(): readonly import('./runtime/Live2DRuntimeContracts').PreparedPerformance[] {
+    return this.modelResources.getPerformanceReports();
+  }
+
+  async preparePerformanceResources(
+    resources: NonNullable<import('../api/types/semantic-scene').PreparedCompiledScene['live2dPerformances']>,
+    selections: NonNullable<import('../api/types/semantic-scene').PreparedCompiledScene['live2dMotionSelections']> = [],
+  ): Promise<void> {
+    await this.modelResources.configurePerformances(resources, selections);
+  }
+
   constructor() {
     this.modelResources = new Live2DModelResources(() => this.basePath);
     this.stageRuntime = new Live2DStageRuntime({
@@ -203,9 +214,9 @@ class Live2DManager {
    *                      e.g., "figure/tomori/casual-2023/model.json"
    * @param config Optional positioning/animation config
    */
-  async addCharacter(id: string, modelJsonPath: string, config: CharacterConfig = {}): Promise<void> {
+  async addCharacter(id: string, modelJsonPath: string, config: CharacterConfig = {}, sourceModel = modelJsonPath): Promise<void> {
     try {
-      await this.stageRuntime.addCharacter(id, modelJsonPath, config);
+      await this.stageRuntime.addCharacter(id, modelJsonPath, config, sourceModel);
     } catch (err) {
       console.error(`[Live2D] Failed to load model "${modelJsonPath}":`, err);
       if (err instanceof Live2DModelLoadError) {
@@ -509,7 +520,8 @@ class Live2DManager {
     }
     const handle = getBoundRuntimeHandle(entry);
     if (!handle) return { status: 'unsupported', diagnostics: [`Character "${characterId}" is not loaded.`] };
-    return handle.motion.sampleMotion(motionKey, options);
+    const runtimeKey = await this.modelResources.prepareMotionSampling(entry.model, entry.sourceModel ?? entry.modelPath, motionKey);
+    return handle.motion.sampleMotion(runtimeKey, options);
   }
 
   /**
@@ -861,6 +873,7 @@ class Live2DManager {
     return {
       id: entry.id,
       modelPath: entry.modelPath,
+      ...(entry.sourceModel !== undefined ? { sourceModel: entry.sourceModel } : {}),
       adapterId: entry.runtime?.adapterId ?? entry.adapterId,
       config: structuredClone(entry.config),
       determinism: structuredClone(getLive2DRuntimeCapabilities(entry).determinism),

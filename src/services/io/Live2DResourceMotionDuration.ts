@@ -11,6 +11,11 @@ interface ResourceMotionModel {
   readonly groups: Record<string, unknown>;
 }
 
+/** External duration, or an exact native key to measure across the composition. */
+export type ResourceMotionDurationResolver = (model: string, key: string) => Promise<
+  number | { readonly nativeKey: string } | undefined
+>;
+
 /** Read one finite cycle even when the source file declares a looping motion. */
 export function parseResourceMotionDuration(text: string): number {
   if (text.trimStart().startsWith('{')) {
@@ -55,6 +60,7 @@ export async function materializeResourceMotionDurations(
   scene: CurrentSceneDocument,
   fileAccess: IFileAccess,
   resolveModelPath: (reference: string) => Promise<string>,
+  resolvePerformanceDuration?: ResourceMotionDurationResolver,
 ): Promise<void> {
   const resolver = new ResourceMotionDurationReader(fileAccess);
   const context = new PerformanceSceneContext(scene);
@@ -70,7 +76,10 @@ export async function materializeResourceMotionDurations(
       let duration = motion.durationSeconds && motion.durationSeconds > 0 ? motion.durationSeconds : 1;
       try {
         if (!model) throw new Error('No model bound to the motion target');
-        duration = await resolver.read(await resolveModelPath(model), motion.key);
+        const selected = await resolvePerformanceDuration?.(model, motion.key);
+        duration = typeof selected === 'number'
+          ? selected
+          : await resolver.read(await resolveModelPath(model), selected?.nativeKey ?? motion.key);
       } catch (error) {
         console.warn(`[Live2D] Cannot resolve duration for ${target ?? source.params.target}/${motion.key}; reserving ${duration}s`, error);
       }

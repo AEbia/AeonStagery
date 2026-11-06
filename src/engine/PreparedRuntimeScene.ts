@@ -15,7 +15,11 @@ export function preparedSceneToRuntimeTimelineScene(scene: PreparedCompiledScene
       _seq: index + 1,
       time: action.time,
       action: action.action,
-      params: unwrapPreparedValue(action.params) as Record<string, unknown>,
+      params: {
+        ...unwrapPreparedValue(action.params) as Record<string, unknown>,
+        ...(action.action === 'addCharacter' && isPreparedAssetRef(action.params.model)
+          ? { sourceModel: action.params.model.source } : {}),
+      },
     })),
   };
 }

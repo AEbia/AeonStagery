@@ -109,11 +109,16 @@ export class BakeEngine {
   // ── Public API ────────────────────────────────────────────────────────
 
 
+  getPerformanceReports(): readonly import('./runtime/Live2DRuntimeContracts').PreparedPerformance[] {
+    return this.modelResources.getPerformanceReports();
+  }
+
   async bakePrepared(
     scene: PreparedCompiledScene,
     resolvedModelPaths: Map<string, string>,
     token: number,
   ): Promise<BakeResult> {
+    await this.modelResources.configurePerformances(scene.live2dPerformances ?? []);
     const step = settingsManager.get('bakePrecision');
     return this.bakeRuntimeRange(
       preparedSceneToRuntimeTimelineScene(scene),
@@ -138,6 +143,7 @@ export class BakeEngine {
     seedSnapshot?: Snapshot,
     silent = false,
   ): Promise<BakeResult> {
+    await this.modelResources.configurePerformances(scene.live2dPerformances ?? []);
     return this.bakeRuntimeRange(
       preparedSceneToRuntimeTimelineScene(scene),
       buildPreparedBakeModelPathMap(scene, resolvedModelPaths),

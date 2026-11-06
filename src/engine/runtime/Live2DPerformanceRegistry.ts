@@ -111,6 +111,9 @@ export class Live2DPerformanceRegistry {
       compatibility = mergeCompatibility(compatibility, report);
       const required = resource.metadata?.requiredParameterIds ?? [];
       const partialRequired = report.missingParameterIds.some((id) => required.includes(id));
+      if (required.length && required.every(id => report.missingParameterIds.includes(id) || report.ignoredParameterIds.includes(id))) {
+        compatibility = mergeCompatibility(compatibility, incompatible('No executable parameter is available on the target model.'));
+      }
       if (partialRequired && resource.metadata?.allowPartial !== true) {
         compatibility = mergeCompatibility(compatibility, incompatible(
           `Live2D performance "${resource.runtimeKey}" reported missing required parameters without allowPartial.`,
@@ -140,6 +143,7 @@ export class Live2DPerformanceRegistry {
       }
       keys.add(resource.runtimeKey);
     }
+    if (!registered) binding.handle.externalPerformances.unregister(resource.runtimeKey);
     return { resource, compatibility, registered };
   }
 
@@ -174,18 +178,18 @@ export class Live2DPerformanceRegistry {
     const inspected = handle.inspectParameters();
     const available = new Set((metadata ?? inspected ?? []).map(parameter => parameter.id));
     if (available.size === 0) {
-      const allowPartial = resource.metadata?.allowPartial === true;
       return {
-        status: allowPartial ? 'partial' : 'incompatible',
+        status: 'incompatible',
         missingParameterIds: required,
         ignoredParameterIds: [],
-        diagnostics: [allowPartial
-          ? 'Target parameter ids could not be inspected; continuing because partial registration was explicitly allowed.'
-          : 'Target parameter ids could not be inspected; required parameters cannot be verified.'],
+        diagnostics: ['Target parameter ids could not be inspected; required parameters cannot be verified.'],
       };
     }
 
     const missing = required.filter((id) => !available.has(id));
+    if (missing.length === required.length && resource.metadata?.allowPartial === true) {
+      return { status: 'incompatible', missingParameterIds: missing, ignoredParameterIds: [], diagnostics: ['No executable parameter is available on the target model.'] };
+    }
     if (missing.length === 0) return { status: 'compatible', missingParameterIds: [], ignoredParameterIds: [], diagnostics: [] };
     const allowPartial = resource.metadata?.allowPartial === true;
     return {
