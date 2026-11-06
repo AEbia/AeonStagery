@@ -100,6 +100,22 @@ function buildFullFixtureCatalog(): PerformanceCapabilityCatalogV1 {
 }
 
 describe('ProjectAgent performance catalog projection', () => {
+  it('strips technical fields from v2 resources before prompt injection', () => {
+    const metadata = { durationSeconds: 2, parameterIds: ['ParamAngleX'], fadeInSeconds: 0.5 };
+    const motion = { key: 'wave', model: 'model.json', description: 'Wave', metadata,
+      durationSeconds: 2, parameterIds: ['ParamAngleX'], declarations: [{ metadata }],
+      value: { kind: 'resource' as const, key: 'wave', durationSeconds: 2, fadeInSeconds: 0.5 } };
+    const external = { kind: 'motion' as const, key: 'external.motion3.json', source: 'externalFile' as const,
+      status: 'discovered' as const, applicationStatus: 'unsupported' as const, metadata };
+    const catalog = { version: 2 as const, characters: [{ characterId: 'hero', name: 'Hero', fieldLevelDegrade: false,
+      motions: [motion], expressions: [{ key: 'smile', metadata }] }], externalFiles: [external],
+      lookAtTargets: ['hero'], reactionTargets: ['hero'], diagnostics: [] };
+    const json = serializePerformanceCapabilityCatalogForAgent(catalog);
+    expect(json).not.toMatch(/metadata|durationSeconds|parameterIds|fadeInSeconds|declarations|ParamAngleX/);
+    expect(JSON.parse(json).characters[0].motions[0]).toEqual({ key: 'wave', model: 'model.json', description: 'Wave', value: { kind: 'resource', key: 'wave' } });
+    expect(motion.metadata).toEqual(metadata);
+  });
+
   it('summarizes huge model catalogs without a profile instead of injecting every key', () => {
     const catalog: PerformanceCapabilityCatalogV1 = { ...CATALOG, characters: [{
       characterId: 'anon', name: '爱音', fieldLevelDegrade: false,

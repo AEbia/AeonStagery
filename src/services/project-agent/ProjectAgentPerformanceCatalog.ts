@@ -1,4 +1,3 @@
-import type { Live2DPerformanceFileMetadata } from '../live2d/Live2DPerformanceSources';
 import type { AgentResolvedPerformancePosition, AgentSearchCharacterCapabilitiesArgs } from '../../api/types/project-agent';
 import type {
   PerformanceCapabilityCatalogV1,
@@ -66,7 +65,6 @@ export interface ProjectAgentExternalPerformanceResource {
   readonly source: 'externalFile';
   readonly description?: string;
   readonly provenance?: readonly { readonly namespace: string; readonly ownerId?: string; readonly outfitId?: string }[];
-  readonly metadata?: Live2DPerformanceFileMetadata;
   readonly status: 'discovered' | 'failed';
   readonly applicationStatus: 'unsupported';
 }
@@ -89,7 +87,30 @@ export type ProjectAgentCapabilityCatalog = PerformanceCapabilityCatalogV1 | Pro
 export function projectPerformanceCapabilityCatalogForAgent(
   catalog: ProjectAgentCapabilityCatalog,
 ): ProjectAgentPerformanceCapabilityCatalogProjection {
-  if (catalog.version === 2) return catalog;
+  if (catalog.version === 2) return {
+    version: 2,
+    characters: catalog.characters.map(character => ({
+      characterId: character.characterId, name: character.name, fieldLevelDegrade: character.fieldLevelDegrade,
+      ...(character.position ? { position: character.position } : {}),
+      ...(character.revision !== undefined ? { revision: character.revision } : {}),
+      ...(character.status !== undefined ? { status: character.status } : {}),
+      motions: character.motions.map(projectResourceKey), expressions: character.expressions.map(projectResourceKey),
+    })),
+    ...(catalog.externalFiles ? { externalFiles: catalog.externalFiles.map(entry => ({
+      kind: entry.kind, key: entry.key, source: entry.source, status: entry.status, applicationStatus: entry.applicationStatus,
+      ...(entry.description !== undefined ? { description: entry.description } : {}),
+      ...(entry.provenance ? { provenance: entry.provenance.map(source => ({
+        namespace: source.namespace,
+        ...(source.ownerId !== undefined ? { ownerId: source.ownerId } : {}),
+        ...(source.outfitId !== undefined ? { outfitId: source.outfitId } : {}),
+      })) } : {}),
+    })) } : {}),
+    lookAtTargets: [...catalog.lookAtTargets], reactionTargets: [...catalog.reactionTargets],
+    diagnostics: catalog.diagnostics.map(item => ({ code: item.code, message: item.message,
+      ...(item.characterId !== undefined ? { characterId: item.characterId } : {}),
+      ...(item.key !== undefined ? { key: item.key } : {}),
+    })),
+  };
   const legacy = catalog;
   return {
     version: 2,
@@ -108,6 +129,17 @@ export function projectPerformanceCapabilityCatalogForAgent(
       ...(diagnostic.characterId ? { characterId: diagnostic.characterId } : {}),
       ...(diagnostic.key ? { key: diagnostic.key } : {}),
     })),
+  };
+}
+
+/** Allowlist at the AI boundary, including values from older host adapters. */
+function projectResourceKey(entry: ProjectAgentPerformanceCapabilityKey): ProjectAgentPerformanceCapabilityKey {
+  return {
+    key: entry.key,
+    ...(entry.description !== undefined ? { description: entry.description } : {}),
+    ...(entry.model !== undefined ? { model: entry.model } : {}),
+    ...(entry.status !== undefined ? { status: entry.status } : {}),
+    ...(entry.value !== undefined ? { value: typeof entry.value === 'string' ? entry.value : { kind: entry.value.kind, key: entry.value.key } } : {}),
   };
 }
 

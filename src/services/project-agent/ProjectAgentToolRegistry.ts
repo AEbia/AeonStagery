@@ -366,7 +366,6 @@ export class ProjectAgentToolRegistry {
         type: 'object', additionalProperties: false, required: ['characterId'],
         properties: {
           characterId: { type: 'string' },
-          includeFileMetadata: { type: 'boolean', description: 'Read optional motion/expression technical metadata; listing leaves files unread.' },
           purpose: { type: 'string', enum: ['browse', 'apply'], description: 'Browse model resources or query writable values at an exact position. Apply requires position; models only filters browsing.' },
           position: {
             type: 'object', additionalProperties: false, required: ['kind'],

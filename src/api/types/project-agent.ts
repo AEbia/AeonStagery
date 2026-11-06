@@ -1,4 +1,3 @@
-import type { Live2DPerformanceFileMetadata } from '../../services/live2d/Live2DPerformanceSources';
 import type { ResourceKind } from './project';
 import type { CurrentSceneMeta, StatementFamily } from './semantic-scene';
 import type {
@@ -11,7 +10,7 @@ import type {
   SEMANTIC_SCENE_PATCH_VERSION,
 } from './semantic-scene-patch';
 
-export const PROJECT_AGENT_TOOLSET_VERSION = 6 as const;
+export const PROJECT_AGENT_TOOLSET_VERSION = 7 as const;
 
 /**
  * Standard conversations receive the bounded project/scene tool surface.
@@ -444,7 +443,6 @@ export interface AgentSearchCharacterCapabilitiesArgs {
   readonly characterId: string;
   readonly purpose?: 'browse' | 'apply';
   readonly position?: AgentPerformancePosition;
-  readonly includeFileMetadata?: boolean;
   readonly models?: readonly string[];
   readonly kind?: 'motion' | 'expression';
   /** Plain text searches keys/descriptions; * / ? switches to a whole-key glob. */
@@ -474,7 +472,6 @@ export interface AgentCharacterCapabilitiesResult extends AgentPaginationMeta {
     readonly model?: string;
     readonly source?: 'externalFile';
     readonly provenance?: readonly { readonly namespace: string; readonly ownerId?: string; readonly outfitId?: string }[];
-    readonly metadata?: Live2DPerformanceFileMetadata;
     readonly applicationStatus?: 'unsupported';
     readonly status?: 'selectable' | 'target-mismatch' | 'unsupported' | 'failed' | 'discovered';
     readonly description?: string;

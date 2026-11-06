@@ -86,28 +86,30 @@ describe('Agent shared performance catalog tools', () => {
     expect(failed.ok && failed.data.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'performance_source_read_failed' })]));
   });
 
-  it('exposes portable external sources and on-demand metadata in production Agent browsing, preserving page query identity', async () => {
-    const { tools, files, externalCandidates, reads } = fixture();
+  it('lists portable resources without reading or sending technical metadata, even for legacy requests', async () => {
+    const { tools, files, externalCandidates, reads, resolver } = fixture();
     const motion = JSON.stringify({ Meta: { Duration: 2 }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX' }] });
     files['idle.motion3.json'] = motion;
     files['wave.motion3.json'] = motion;
     files['external/wave.motion3.json'] = motion;
     externalCandidates.push({ key: { kind: 'live2dMotion', name: 'wave', ownerId: 'external-owner', outfitId: 'external-outfit' }, namespace: 'acting-pack', portablePath: 'external/wave.motion3.json', source: 'explicit' });
-    const listed = await tools.searchCharacterCapabilities({ characterId: 'a', purpose: 'browse', text: 'acting-pack@', limit: 1 });
-    expect(listed.ok && listed.data.entries).toEqual([expect.objectContaining({
+    const legacyRequest = { characterId: 'a', includeFileMetadata: true };
+    const listed = await tools.searchCharacterCapabilities(legacyRequest);
+    expect(listed.ok && listed.data.entries).toContainEqual(expect.objectContaining({
       source: 'externalFile', key: 'acting-pack@external/wave.motion3.json', status: 'discovered', applicationStatus: 'unsupported',
       provenance: [{ namespace: 'acting-pack', ownerId: 'external-owner', outfitId: 'external-outfit' }],
-    })]);
+    }));
+    const resolved = await resolver.resolve(legacyRequest);
+    expect(resolved.ok).toBe(true);
+    const injected = resolved.ok ? serializePerformanceCapabilityCatalogForAgent(resolved.value.catalog) : '';
+    for (const json of [JSON.stringify(listed), injected]) {
+      expect(json).not.toMatch(/metadata|durationSeconds|parameterIds|fadeInSeconds|fadeOutSeconds|ParamAngleX/);
+    }
+    expect(reads).not.toContain('idle.motion3.json');
+    expect(reads).not.toContain('wave.motion3.json');
     expect(reads).not.toContain('external/wave.motion3.json');
-    const inspected = await tools.searchCharacterCapabilities({ characterId: 'a', purpose: 'browse', includeFileMetadata: true, text: 'acting-pack@', limit: 1 });
-    expect(inspected.ok && inspected.data.entries).toEqual([expect.objectContaining({ metadata: expect.objectContaining({ durationSeconds: 2, parameterIds: ['ParamAngleX'], source: expect.objectContaining({ reference: 'acting-pack@external/wave.motion3.json' }) }) })]);
-    expect(reads).toContain('external/wave.motion3.json');
-    const stale = await tools.searchCharacterCapabilities({ characterId: 'a', purpose: 'browse', includeFileMetadata: false, text: 'acting-pack@', offset: 1 });
+    const stale = await tools.searchCharacterCapabilities({ characterId: 'a', text: 'acting-pack@', offset: 1 });
     expect(stale.ok ? null : stale.error.code).toBe('pagination_changed');
-    files['external/wave.motion3.json'] = '{broken';
-    const failed = await tools.searchCharacterCapabilities({ characterId: 'a', purpose: 'browse', includeFileMetadata: true, text: 'acting-pack@' });
-    expect(failed.ok && failed.data.entries).toEqual([expect.objectContaining({ source: 'externalFile', status: 'failed', applicationStatus: 'unsupported' })]);
-    expect(failed.ok && failed.data.diagnostics).toContainEqual(expect.objectContaining({ code: 'external_performance_read_failed' }));
   });
 
   it('browses explicit entrance models absent from variants and resolves companion speaker ownership', async () => {

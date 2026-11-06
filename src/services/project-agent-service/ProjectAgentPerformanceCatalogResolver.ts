@@ -44,7 +44,7 @@ export function createProjectAgentPerformanceCatalogResolver(options: {
           .filter((model): model is string => typeof model === 'string' && model.trim() !== '');
         const snapshot = await options.catalog.query({
           context, locator: locator ?? { kind: 'insert-statement', statementIndex: 0, time: 0, target: character.id },
-          purpose: apply ? 'apply' : 'browse', models: apply ? undefined : models, includeFileMetadata: query?.includeFileMetadata, profileProvider: options.profileProvider,
+          purpose: apply ? 'apply' : 'browse', models: apply ? undefined : models, includeFileMetadata: false, profileProvider: options.profileProvider,
           sourceRevision: options.sourceRevision?.(),
         });
         const ownedModels = new Set(snapshot.reads.filter(read => read.model && models.includes(read.model)).flatMap(read => read.entries.map(entry => entry.identity.model)));
@@ -65,7 +65,6 @@ export function createProjectAgentPerformanceCatalogResolver(options: {
           revision: snapshot.revision, status: snapshot.status,
           externalFiles: snapshot.externalFiles.map(entry => ({ kind: entry.identity.kind, key: entry.identity.reference, source: 'externalFile' as const, status: entry.status, applicationStatus: entry.applicationStatus,
             provenance: entry.declarations.map(declaration => ({ namespace: declaration.namespace, ownerId: declaration.key.ownerId, outfitId: declaration.key.outfitId })),
-            ...(entry.metadata ? { metadata: entry.metadata } : {}),
             ...(entry.annotations?.[0]?.description ? { description: entry.annotations[0].description } : {}) })),
           diagnostics: [...snapshot.diagnostics, ...snapshot.externalDiagnostics.map(item => ({ code: 'external_performance_read_failed', message: item.message })), ...snapshot.reads.flatMap(read => read.diagnostics.map(item => ({
             code: `performance_source_${item.stage}_failed`, message: item.message,

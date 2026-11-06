@@ -600,7 +600,6 @@ export class ProjectAgentReadTools {
   ): Promise<AgentToolResult<ProjectAgentToolResultByName['searchCharacterCapabilities']>> {
     if (!args || typeof args.characterId !== 'string' || !args.characterId.trim()
       || (args.kind !== undefined && args.kind !== 'motion' && args.kind !== 'expression')
-      || (args.includeFileMetadata !== undefined && typeof args.includeFileMetadata !== 'boolean')
       || (args.purpose !== undefined && args.purpose !== 'browse' && args.purpose !== 'apply')
       || (args.models !== undefined && (!Array.isArray(args.models) || args.models.some(model => typeof model !== 'string')))) {
       return toolFail({ code: 'invalid_arguments', message: 'Provide characterId and optional kind: motion | expression', retryable: false });
@@ -626,7 +625,7 @@ export class ProjectAgentReadTools {
     ].filter((entry) => (!args.kind || entry.kind === args.kind)
       && query.matches(entry))
       .map((entry) => ({ ...entry, ...(entry.description ? { description: entry.description.slice(0, 512) } : {}) }));
-    const queryKey = stableQueryKey('searchCharacterCapabilities', { characterId: args.characterId, purpose: args.purpose ?? 'browse', position: args.position ?? null, models: [...(args.models ?? [])].sort(), includeFileMetadata: args.includeFileMetadata ?? false, kind: args.kind ?? '', text: query.text });
+    const queryKey = stableQueryKey('searchCharacterCapabilities', { characterId: args.characterId, purpose: args.purpose ?? 'browse', position: args.position ?? null, models: [...(args.models ?? [])].sort(), kind: args.kind ?? '', text: query.text });
     const revision = resolved.value.value.fingerprint;
     if (query.offset > 0 && this.capabilityQueryIdentity !== queryKey
       || this.taskState.checkPaginationRevision(queryKey, revision, query.offset) === 'changed') {
