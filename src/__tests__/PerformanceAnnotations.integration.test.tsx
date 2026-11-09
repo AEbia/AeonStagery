@@ -99,10 +99,10 @@ describe('exact performance annotation authoring', () => {
     const f = memory();
     render(<PerformanceAnnotationEditor service={f.service} revision={0} />);
     fireEvent.click(screen.getByRole('button', { name: '新建资源说明' }));
-    fireEvent.click(screen.getByRole('combobox', { name: '从目录选择资源' }));
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Default · sdk/wave' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('option', { name: 'Default · sdk/wave' }));
-    fireEvent.click(screen.getByRole('button', { name: '添加说明' }));
+    fireEvent.click(screen.getByText('选择资源，批量添加说明'));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'wave · 动作' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('checkbox', { name: 'wave · 动作' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加说明 (1)' }));
     fireEvent.change(screen.getByRole('textbox', { name: '资源说明 sdk/wave' }), { target: { value: '挥手致意' } });
     fireEvent.click(screen.getByRole('button', { name: '保存资源说明' }));
     await screen.findByText('资源说明已保存');
@@ -225,18 +225,18 @@ describe('exact performance annotation authoring', () => {
     const f = memory();
     render(<PerformanceAnnotationEditor service={f.service} revision={0} />);
     fireEvent.click(screen.getByRole('button', { name: '新建资源说明' }));
-    fireEvent.click(screen.getByText('为未安装资源添加草稿'));
+    fireEvent.click(screen.getByText('添加尚未安装的资源'));
     fireEvent.click(screen.getByRole('combobox', { name: '草稿资源来源' }));
     fireEvent.click(screen.getByRole('option', { name: '独立文件' }));
-    fireEvent.change(screen.getByRole('textbox', { name: '稳定文件引用' }), { target: { value: '@mount/library/wave.mtn' } });
-    fireEvent.click(screen.getByRole('button', { name: '添加标注草稿' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '项目内文件路径' }), { target: { value: '@mount/library/wave.mtn' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加资源' }));
     fireEvent.change(screen.getByRole('textbox', { name: '资源说明 @mount/library/wave.mtn' }), { target: { value: 'Library motion' } });
     fireEvent.click(screen.getByRole('button', { name: '保存资源说明' }));
     await screen.findByText('资源说明已保存');
     cleanup();
     render(<PerformanceAnnotationEditor service={f.service} revision={f.catalog.getRevision()} />);
     expect(screen.getByRole('textbox', { name: '资源说明 @mount/library/wave.mtn' })).toHaveValue('Library motion');
-    expect(screen.getByText('未解析草稿 · 保留确切引用与说明')).toBeTruthy();
+    expect(screen.getByText('未找到资源', { selector: 'span' })).toBeTruthy();
   });
 
   it('selects a discovered independent file and edits its explanation without creating a model key', async () => {
@@ -246,12 +246,12 @@ describe('exact performance annotation authoring', () => {
     vi.spyOn(f.service, 'listAnnotationResources').mockResolvedValue([{ kind: discovered.identity.kind, resource: { kind: 'externalFile', file: discovered.identity.reference }, label: '独立文件 · installed.motion3.json' }]);
     render(<PerformanceAnnotationEditor service={f.service} revision={0} />);
     fireEvent.click(screen.getByRole('button', { name: '新建资源说明' }));
-    fireEvent.click(screen.getByRole('combobox', { name: '从目录选择资源' }));
-    await waitFor(() => expect(screen.getByRole('option', { name: '独立文件 · installed.motion3.json' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('option', { name: '独立文件 · installed.motion3.json' }));
-    fireEvent.click(screen.getByRole('button', { name: '添加说明' }));
+    fireEvent.click(screen.getByText('选择资源，批量添加说明'));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'installed.motion3.json · 动作' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('checkbox', { name: 'installed.motion3.json · 动作' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加说明 (1)' }));
     fireEvent.change(screen.getByRole('textbox', { name: '资源说明 motions/installed.motion3.json' }), { target: { value: 'Installed explanation' } });
-    expect(screen.getByText('已发现独立文件 · 当前场景不支持应用')).toBeTruthy();
+    expect(screen.getByText('仅浏览、不可应用')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '保存资源说明' }));
     await screen.findByText('资源说明已保存');
     expect((await f.browse()).externalFiles.find(entry => entry.identity.reference === discovered.identity.reference)?.annotations?.[0].description).toBe('Installed explanation');

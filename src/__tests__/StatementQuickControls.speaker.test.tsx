@@ -81,7 +81,7 @@ describe('speaker performance quick controls', () => {
     expect(adapter.readModel).toHaveBeenCalledWith('figure/alice/winter.model3.json');
     expect(adapter.playMotion).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole('option', { name: 'wave' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'wave' }));
     await waitFor(() => expect(onChange).toHaveBeenCalled());
     const motionPatch = onChange.mock.lastCall?.[0];
     if (typeof motionPatch !== 'function') throw new Error('Expected a resource motion patch');
@@ -90,7 +90,7 @@ describe('speaker performance quick controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: '预览 smile' }));
     await screen.findByTitle('表情预览模型');
     expect(adapter.setExpression).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole('option', { name: 'smile' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'smile' }));
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
     const expressionPatch = onChange.mock.lastCall?.[0];
     if (typeof expressionPatch !== 'function') throw new Error('Expected an expression patch');

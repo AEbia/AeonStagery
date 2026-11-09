@@ -1,9 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { Live2DPerformanceKind } from '../../engine/runtime/Live2DRuntimeContracts';
-import { useOptionalApp } from '../context/AppContext';
-import { IconRefresh, IconX } from '../icons';
-import { isPreviewResponse, type PreviewRequest } from './previewProtocol';
+import type { Live2DPerformanceKind, Live2DPerformanceResource } from '../../engine/runtime/Live2DRuntimeContracts';
+import { IconX } from '../icons';
+import { Live2DPreviewViewport } from './Live2DPreviewViewport';
 import { constrainPreviewBounds, placeResourcePreview, type PreviewLayout } from './resourcePreviewLayout';
 import { useResourcePreviewMotion } from './useResourcePreviewMotion';
 import './resourcePreview.css';
@@ -15,6 +14,7 @@ interface Live2DResourcePreviewProps {
   modelPath: string;
   kind: Live2DPerformanceKind;
   resourceKey: string;
+  resource?: Live2DPerformanceResource;
   playbackId: number;
   characterName?: string;
   anchorRef: RefObject<HTMLElement>;
@@ -26,24 +26,13 @@ interface Live2DResourcePreviewProps {
 }
 
 /** The picker knows only the model and resource; no stage character is borrowed. */
-export function Live2DResourcePreview({ modelPath, kind, resourceKey, playbackId, characterName,
+export function Live2DResourcePreview({ modelPath, kind, resourceKey, resource, playbackId, characterName,
   anchorRef, overlayRef, panelRef, open, onClose, onExited }: Live2DResourcePreviewProps) {
-  const app = useOptionalApp();
-  const projectResources = app?.services?.projectResources;
-  const fileAccess = app?.services?.fileAccess;
   const titleId = useId();
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const manuallyPlaced = useRef(false);
   const [layout, setLayout] = useState<PreviewLayout | null>(null);
   const layoutRef = useRef(layout);
-  const frameRef = useRef<HTMLIFrameElement>(null);
-  const requestId = useRef(0);
-  const [modelUrl, setModelUrl] = useState('');
-  const [ready, setReady] = useState(false);
-  const [replay, setReplay] = useState(0);
-  const [frameVersion, setFrameVersion] = useState(0);
-  const [status, setStatus] = useState<'loading' | 'playing' | 'error'>('loading');
-  const [error, setError] = useState('');
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -103,59 +92,19 @@ export function Live2DResourcePreview({ modelPath, kind, resourceKey, playbackId
   useResourcePreviewMotion(panelRef, open, layout !== null, onExited);
 
   useEffect(() => {
-    let cancelled = false;
-    const resolve = async () => {
-      const path = projectResources?.getCurrentProject()
-        ? await projectResources.resolveForRead(modelPath)
-        : fileAccess ? (await fileAccess.readAsset(modelPath)).path : modelPath;
-      return path.startsWith('asset://') ? path : encodeURI(`asset://localhost/${path.replace(/\\/g, '/')}`);
-    };
-    void resolve().then((url) => { if (!cancelled) setModelUrl(url); }, (cause: unknown) => {
-      if (cancelled) return;
-      setError(cause instanceof Error ? cause.message : '模型文件无法读取，请检查模型路径。');
-      setStatus('error');
-    });
-    return () => { cancelled = true; };
-  }, [modelPath, projectResources, fileAccess, frameVersion]);
-
-  useEffect(() => {
     if (!open) return;
     const dismiss = () => onCloseRef.current();
     dismissActivePreview?.();
     dismissActivePreview = dismiss;
-    const receive = (event: MessageEvent<unknown>) => {
-      if (event.source !== frameRef.current?.contentWindow || !isPreviewResponse(event.data)) return;
-      const message = event.data;
-      if (message.type === 'live2d-preview:ready') { setReady(true); return; }
-      if (message.type === 'live2d-preview:close') { onCloseRef.current(); return; }
-      if (message.requestId !== requestId.current) return;
-      if (message.type === 'live2d-preview:error') { setError(message.message); setStatus('error'); }
-      else setStatus('playing');
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCloseRef.current();
-    };
-    window.addEventListener('message', receive);
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss(); };
     document.addEventListener('keydown', escape);
     return () => {
       if (dismissActivePreview === dismiss) dismissActivePreview = null;
-      window.removeEventListener('message', receive);
       document.removeEventListener('keydown', escape);
     };
   }, [open]);
 
-  useEffect(() => {
-    if (!open || !ready || !modelUrl) return;
-    const request: PreviewRequest = {
-      type: 'live2d-preview:play', requestId: ++requestId.current, modelUrl, kind, key: resourceKey,
-    };
-    setStatus('loading');
-    frameRef.current?.contentWindow?.postMessage(request, '*');
-  }, [open, ready, modelUrl, kind, resourceKey, playbackId, replay]);
-
   const title = kind === 'motion' ? '动作预览' : '表情预览';
-  const frameUrl = new URL('live2d-preview.html', window.location.href);
-  if (window.aeonStageryAPI) frameUrl.searchParams.set('runtimeHost', 'desktop');
   const style: CSSProperties & Record<`--preview-${string}`, string> = {
     left: layout?.left, top: layout?.top, width: layout?.width, height: layout?.height,
     visibility: layout ? undefined : 'hidden',
@@ -192,25 +141,8 @@ export function Live2DResourcePreview({ modelPath, kind, resourceKey, playbackId
           <IconX width={14} height={14} />
         </button>
       </header>
-      <div className="live2d-resource-preview__viewport" aria-busy={status === 'loading'}>
-        {modelUrl && <iframe key={frameVersion} ref={frameRef} src={frameUrl.href}
-          title={`${title}模型`} onLoad={() => setReady(true)} />}
-        {status === 'loading' && <div className="live2d-resource-preview__status" role="status">正在加载预览…</div>}
-        {status === 'error' && <div className="live2d-resource-preview__status" role="alert">{error}</div>}
-      </div>
-      <footer className="live2d-resource-preview__footer">
-        <span title={resourceKey}>{resourceKey}</span>
-        <button type="button" className="btn" onClick={() => {
-          if (status === 'error') {
-            setReady(false);
-            setModelUrl('');
-            setStatus('loading');
-            setFrameVersion((value) => value + 1);
-          } else setReplay((value) => value + 1);
-        }} disabled={!open || status === 'loading'}>
-          <IconRefresh width={12} height={12} />{status === 'error' ? '重试' : '重播'}
-        </button>
-      </footer>
+      <Live2DPreviewViewport modelPath={modelPath} kind={kind} resourceKey={resourceKey} resource={resource}
+        playbackId={playbackId} open={open} onClose={onClose} />
     </section>, document.body,
   );
 }

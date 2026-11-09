@@ -1,4 +1,3 @@
-import { PerformanceAnnotationEditor } from './PerformanceAnnotationEditor';
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { PerformanceProfileCharacterV1, PerformanceProfileSourceV1, SceneCharacterIdentity } from '../../services/ai-authoring/performance';
 import type {
@@ -95,7 +94,6 @@ export function TemplatePerformanceProfileEditor({
   const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const editorId = useId();
-  const [annotationDirty, setAnnotationDirty] = useState(false);
 
   const selectedTarget = targets.find((target) => getPerformanceProfileTargetIdentity(target) === selectedIdentity);
   const draft = session?.draft ?? null;
@@ -144,8 +142,8 @@ export function TemplatePerformanceProfileEditor({
   const selectedMatch = characterMatches.get(selectedCharacter?.id.trim() ?? '') ?? UNMATCHED_TEMPLATE_CHARACTER;
 
   useEffect(() => {
-    onDirtyChange?.(dirty || annotationDirty);
-  }, [dirty, annotationDirty, onDirtyChange]);
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => {
     if (dirty) return;
@@ -555,7 +553,7 @@ export function TemplatePerformanceProfileEditor({
           <button className="btn btn--primary" type="button" onClick={createTemplate}><IconPlus width={14} height={14} /> 新建模板</button>
         </div>
       )}
-      <PerformanceAnnotationEditor service={service} revision={revision} onDirtyChange={setAnnotationDirty} />
+
     </section>
   );
 }

@@ -17,8 +17,8 @@ window.addEventListener('message', (event: MessageEvent<unknown>) => {
     modelUrl = request.modelUrl;
     preview = new Live2DPerformancePreview(document.body, modelUrl);
   }
-  void preview.play(request.kind, request.key).then(
-    () => reply({ type: 'live2d-preview:played', requestId: request.requestId }),
+  void preview.play(request.kind, request.key, request.resource).then(
+    compatibility => reply({ type: 'live2d-preview:played', requestId: request.requestId, compatibility }),
     (error: unknown) => reply({ type: 'live2d-preview:error', requestId: request.requestId,
       message: error instanceof Error ? error.message : '预览失败，请重试。' }),
   );

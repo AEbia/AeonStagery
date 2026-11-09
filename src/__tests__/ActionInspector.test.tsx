@@ -196,12 +196,12 @@ describe('ActionInspector', () => {
       deleteAction={vi.fn()} onClose={vi.fn()}
     />);
     fireEvent.click(screen.getByTestId(`action-param-${kind}`));
-    await screen.findByRole('option', { name: `${kind}-0` });
-    expect(view.baseElement.querySelectorAll('.searchable-option').length).toBeLessThanOrEqual(40);
-    const search = screen.getByRole('searchbox');
-    fireEvent.keyDown(search, { key: 'End' });
-    expect(screen.getByRole('option', { name: `${kind}-999` })).toBeTruthy();
-    fireEvent.keyDown(search, { key: 'Enter' });
+    await screen.findByRole('button', { name: `${kind}-0` });
+    expect(view.baseElement.querySelectorAll('[data-resource-row]').length).toBeLessThanOrEqual(40);
+    fireEvent.click(screen.getByRole('combobox', { name: '名称区段' }));
+    fireEvent.click(screen.getByRole('option', { name: `${kind}-990 — ${kind}-999` }));
+    expect(screen.getByRole('button', { name: `${kind}-999` })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: `${kind}-999` }));
     await waitFor(() => expect(replaceSourceParams).toHaveBeenCalledWith('performance', {
       target: 'sakiko', motion: kind === 'motion' ? { kind: 'resource', key: 'motion-999' } : '',
       expression: kind === 'expression' ? 'expression-999' : '',
@@ -236,7 +236,7 @@ describe('ActionInspector', () => {
     };
     const view = render(inspector());
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    const option = await screen.findByRole('option', { name: 'idle' });
+    const option = await screen.findByRole('button', { name: 'idle' });
     let complete!: (data: { motions: string[]; expressions: string[] }) => void;
     const pendingRead = new Promise<{ motions: string[]; expressions: string[] }>(resolve => { complete = resolve; });
     testState.readModel.mockReturnValueOnce(pendingRead);
@@ -885,8 +885,8 @@ describe('ActionInspector', () => {
     await waitFor(() => expect(screen.getByTestId('action-param-motion')).toBeTruthy());
     fireEvent.click(screen.getByTestId('action-param-motion'));
 
-    fireEvent.mouseEnter(await screen.findByRole('option', { name: 'wave' }));
-    fireEvent.mouseLeave(screen.getByRole('listbox', { name: '可选项' }));
+    fireEvent.mouseEnter(await screen.findByRole('button', { name: 'wave' }));
+    fireEvent.mouseLeave(screen.getByRole('group', { name: '可选项' }));
 
     expect(testState.characterAdapter.playMotion).not.toHaveBeenCalled();
   });
@@ -902,7 +902,7 @@ describe('ActionInspector', () => {
     const frame = await screen.findByTitle('动作预览模型');
     expect(testState.characterAdapter.playMotion).not.toHaveBeenCalled();
 
-    fireEvent.mouseLeave(screen.getByRole('listbox', { name: '可选项' }));
+    fireEvent.mouseLeave(screen.getByRole('group', { name: '可选项' }));
     expect(screen.getByTitle('动作预览模型')).toBe(frame);
     expect(testState.characterAdapter.playMotion).not.toHaveBeenCalled();
   });
@@ -918,7 +918,7 @@ describe('ActionInspector', () => {
     fireEvent.click(await screen.findByRole('button', { name: '预览 wave' }));
     await screen.findByTitle('动作预览模型');
 
-    fireEvent.mouseLeave(screen.getByRole('listbox', { name: '可选项' }));
+    fireEvent.mouseLeave(screen.getByRole('group', { name: '可选项' }));
     fireEvent.click(screen.getByRole('button', { name: '关闭角色预览' }));
     await waitFor(() => expect(screen.queryByTitle('动作预览模型')).toBeNull());
     expect(testState.characterAdapter.stopAllMotions).not.toHaveBeenCalled();

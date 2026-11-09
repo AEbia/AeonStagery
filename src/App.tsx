@@ -50,6 +50,7 @@ import { ProjectSettingsDialog } from './ui/ProjectSettingsDialog';
 import { FirstLessonController } from './ui/onboarding/FirstLessonController';
 import { TemplatePackageSelector } from './ui/templates/TemplateCapabilityConfig';
 import { TemplateProjectConfigDialog } from './ui/templates/TemplateProjectConfigDialog';
+import { PerformanceAnnotationEditor } from './ui/templates/PerformanceAnnotationEditor';
 import { TemplatePerformanceProfileEditor } from './ui/templates/TemplatePerformanceProfileEditor';
 import { WebGalRegenerateDialog } from './ui/WebGalRegenerateDialog';
 import { Live2DRuntimeMissingDialog } from './ui/live2d/Live2DRuntimeMissingDialog';
@@ -134,6 +135,9 @@ function AppContent({ contextValue, sessionBindings }: {
     showLive2DRuntimeDialog, setShowLive2DRuntimeDialog, live2DRuntimeReport,
     setIsPerformanceProfileEditorDirty, handleCloseSettings, handleRestartApp,
   } = useAppDialogs();
+  const [profileEditorDirty, setProfileEditorDirty] = useState(false);
+  const [annotationEditorDirty, setAnnotationEditorDirty] = useState(false);
+  useEffect(() => { setIsPerformanceProfileEditorDirty(profileEditorDirty || annotationEditorDirty); }, [profileEditorDirty, annotationEditorDirty, setIsPerformanceProfileEditorDirty]);
   const project = useAppProjectWorkspace(contextValue, hasLoadedScene);
   const { setIsCollaborationJoinHomeLocked } = project;
   const {
@@ -740,7 +744,12 @@ function AppContent({ contextValue, sessionBindings }: {
                   enabledTemplateIds={currentProject
                     ? currentProject.metadata.templates?.enabledTemplateIds ?? []
                     : undefined}
-                  onDirtyChange={setIsPerformanceProfileEditorDirty}
+                  onDirtyChange={setProfileEditorDirty}
+                />
+                <PerformanceAnnotationEditor
+                  service={contextValue.services.templatePerformanceProfiles}
+                  revision={templatePackageRevision}
+                  onDirtyChange={setAnnotationEditorDirty}
                 />
               </div>
             )}

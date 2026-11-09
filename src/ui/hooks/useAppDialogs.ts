@@ -123,7 +123,7 @@ export function useAppDialogs() {
 
   const handleCloseSettings = useCallback(() => {
     if (!isSettingsOpen || isSettingsClosing) return;
-    if (isPerformanceProfileEditorDirty && !window.confirm('AI 表演模板有未保存修改。仍要关闭设置并丢弃这些修改吗？')) return;
+    if (isPerformanceProfileEditorDirty && !window.confirm('项目模板或资源说明有未保存修改。仍要关闭设置并丢弃这些修改吗？')) return;
     setIsSettingsClosing(true);
     settingsCloseTimerRef.current = window.setTimeout(() => {
       setIsSettingsOpen(false);

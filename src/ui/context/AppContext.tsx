@@ -64,6 +64,7 @@ interface AppContextValue {
     projectResources?: ProjectResourceService;
     resourceAuthoring?: ResourceAuthoringService;
     performancePackages?: PerformancePackageService;
+    getPerformanceReports?: () => readonly import('../../engine/runtime/Live2DRuntimeContracts').PreparedPerformance[];
     templateResourceFiles?: TemplateResourceFileService;
     libraryRoots?: ILibraryRoots;
     libraryCatalog?: LibraryCatalog;

@@ -8,7 +8,8 @@ export const SETTINGS_CATEGORIES = [
   { id: 'ai', group: '功能服务', label: 'AI 服务', icon: 'sparkles', description: '模型、连接、并发与访问密钥', scope: '本机 AI 服务 · 密钥需单独保存', keywords: 'api 模型 大模型 铺戏 agent 项目助手 endpoint base url' },
   { id: 'voice', group: '功能服务', label: '配音服务', icon: 'volume', description: 'GPT-SoVITS、模型与参考音频目录', scope: '本机语音服务 · 配置即时保存，连接和启停手动执行', keywords: '语音 音色 声音 gpt sovits 克隆 参考音频' },
   { id: 'resources', group: '项目与素材', label: '素材与路径', icon: 'folder', description: '项目位置与本机外部素材库', scope: '项目位置只读 · 外部素材库路径保存在本机', keywords: '资源 文件 目录 短资源名 mount 模型 背景 motion expression' },
-  { id: 'templates', group: '项目与素材', label: '项目模板', icon: 'folder', description: '模板包与角色导入', scope: '项目配置 · 点击保存后生效', keywords: '预设 包 服装 角色' },
+  { id: 'live2d-resources', group: '项目与素材', label: 'Live2D动作资源', icon: 'activity', description: '浏览动作包与项目模型，填写说明并收录动作', scope: '动作库中的动作按包保存 · 说明自动保存', keywords: 'live2d 动作 表情 motion expression 包 说明 标注 兼容 参数' },
+  { id: 'templates', group: '项目与素材', label: '项目模板', icon: 'folder', description: '模板包与角色导入', scope: '项目配置 · 点击保存后生效', keywords: '预设 包 服装 角色 表演 说明 文档 标注' },
   { id: 'collaboration', group: '项目与素材', label: '协作数据', icon: 'activity', description: '本机协作服务的历史房间与存储', scope: '本机协作数据 · 清理前需要确认', keywords: '服务器 多人 房间 历史 缓存 清理' },
   { id: 'about', group: '应用', label: '关于', icon: 'info', description: '版本、更新与重置', scope: '当前应用', keywords: '版本 更新 重置' },
 ] as const;

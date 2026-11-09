@@ -21,16 +21,9 @@ vi.mock('../ui/context/AppContext', () => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); host.count = 1; });
 
 it.each((['motion', 'expression'] as const).flatMap(kind =>
-  (['scroll', 'search', 'keyboard'] as const).map(method => ({ kind, method })),
+  (['range', 'search', 'keyboard'] as const).map(method => ({ kind, method })),
 ))('opens a large $kind catalog and selects its last resource by $method', async ({ kind, method }) => {
   host.count = 1000;
-  if (method === 'scroll' || method === 'keyboard') {
-    // Long labels and descriptions produce rows of different measured heights.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const index = this.dataset.optionIndex;
-      return new DOMRect(0, 0, 240, index === undefined ? 32 : Number(index) % 2 ? 128 : 84);
-    });
-  }
   const context = new PerformanceSceneContext({ schemaVersion: 5, sceneId: 'selector',
     meta: { title: 'Selector', characters: [{ id: 'hero', name: 'Hero', model: '/models/hero.model3.json' }] },
     statements: [{ id: 'perform', time: 0, type: 'characterPerformance', params: { target: 'hero', motion: '' } }],
@@ -44,31 +37,32 @@ it.each((['motion', 'expression'] as const).flatMap(kind =>
   render(<Picker />);
   await waitFor(() => expect(screen.getByRole('combobox').textContent).not.toContain('加载中'));
   await act(async () => { fireEvent.click(screen.getByRole('combobox')); });
-  expect(document.querySelectorAll('.searchable-option').length).toBeLessThanOrEqual(40);
+  expect(document.querySelectorAll('[data-resource-row]').length).toBeLessThanOrEqual(40);
   const prefix = kind === 'motion' ? 'wave' : 'smile';
-  await screen.findByRole('option', { name: prefix });
+  await screen.findByRole('button', { name: prefix });
   expect(host.readFile).toHaveBeenCalledTimes(2);
   const key = `${prefix}999`;
   const search = screen.getByRole('searchbox');
-  if (method === 'keyboard') {
-    const list = screen.getByRole('listbox', { name: '可选项' });
-    Object.defineProperty(list, 'clientHeight', { configurable: true, value: 180 });
-    fireEvent.keyDown(search, { key: 'End' });
-    const last = screen.getByRole('option', { name: key });
-    expect(search.getAttribute('aria-activedescendant')).toBe(last.id);
-    const row = last.closest<HTMLElement>('.searchable-option')!;
-    expect(list.scrollTop + list.clientHeight).toBeGreaterThanOrEqual(Number.parseFloat(row.style.top) + row.getBoundingClientRect().height);
-    fireEvent.keyDown(search, { key: 'Enter' });
-  } else {
-    if (method === 'scroll') {
-      fireEvent.scroll(screen.getByRole('listbox', { name: '可选项' }), { target: { scrollTop: 1_000_000 } });
-      fireEvent.click(screen.getByRole('button', { name: `预览 ${key}` }));
-      await screen.findByTitle(kind === 'motion' ? '动作预览模型' : '表情预览模型');
-      expect(onChange).not.toHaveBeenCalled();
-    } else fireEvent.change(search, { target: { value: key } });
-    expect(document.querySelectorAll('.searchable-option').length).toBeLessThanOrEqual(40);
-    expect(host.readFile).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole('option', { name: key }));
+  if (method === 'search') fireEvent.change(search, { target: { value: key } });
+  else {
+    fireEvent.click(screen.getByRole('combobox', { name: '名称区段' }));
+    if (method === 'keyboard') {
+      fireEvent.keyDown(screen.getByRole('combobox', { name: '名称区段' }), { key: 'Escape' });
+      expect(screen.getByRole('combobox', { name: '名称区段' }).getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(screen.getByRole('combobox', { name: '名称区段' }));
+    }
+    const option = screen.getByRole('option', { name: `${prefix}990 — ${prefix}999` });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
   }
+  expect(document.querySelectorAll('[data-resource-row]').length).toBeLessThanOrEqual(18);
+  expect(host.readFile).toHaveBeenCalledTimes(2);
+  if (method === 'keyboard') {
+    const previous = screen.getByRole('button', { name: `${prefix}998` });
+    previous.focus();
+    fireEvent.keyDown(previous, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: key }));
+    fireEvent.click(document.activeElement!);
+  } else fireEvent.click(screen.getByRole('button', { name: key }));
   await waitFor(() => expect(onChange).toHaveBeenCalledWith(key));
 });

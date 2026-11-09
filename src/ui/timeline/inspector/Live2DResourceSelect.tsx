@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SearchableSelect, type SearchableSelectProps } from '../../SearchableSelect';
-import { Live2DResourcePreview } from '../../live2d/Live2DResourcePreview';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { SearchableSelectProps } from '../../SearchableSelect';
 import type { Live2DPerformanceKind } from '../../../engine/runtime/Live2DRuntimeContracts';
 import type { InspectorPerformanceCatalog } from './useModelData';
+import { PerformanceBrowser } from '../../live2d/PerformanceBrowser';
+import { performanceItems, leafName, type PerformanceItem } from '../../live2d/performanceBrowserModel';
+import { PerformancePreviewHost } from '../../live2d/PerformancePreviewHost';
+import { useOutsidePointerDown } from '../../hooks/useOutsidePointerDown';
+import { IconChevronDown, IconX } from '../../icons';
 
 export function resolveCharacterModelHints(
   charId: string | undefined,
@@ -37,95 +42,78 @@ interface Live2DResourceSelectProps extends Omit<SearchableSelectProps, 'onPrevi
 }
 
 export function Live2DResourceSelect({ charId, character, modelPath, kind, performanceCatalog, ...props }: Live2DResourceSelectProps) {
-  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const model = modelPath || character?.model || '';
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [preview, setPreview] = useState<{ item: PerformanceItem; play: boolean; id: number } | null>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const attempt = useRef(0);
   const onChangeRef = useRef(props.onChange);
   onChangeRef.current = props.onChange;
-  const selectionAttempt = useRef(0);
-  const invalidateSelection = useCallback(() => { selectionAttempt.current++; }, []);
-  const [preview, setPreview] = useState<{ key: string; modelPath: string; playbackId: number } | null>(null);
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const pickerRef = useRef<HTMLDivElement>(null);
-  const previewRef = useRef<HTMLElement>(null);
-  const overlayRef = useRef<HTMLDivElement | null>(null);
-  const setOverlayElement = useCallback((element: HTMLDivElement | null) => {
-    overlayRef.current = element;
-  }, []);
-  const previewModelPath = modelPath || character?.model;
-  useEffect(() => {
-    setPreview(null); setPreviewOpen(false); setSelectionError(null);
-    invalidateSelection();
-    return invalidateSelection;
-  }, [previewModelPath, kind, charId, invalidateSelection]);
-  const closePreview = () => {
-    setPreviewOpen(false);
-    if (previewRef.current?.contains(document.activeElement)) {
-      pickerRef.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus({ preventScroll: true });
-    }
+  const id = useId();
+  const [position, setPosition] = useState({ left: 0, top: 0, maxHeight: 500, width: 360 });
+  const close = () => { attempt.current++; setOpen(false); setPreviewOpen(false); setPending(false); props.onOpenChange?.(false); };
+  useOutsidePointerDown(anchorRef, close, [overlayRef, panelRef, ...(props.additionalInsideRefs ?? [])]);
+  useEffect(() => { attempt.current++; setPreview(null); setPreviewOpen(false); setPending(false); setError(''); return () => { attempt.current++; }; }, [model, kind, charId]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const update = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = Math.min(360, window.innerWidth - 16);
+      const top = rect.bottom + 4 + 440 <= window.innerHeight ? rect.bottom + 4 : Math.max(8, rect.top - 500);
+      const next = { width, left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)), top, maxHeight: window.innerHeight - top - 8 };
+      setPosition(current => current.width === next.width && current.left === next.left && current.top === next.top && current.maxHeight === next.maxHeight ? current : next);
+    };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && !event.target.contains(anchorRef.current)) return;
+      update();
+    };
+    update(); window.addEventListener('resize', update); window.addEventListener('scroll', onScroll, true);
+    overlayRef.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+    return () => { window.removeEventListener('resize', update); window.removeEventListener('scroll', onScroll, true); };
+  }, [open]);
+  const hints = resolveCharacterModelHints(charId, character, model);
+  const items = useMemo(() => performanceCatalog.snapshot ? performanceItems(performanceCatalog.snapshot, model, hints.preferredGroup, false, character?.name).filter(item => item.kind === kind) : [], [performanceCatalog.snapshot, model, hints.preferredGroup, kind, character?.name]);
+  const closePreview = () => { setPreviewOpen(false); if (panelRef.current?.contains(document.activeElement)) triggerRef.current?.focus(); };
+  const choose = async (item: PerformanceItem) => {
+    const request = ++attempt.current;
+    setPending(true); setError('');
+    try {
+      const result = await performanceCatalog.select(kind, item.key);
+      if (request !== attempt.current) return;
+      if (!result.ok) { setError('此资源已不可用。请关闭后重新选择，或在设置的 Live2D动作资源页查看问题。'); return; }
+      onChangeRef.current(result.kind === 'motion' ? result.value.key : result.value); close(); triggerRef.current?.focus();
+    } catch (cause) { if (request === attempt.current) setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { if (request === attempt.current) setPending(false); }
   };
-  const hints = resolveCharacterModelHints(charId, character, modelPath);
-  const { snapshot, loading, refresh, select } = performanceCatalog;
-  const options = useMemo(() => (snapshot?.entries ?? []).filter(entry => entry.identity.kind === kind && entry.status === 'selectable').map(entry => ({
-    value: entry.identity.key, label: entry.identity.key, primaryGroup: '模型资源', preserveLabel: true,
-    description: [
-      ...entry.annotations.filter(annotation => annotation.annotationId || annotation.characterId === charId).flatMap(annotation => annotation.description ? [annotation.description] : []),
-      `模型：${entry.identity.model}`,
-    ].join(' · '),
-  })), [snapshot, kind, charId]);
-  const statusText = loading ? '正在读取模型资源…' : !snapshot ? '资源读取服务不可用。' : snapshot.status === 'failed'
-    ? '模型资源读取失败。修复文件后重试。' : snapshot.status === 'unconfigured' ? '角色未配置模型。'
-      : snapshot.status === 'target-mismatch' ? '当前位置未绑定有效角色。'
-        : snapshot.entries.some(entry => entry.identity.kind === kind && entry.status === 'unsupported') && !options.length
-          ? '当前创作链路不支持选择此模型成员的资源。' : !options.length ? '模型已读取，未声明此类资源。' : null;
-  return (
-    <div ref={pickerRef} className="live2d-resource-select">
-      <SearchableSelect
-        {...props}
-        {...hints}
-        options={options}
-        loading={loading}
-        header={character ? `角色: ${character.name || character.id}` : undefined}
-        footer={<>
-          {(statusText || selectionError) && <div role="status">{selectionError || statusText}</div>}
-          {snapshot?.diagnostics.filter(diagnostic => diagnostic.characterId === charId).map((diagnostic, index) => <div key={index}>{diagnostic.message}</div>)}
-          <button type="button" className="btn" disabled={loading} onClick={() => { setSelectionError(null); refresh(); }}>重新读取资源</button>
-        </>}
-        onOverlayElementChange={setOverlayElement}
-        additionalInsideRefs={[...(props.additionalInsideRefs ?? []), previewRef]}
-        onOpenChange={(open) => {
-          if (!open) closePreview();
-          else { setSelectionError(null); refresh(); }
-          props.onOpenChange?.(open);
-        }}
-        onChange={(value) => {
-          const attempt = ++selectionAttempt.current;
-          closePreview();
-          if (!value) { props.onChange(value); return; }
-          void select(kind, value).then(result => {
-            if (attempt !== selectionAttempt.current) return;
-            if (result.ok) {
-              setSelectionError(null);
-              onChangeRef.current(result.kind === 'motion' ? result.value.key : result.value);
-            } else {
-              const messages = { failed: '模型资源读取失败，请重新读取后选择。', unconfigured: '角色未配置模型。',
-                'target-mismatch': '角色或模型已变更，请重新选择。', unsupported: '当前创作链路不支持选择此资源。',
-                'resource-not-found': '模型中已没有此资源，请重新读取后选择。' };
-              setSelectionError(messages[result.reason]);
-            }
-          });
-        }}
-        onPreview={previewModelPath ? (key) => {
-          setPreviewOpen(true);
-          setPreview((previous) => ({
-            key, modelPath: previewModelPath, playbackId: (previous?.playbackId ?? 0) + 1,
-          }));
-        } : undefined}
-      />
-      {selectionError && <div role="alert">{selectionError}</div>}
-      {preview && preview.modelPath === previewModelPath && <Live2DResourcePreview
-        key={preview.modelPath} modelPath={preview.modelPath} kind={kind} resourceKey={preview.key} playbackId={preview.playbackId}
-        anchorRef={pickerRef} overlayRef={overlayRef} panelRef={previewRef} open={previewOpen}
-        characterName={character?.name || charId} onClose={closePreview} onExited={() => setPreview(null)}
-      />}
+  return <div ref={anchorRef} className="live2d-resource-select">
+    {props.label && <label id={`${id}-label`}>{props.label}</label>}
+    <div className="performance-picker__field"><button ref={triggerRef} type="button" className="btn performance-picker__trigger" role="combobox" aria-expanded={open} aria-controls={open ? id : undefined}
+      aria-haspopup="dialog" aria-labelledby={props.label ? `${id}-label` : undefined} data-testid={props.dataTestId}
+      onClick={() => { if (open) close(); else { setOpen(true); setError(''); performanceCatalog.refresh(); props.onOpenChange?.(true); } }}>
+      <span>{props.triggerLabel || leafName(props.value) || props.placeholder || '选择资源'}</span><IconChevronDown width={14} height={14} />
+    </button>
+    {props.clearable && props.value && <button type="button" className="btn btn--icon" aria-label={`清除${props.label || '选择'}`} onClick={() => { close(); props.onChange(''); }}><IconX width={14} height={14} /></button>}
     </div>
-  );
+    {open && createPortal(<div ref={element => { overlayRef.current = element; props.onOverlayElementChange?.(element); }} id={id} role="dialog" aria-label={kind === 'motion' ? '选择动作' : '选择表情'} className="performance-picker" style={{ position: 'fixed', ...position }}
+      onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); close(); triggerRef.current?.focus(); } }}>
+      <strong>{character?.name || charId || '角色'} · {kind === 'motion' ? '动作' : '表情'}</strong>
+      {props.clearable && <button type="button" className="btn" onClick={() => { props.onChange(''); close(); }}>{props.clearLabel || '清除'}</button>}
+      {performanceCatalog.loading ? <p role="status">正在读取资源…</p> : <fieldset disabled={pending} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <PerformanceBrowser items={items} value={props.value} onSelect={item => void choose(item)}
+          onPreview={model ? item => { setPreviewOpen(true); setPreview(previous => ({ item, play: true, id: (previous?.id ?? 0) + 1 })); } : undefined}
+          onDetails={item => { setPreviewOpen(true); setPreview(previous => ({ item, play: false, id: (previous?.id ?? 0) + 1 })); }} />
+      </fieldset>}
+      {error && <p role="alert">{error}</p>}
+      {performanceCatalog.snapshot?.status === 'failed' && <p role="alert">模型读取失败。请在 Live2D动作资源页检查文件路径。</p>}
+
+    </div>, document.body)}
+      {preview && <PerformancePreviewHost detailsInOverlay item={preview.item} playbackId={preview.id} play={preview.play} open={previewOpen} anchorRef={anchorRef} overlayRef={overlayRef} panelRef={panelRef} onClose={closePreview} onExited={() => { if (!previewOpen) setPreview(null); }} />}
+  </div>;
 }

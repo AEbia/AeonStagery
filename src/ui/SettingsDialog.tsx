@@ -1,3 +1,5 @@
+import { PerformanceResourcesSettings } from './live2d/PerformanceResourcesSettings';
+import { SettingsSection as Section, SettingsItem as SettingItem, SettingsSegmentedControl as SegmentedControl, SettingsTextInput as TextInput } from './settings/SettingsControls';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   IconX,
@@ -70,7 +72,15 @@ function getProjectVoiceGenerationConfiguration(project: ProjectState | null): P
 }
 
 export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'general', onClose, directoryPicker, templateContent }: SettingsDialogProps) => {
-  const dialogRef = useModalDialog(onClose, isOpen);
+  const [performanceVisited, setPerformanceVisited] = useState(initialTab === 'live2d-resources');
+  useEffect(() => { if (!isOpen) setPerformanceVisited(false); }, [isOpen]);
+  const [performanceDirty, setPerformanceDirty] = useState(false);
+  useEffect(() => { if (!isOpen) setPerformanceDirty(false); }, [isOpen]);
+  const closeSettings = () => {
+    if (performanceDirty && !window.confirm('动作资源说明有未保存修改。关闭设置会丢弃修改，是否继续？')) return;
+    onClose();
+  };
+  const dialogRef = useModalDialog(closeSettings, isOpen);
   const tabIdPrefix = React.useId();
   const { settings, setSetting } = useSettings();
   const app = useOptionalApp();
@@ -214,6 +224,7 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
   };
 
   const tabs = findSettingsCategories(searchQuery);
+  useEffect(() => { if (isOpen && activeTab === 'live2d-resources') setPerformanceVisited(true); }, [activeTab, isOpen]);
   const activeCategory = SETTINGS_CATEGORIES.find(category => category.id === activeTab)!;
   const categoryIcons = { settings: IconSettings, activity: IconActivity, sparkles: IconSparkles, volume: IconVolume2, folder: IconFolder, info: IconInfo, dialogue: IconDialogue };
   const handleSearch = (query: string) => {
@@ -248,7 +259,7 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
   return (
     <div
       className={`dialog-overlay${stateClass}`}
-      onClick={onClose}
+      onClick={closeSettings}
     >
       <div
         ref={dialogRef}
@@ -308,7 +319,7 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
               </h3>
               <p className="settings-dialog__scope">{tabs.length ? activeCategory.description : '按功能名称查找设置分类'}</p>
             </div>
-            <button type="button" className="btn btn--icon settings-dialog__close" onClick={onClose} aria-label="关闭设置">
+            <button type="button" className="btn btn--icon settings-dialog__close" onClick={closeSettings} aria-label="关闭设置">
               <IconX width={18} height={18} />
             </button>
           </header>
@@ -318,12 +329,15 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
             role="tabpanel"
             aria-labelledby={`${tabIdPrefix}-${activeTab}-tab`}
             tabIndex={0}
-            className="settings-dialog__content"
+            className={`settings-dialog__content${activeTab === 'live2d-resources' ? ' settings-dialog__content--performance' : ''}`}
             hidden={tabs.length === 0}
           >
             <div className="settings-navigation__scope">{activeCategory.scope}{activeTab === 'templates' && (' · ' + (currentProject?.metadata.name ?? '未打开项目'))}</div>
             <div hidden={activeTab !== 'templates'}>
               {templateContent ?? <p>打开项目后可配置模板包与默认预设。</p>}
+            </div>
+            <div className="settings-dialog__performance-panel" hidden={activeTab !== 'live2d-resources'}>
+              {isOpen && performanceVisited && <PerformanceResourcesSettings active={activeTab === 'live2d-resources'} onDirtyChange={setPerformanceDirty} />}
             </div>
             {activeTab === 'general' && (
               <Section title="基础体验">
@@ -1276,29 +1290,6 @@ function AiProseSettingsSection({
   );
 }
 
-const Section = ({ title, children, last = false }: { title?: string; children: React.ReactNode; last?: boolean }) => (
-  <section className={`settings-dialog__section${last ? ' settings-dialog__section--last' : ''}`}>
-    {title && (
-      <div className="settings-dialog__section-title">
-        {title}
-      </div>
-    )}
-    <div className="settings-dialog__section-body">{children}</div>
-  </section>
-);
-
-const SettingItem = ({ title, description, control }: { title: string; description?: string; control: React.ReactNode }) => (
-  <div className="settings-dialog__setting">
-    <div className="settings-dialog__setting-copy">
-      <div className="settings-dialog__setting-title">
-        <span>{title}</span>
-        {description && <InfoTip content={description} title={title} ariaLabel={`${title}说明`} />}
-      </div>
-    </div>
-    <div className="settings-dialog__setting-control">{control}</div>
-  </div>
-);
-
 const Toggle = ({ label, active, onChange, disabled }: { label: string; active: boolean; onChange: (value: boolean) => void; disabled?: boolean }) => (
   <button
     type="button"
@@ -1355,62 +1346,12 @@ function formatCompactNumber(value: number, maxFractionDigits: number): string {
   });
 }
 
-const SegmentedControl = <T extends string | number | boolean,>({ options, value, onChange, ariaLabel }: { options: { label: string; value: T }[]; value: T; onChange: (value: T) => void; ariaLabel?: string }) => (
-  <div role="group" aria-label={ariaLabel} className="settings-dialog__segmented">
-    {options.map((option) => (
-      <button
-        key={option.label}
-        type="button"
-        onClick={() => onChange(option.value)}
-        aria-pressed={value === option.value}
-        className={`btn settings-dialog__segmented-option${value === option.value ? ' is-active' : ''}`}
-      >
-        {option.label}
-      </button>
-    ))}
-  </div>
-);
-
 const InfoCard = ({ label, value }: { label: string; value: string }) => (
   <div className="settings-dialog__info-card">
     <div className="settings-dialog__info-label">{label}</div>
     <div className="settings-dialog__info-value">{value}</div>
   </div>
 );
-
-interface SettingsTextInputProps {
-  ariaLabel: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  style?: React.CSSProperties;
-  inputStyle?: React.CSSProperties;
-  disabled?: boolean;
-  readOnly?: boolean;
-}
-
-const TextInput = ({ ariaLabel, value, onChange, placeholder, style, inputStyle, disabled, readOnly }: SettingsTextInputProps) => {
-  const [isFocused, setIsFocused] = useState(false);
-  return (
-    <div className="settings-dialog__input-wrap" style={style}>
-      <input
-        type="text"
-        name={ariaLabel}
-        autoComplete="off"
-        aria-label={ariaLabel}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
-        disabled={disabled}
-        readOnly={readOnly}
-        className={`settings-dialog__input${isFocused ? ' is-focused' : ''}`}
-        style={inputStyle}
-      />
-    </div>
-  );
-};
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || '未知错误');

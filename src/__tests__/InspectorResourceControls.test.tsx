@@ -104,9 +104,9 @@ describe('Inspector resource controls', () => {
       params: { mode: 'enter', id: 'hero', model: 'figure/hero/outfit.model.json' } }]);
     const view = render(<CompanionPerformancePickers {...pickerProps(document)} />);
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    await screen.findByRole('button', { name: 'nod' });
     expect(screen.queryByText(/默认模型点头/)).toBeNull();
-    expect(screen.getByText('模型：figure/hero/outfit.model.json')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'nod' }).getAttribute('title')).toBe('mygo/hero/nod');
 
     document.meta.characters![0].model = 'figure/hero/outfit.model.json';
     view.rerender(<CompanionPerformancePickers {...pickerProps(document)} />);
@@ -116,7 +116,7 @@ describe('Inspector resource controls', () => {
     expect(screen.queryByText(/默认模型点头/)).toBeNull();
     act(() => { catalogServices.templatePackages.setPackages([]); });
     await waitFor(() => expect(screen.queryByText(/修改后的点头说明/)).toBeNull());
-    expect(await screen.findByRole('option', { name: 'mygo/hero/nod' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'nod' })).toBeTruthy();
   });
 
   it('retries a failed read, blocks a selection after file failure, and saves resolved resource values through semantic authoring', async () => {
@@ -134,20 +134,22 @@ describe('Inspector resource controls', () => {
     });
     render(<CompanionPerformancePickers {...pickerProps(document)} onChange={onChange} />);
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    await screen.findByText('模型资源读取失败。修复文件后重试。');
-    expect(screen.queryByRole('option', { name: 'mygo/hero/nod' })).toBeNull();
+    await screen.findByText('模型读取失败。请在 Live2D动作资源页检查文件路径。');
+    expect(screen.queryByRole('button', { name: 'nod' })).toBeNull();
     state.adapter.readModel.mockResolvedValue({ motions: ['mygo/hero/nod'], expressions: ['smile'] });
-    fireEvent.click(screen.getByRole('button', { name: '重新读取资源' }));
-    const option = await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    const option = await screen.findByRole('button', { name: 'nod' });
     state.adapter.readModel.mockRejectedValueOnce(new Error('File disappeared'));
     fireEvent.click(option);
     await screen.findByRole('alert');
     expect(onChange).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    fireEvent.click(await screen.findByRole('option', { name: 'mygo/hero/nod' }));
+    fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'nod' }));
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('combobox', { name: '表情' }));
-    fireEvent.click(await screen.findByRole('option', { name: 'smile' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'smile' }));
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
     const saved = sceneDocumentCodec.prepareForSave(document);
     const loaded = sceneDocumentCodec.parseAndValidate(JSON.parse(JSON.stringify(saved)));
@@ -179,7 +181,7 @@ describe('Inspector resource controls', () => {
     await waitFor(() => expect(state.adapter.readModel).toHaveBeenCalledWith('figure/hero/summer.model.json'));
     await waitFor(() => expect(screen.getByRole('combobox', { name: '动作' }).textContent).not.toContain('加载中'));
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    fireEvent.click(await screen.findByRole('button', { name: '预览 mygo/hero/nod' }));
+    fireEvent.click(await screen.findByRole('button', { name: '预览 nod' }));
     const frame = await screen.findByTitle('动作预览模型') as HTMLIFrameElement;
     const preview = vi.spyOn(frame.contentWindow!, 'postMessage');
     fireEvent.load(frame);
@@ -188,10 +190,10 @@ describe('Inspector resource controls', () => {
     }), '*'));
     expect(state.adapter.playMotion).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('option', { name: /mygo\/hero\/nod/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'nod' }));
     await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('motion', { kind: 'resource', key: 'mygo/hero/nod' }));
     fireEvent.click(screen.getByRole('combobox', { name: '表情' }));
-    fireEvent.click(await screen.findByRole('option', { name: 'smile' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'smile' }));
     await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('expression', 'smile'));
   });
 
@@ -208,8 +210,8 @@ describe('Inspector resource controls', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: '动作' }).textContent).not.toContain('加载中'));
     await act(async () => { finishHero({ motions: ['hero_nod'], expressions: [] }); });
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    expect(await screen.findByRole('option', { name: 'side_wave' })).toBeTruthy();
-    expect(screen.queryByRole('option', { name: 'hero_nod' })).toBeNull();
+    expect(await screen.findByRole('button', { name: 'side_wave' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'hero_nod' })).toBeNull();
   });
 
   it('discards a pending selection when the bound speaker changes before validation completes', async () => {
@@ -217,7 +219,7 @@ describe('Inspector resource controls', () => {
     const onChange = vi.fn();
     const view = render(<CompanionPerformancePickers {...pickerProps(document)} onChange={onChange} />);
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    const option = await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    const option = await screen.findByRole('button', { name: 'nod' });
     let complete: ((data: { motions: string[]; expressions: string[] }) => void) | undefined;
     state.adapter.readModel.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     fireEvent.click(option);
@@ -230,12 +232,12 @@ describe('Inspector resource controls', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('keeps refreshed resources available when an older selection finishes validating', async () => {
+  it('cancels a pending selection when the user closes and reopens the picker', async () => {
     const props = pickerProps(companionDocument());
     render(<CompanionPerformancePickers {...props} />);
     const trigger = screen.getByRole('combobox', { name: '动作' });
     fireEvent.click(trigger);
-    const option = await screen.findByRole('option', { name: 'mygo/hero/nod' });
+    const option = await screen.findByRole('button', { name: 'nod' });
     let complete!: (data: { motions: string[]; expressions: string[] }) => void;
     const pendingRead = new Promise<{ motions: string[]; expressions: string[] }>(resolve => { complete = resolve; });
     state.adapter.readModel.mockReturnValueOnce(pendingRead);
@@ -244,13 +246,14 @@ describe('Inspector resource controls', () => {
 
     state.adapter.readModel.mockResolvedValue({ motions: ['mygo/hero/nod', 'new-wave'], expressions: ['smile'] });
     fireEvent.click(trigger);
-    await screen.findByRole('option', { name: 'new-wave' });
+    fireEvent.click(trigger);
+    await screen.findByRole('button', { name: 'new-wave' });
     await act(async () => { complete({ motions: ['mygo/hero/nod'], expressions: ['smile'] }); });
 
-    expect(props.onChange).toHaveBeenCalledExactlyOnceWith('motion', { kind: 'resource', key: 'mygo/hero/nod' });
-    expect(screen.queryByRole('option', { name: 'new-wave' })).not.toBeNull();
+    expect(props.onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'new-wave' })).not.toBeNull();
     expect(trigger.textContent).not.toContain('加载中');
-    expect(screen.getByRole('button', { name: '重新读取资源' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('button', { name: 'new-wave' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('refreshes resources after companion moves, model changes, speaker changes and default model edits', async () => {

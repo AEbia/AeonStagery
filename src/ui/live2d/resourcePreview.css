@@ -78,3 +78,6 @@
 @media (prefers-reduced-motion: reduce) {
   .live2d-resource-preview[data-state="closing"] { opacity: 0; }
 }
+
+.live2d-preview-viewport { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+.live2d-preview-viewport > [role="status"] { margin: 0; padding: 8px 12px; color: var(--warning-text); font-size: 12px; overflow-wrap: anywhere; }

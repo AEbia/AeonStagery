@@ -1,9 +1,8 @@
-import { localModelReadPath } from '../../../services/io/localModelReadPath';
+import { resolveLocalModelReadPath } from '../../../services/io/localModelReadPath';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { SemanticAuthoringLocator } from '../../../api/types/authoring';
 import { Live2DPerformanceCatalog, type PerformanceCatalogQuery, type PerformanceCatalogSnapshot, type PerformanceSelectionResult } from '../../../services/live2d/Live2DPerformanceCatalog';
 import type { PerformanceSceneContext } from '../../../services/live2d/PerformanceSceneContext';
-import { ProjectPathResolver } from '../../../services/io/ProjectPathResolver';
 import { createPerformanceProfileProviderFromTemplatePackages } from '../../../services/template-package/TemplatePerformanceProfileProvider';
 import { useOptionalApp } from '../../context/AppContext';
 
@@ -40,17 +39,14 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
   );
   const fileAccess = services?.fileAccess;
   const resources = services?.projectResources;
+  const packages = services?.performancePackages;
+  const resourceAuthoring = services?.resourceAuthoring;
+  const packageRevision = useSyncExternalStore(listener => packages?.subscribe(listener) ?? (() => {}), () => packages?.getRevision() ?? 0);
   const catalog = useMemo(() => {
     if (!fileAccess) return null;
-    const paths = new ProjectPathResolver();
-    return new Live2DPerformanceCatalog(fileAccess, async reference => {
-      const path = localModelReadPath(reference);
-      if (paths.isAbsolutePath(path) || paths.isUrlLike(path)) return path;
-      return resources?.getCurrentProject()
-        ? resources.resolveForRead(path)
-        : (await fileAccess.readAsset(path)).path;
-    });
-  }, [fileAccess, resources]);
+    return new Live2DPerformanceCatalog(fileAccess, reference => resolveLocalModelReadPath(reference, fileAccess, resources),
+      resourceAuthoring ? include => resourceAuthoring.discoverPerformanceFiles(include) : undefined, packages);
+  }, [fileAccess, resources, resourceAuthoring, packages]);
   const locatorKey = JSON.stringify(locator);
   // Timeline adapters can recreate wrappers on a render. Their canonical
   // binding revision, rather than wrapper identity, controls resource reloads.
@@ -61,13 +57,13 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     if (!bindingRevision || !locatorKey) return null;
     const { context, locator } = positionInput.current;
     return context && locator ? {
-      context, locator,
+      context, locator, includeExternalFiles: true,
       profileProvider: createPerformanceProfileProviderFromTemplatePackages(
         templates?.getPackages() ?? [], project?.metadata.templates?.enabledTemplateIds,
       ),
-      sourceRevision: JSON.stringify([project, rootRevision, templateRevision]),
+      sourceRevision: JSON.stringify([project, rootRevision, templateRevision, packageRevision]),
     } : null;
-  }, [bindingRevision, locatorKey, templates, project, rootRevision, templateRevision]);
+  }, [bindingRevision, locatorKey, templates, project, rootRevision, templateRevision, packageRevision]);
   const [attempt, setAttempt] = useState(0);
   const latestAttempt = useRef(0);
   const [loaded, setLoaded] = useState<{ query: PerformanceCatalogQuery; attempt: number; snapshot: PerformanceCatalogSnapshot } | null>(null);
@@ -86,6 +82,11 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     let cancelled = false;
     if (catalog && query) void catalog.query(query).then(snapshot => {
       if (!cancelled) setLoaded({ query, attempt, snapshot });
+    }).catch((error: unknown) => {
+      if (!cancelled) setLoaded({ query, attempt, snapshot: {
+        status: 'failed', position: query.context.resolve(query.locator), revision: '', entries: [], reads: [], externalFiles: [], externalDiagnostics: [],
+        diagnostics: [{ code: 'profile-model-failed', message: error instanceof Error ? error.message : String(error) }],
+      } });
     });
     return () => { cancelled = true; };
   }, [catalog, query, attempt]);
@@ -96,7 +97,7 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     if (!mounted.current || currentQuery.current !== query) return { ok: false, reason: 'target-mismatch', revision: fresh.revision };
     // The selection can still commit, but a later refresh owns the displayed snapshot.
     if (latestAttempt.current === attempt) setLoaded({ query, attempt, snapshot: fresh });
-    return catalog.resolveSelection(fresh, { kind: 'saved', resourceKind: kind, key });
+    return catalog.resolveAuthoredSelection(fresh, { kind: 'saved', resourceKind: kind, key });
   }, [catalog, query, attempt]);
   const resolved = query?.context.resolve(query.locator);
   return {
