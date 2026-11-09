@@ -3,6 +3,7 @@ import { TemplateAssetResolver } from '../template-package/TemplateAssetResolver
 import { templateMetadataMatchesId } from '../template-package/TemplatePackageManifest';
 import { listResourceFiles } from './ResourceFileScanner';
 import { performanceFileKind } from './PerformanceFileKinds';
+import { isLive2DModelEntryPath } from '../collaboration/assets/Live2DModelEntry';
 import type { IFileAccess } from '../io/IFileAccess';
 import type { ProjectResourceService } from '../io/ProjectResourceService';
 import type { TemplatePackageCatalog } from '../template-package';
@@ -47,6 +48,15 @@ export class ResourceAuthoringService {
     this.indexPromise = null;
   }
 
+  /** All project model files, including models outside the scene and outfit conventions. */
+  async discoverProjectModels(): Promise<{ model: string; name: string }[]> {
+    const project = this.projectResources.getCurrentProject();
+    if (!project) return [];
+    const root = project.metadata.assetRoots.figure;
+    const paths = await listResourceFiles(this.fileAccess, await this.fileAccess.join(project.rootPath, root));
+    return paths.filter(isLive2DModelEntryPath).map(path => ({ model: `${root}/${path}`, name: path }));
+  }
+
   /** Fresh discovery shares generic project/template indexing and the normal mount read resolver. */
   async discoverPerformanceFiles(includeFileMetadata = false): Promise<ExternalPerformanceDiscoveryResult> {
     const project = this.projectResources.getCurrentProject();
@@ -59,13 +69,14 @@ export class ResourceAuthoringService {
         if (key) index.add({ key, namespace: 'project', portablePath: `@mount/${mount.id}/${path}`, source: 'convention' });
       }
     }
-    const templateAssets = new TemplateAssetResolver(this.fileAccess);
-    return discoverExternalPerformanceFiles(index.entries(), this.fileAccess, async candidate => {
-      if (candidate.namespace === 'project') return this.projectResources.resolveForRead(candidate.portablePath);
-      const template = this.templatePackages.getPackages().find(item => templateMetadataMatchesId(item.manifest.template, candidate.namespace));
-      if (!template) throw new Error(`Template is unavailable: ${candidate.namespace}`);
-      return templateAssets.resolveAsset(template, candidate.portablePath);
-    }, includeFileMetadata);
+    return discoverExternalPerformanceFiles(index.entries(), this.fileAccess, candidate => this.resolvePerformanceFile(candidate), includeFileMetadata);
+  }
+
+  async resolvePerformanceFile(candidate: import('./ResourceAuthoringTypes').ResourceCandidate): Promise<string> {
+    if (candidate.namespace === 'project') return this.projectResources.resolveForRead(candidate.portablePath);
+    const template = this.templatePackages.getPackages().find(item => templateMetadataMatchesId(item.manifest.template, candidate.namespace));
+    if (!template) throw new Error(`Template is unavailable: ${candidate.namespace}`);
+    return new TemplateAssetResolver(this.fileAccess).resolveAsset(template, candidate.portablePath);
   }
 
   async resolve(input: string, context: ResourceResolutionContext): Promise<ResourceResolution> {

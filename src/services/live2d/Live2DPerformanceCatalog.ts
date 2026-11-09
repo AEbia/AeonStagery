@@ -46,6 +46,8 @@ export interface PerformanceCatalogQuery {
   /** Project/mount bindings and enabled template order, even when no profile matches. */
   readonly sourceRevision?: string;
   readonly includeFileMetadata?: boolean;
+  /** Show independent files beside the active model without browsing other models. */
+  readonly includeExternalFiles?: boolean;
   readonly annotationSources?: readonly PerformanceAnnotationSource[];
 }
 
@@ -56,6 +58,7 @@ export interface PerformanceCatalogSnapshot {
   readonly entries: readonly PerformanceCatalogEntry[];
   readonly reads: readonly Live2DPerformanceReadResult[];
   readonly externalFiles: readonly ExternalPerformanceCatalogEntry[];
+  readonly modelOwners?: Readonly<Record<string, string>>;
   readonly packageEntries?: readonly PerformancePackageCapability[];
   readonly unresolvedAnnotations?: readonly { readonly annotation: PerformanceAnnotation; readonly source: Omit<PerformanceAnnotationSource, 'document'>; readonly status: 'unresolved' }[];
   readonly externalDiagnostics: ExternalPerformanceDiscoveryResult['diagnostics'];
@@ -221,6 +224,7 @@ export class Live2DPerformanceCatalog {
       }
     }
     const exact = new Map<string, PerformanceCatalogAnnotation[]>();
+    const exactResources = new Map<string, PerformanceAnnotation>();
     for (const source of exactSources) {
       for (const annotation of source.document.annotations) {
         const resource = annotation.resource;
@@ -231,6 +235,7 @@ export class Live2DPerformanceCatalog {
             message: `资源说明保留为草稿，资源尚未解析：${resource.model} · ${resource.key}` });
         }
         const id = annotationKey(annotation.kind, resource);
+        exactResources.set(id, annotation);
         const list = exact.get(id) ?? [];
         list.push({ characterId: '', profileId: source.document.id, annotationId: annotation.id, templateId: source.templateId,
           scope: source.scope, namespace: source.namespace, resourceNamespace: annotation.resourceNamespace, description: annotation.description });
@@ -240,7 +245,11 @@ export class Live2DPerformanceCatalog {
     for (const [id, candidates] of exact) {
       const winning = candidates.some(item => item.scope === 'project') ? candidates.filter(item => item.scope === 'project') : candidates;
       if (new Set(winning.map(item => item.description)).size > 1) {
-        diagnostics.push({ code: 'annotation-conflict', annotations: winning, message: `同级资源说明冲突：${id}` });
+        const annotation = exactResources.get(id)!;
+        const resource = annotation.resource;
+        diagnostics.push({ code: 'annotation-conflict', kind: annotation.kind,
+          ...(resource.kind === 'modelEntry' ? { model: resource.model, key: resource.key } : { key: resource.file }),
+          annotations: winning, message: `同级资源说明冲突：${id}` });
         annotations.set(id, []);
       } else annotations.set(id, winning);
     }
@@ -268,7 +277,7 @@ export class Live2DPerformanceCatalog {
             : !primary || !resource.identity.key.trim() ? 'unsupported' : 'selectable' });
       }
     }
-    const external = input.purpose === 'browse' && this.discoverExternalFiles
+    const external = (input.purpose === 'browse' || input.includeExternalFiles) && this.discoverExternalFiles
       ? await this.discoverExternalFiles(input.includeFileMetadata ?? false) : { entries: [], diagnostics: [] };
     const externalFiles = external.entries.filter(entry => !input.kind || entry.identity.kind === input.kind).map(entry => ({
       ...entry, annotations: annotations.get(annotationKey(entry.identity.kind, { kind: 'externalFile', file: entry.identity.reference })) ?? [],
@@ -332,7 +341,7 @@ export class Live2DPerformanceCatalog {
       result.models.map(model => [model.model, model.resolvedPath, model.composition]),
       result.entries.map(entry => entry.identity)]);
     return immutable({
-      status, position, entries, reads, diagnostics, externalFiles, ...(packageEntries.length ? { packageEntries } : {}), unresolvedAnnotations, externalDiagnostics: external.diagnostics,
+      status, position, entries, reads, diagnostics, externalFiles, modelOwners: packageSession?.state.modelOwners, ...(packageEntries.length ? { packageEntries } : {}), unresolvedAnnotations, externalDiagnostics: external.diagnostics,
       revision: revisionOf([input.sourceRevision, input.locator, input.context.bindingRevision, input.purpose, input.kind,
         external, packageSession?.state, packageSession?.manifests, input.models, input.profileProvider?.version, input.profileProvider?.listProfiles(), exactSources, matches, readRevisions,
         versions.sort((left, right) => left.path.localeCompare(right.path))]),

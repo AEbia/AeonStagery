@@ -45,6 +45,8 @@ export interface PerformancePackageCapability {
   readonly sourceKey: string;
   readonly model: string;
   readonly namespace: string;
+  /** Assigned role, independent of the original SDK key prefix. */
+  readonly owner?: string;
   readonly runtimeFamily?: 'cubism2' | 'cubism3-plus';
   readonly parameterIds?: readonly string[];
   readonly description?: string;
@@ -74,6 +76,15 @@ export interface PerformancePackageReadSession {
 
 /** Creation, project adoption and deterministic short-name lookup share one contract. */
 export class PerformancePackageService {
+  private revision = 0;
+  private listeners = new Set<() => void>();
+  private updateDiagnostics: readonly PerformancePackageDiagnostic[] = [];
+  private refreshFailure: PerformancePackageDiagnostic | null = null;
+  getRevision = () => this.revision;
+  getUpdateDiagnostics = () => this.refreshFailure ? [...this.updateDiagnostics, this.refreshFailure] : this.updateDiagnostics;
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  private publish() { this.revision++; for (const listener of this.listeners) listener(); }
+  private async changed() { this.publish(); await this.options.onChanged?.(); }
   private writes: Promise<unknown> = Promise.resolve();
   constructor(private readonly files: IFileAccess, private readonly options: PackageOptions) {}
 
@@ -84,16 +95,35 @@ export class PerformancePackageService {
     readonly name: string;
     readonly version: string;
     readonly descriptions?: Readonly<Record<string, string>>;
+    /** Explicit collection identity; original declaration keys remain unchanged. */
+    readonly owner?: string;
+    readonly resources?: readonly { readonly kind: PerformanceKind; readonly key: string }[];
   }): Promise<{ readonly manifest: TemplatePackageManifest; readonly diagnostics: readonly PerformancePackageDiagnostic[]; readonly uniqueFiles: number }> {
     packageId(input.id);
+    if (input.owner !== undefined) {
+      try { packagePath(input.owner); } catch { throw new Error('角色名格式有误，请使用完整的角色名称。'); }
+      if (/[@:]/.test(input.owner)) throw new Error('角色名不能包含 @ 或 :。');
+    }
     if (!valid(input.version)) throw new Error('Package version must be a semantic version');
     const reader = new Live2DPerformanceSourceReader(this.files, this.options.resolveForRead);
     const source = await reader.read(input.model);
     if (source.status !== 'ready') throw new Error(source.diagnostics.map(item => item.message).join('; ') || 'Model is unavailable');
+    const requested = input.resources ? new Set(input.resources.map(item => JSON.stringify([item.kind, item.key]))) : null;
+    const selected = requested ? source.entries.filter(entry => requested.has(JSON.stringify([entry.identity.kind, entry.identity.key]))) : source.entries;
+    const found = new Set(selected.map(entry => JSON.stringify([entry.identity.kind, entry.identity.key])));
+    if (requested && (!requested.size || [...requested].some(key => !found.has(key)))) throw new Error('待收录的动作已变更，请刷新后重新选择。');
+    if (input.owner !== undefined) {
+      const names = new Set<string>();
+      for (const entry of selected) {
+        const name = `${entry.identity.kind}:${entry.identity.key.split('/').at(-1)}`;
+        if (names.has(name)) throw new Error('所选资源包含同名动作，请保留原角色分组或按角色筛选后收录。');
+        names.add(name);
+      }
+    }
     const diagnostics: PerformancePackageDiagnostic[] = [];
     const entries: PerformancePackageEntry[] = [];
     const blobs = new Set<string>();
-    for (const resource of source.entries) {
+    for (const resource of selected) {
       const variants: PerformancePackageFile[] = [];
       for (const declaration of resource.declarations) {
         const reference = declaration.file?.reference;
@@ -132,9 +162,10 @@ export class PerformancePackageService {
       const slash = sourceKey.lastIndexOf('/');
       entries.push({ id: `${resource.identity.kind}:${sourceKey}:${resource.modelSource.composition.map(member => `${member.slot}:${member.index ?? 0}`).join('/')}`,
         kind: resource.identity.kind, name: sourceKey.slice(slash + 1), sourceKey,
-        ...(slash >= 0 ? { owner: sourceKey.slice(0, slash) } : {}),
+        ...(input.owner !== undefined ? { owner: input.owner } : slash >= 0 ? { owner: sourceKey.slice(0, slash) } : {}),
         ...(input.descriptions?.[sourceKey] !== undefined ? { description: input.descriptions[sourceKey] } : {}), files: variants });
     }
+    if (input.resources && !entries.length) throw new Error('所选动作没有可读取的文件，未创建动作包。');
     const manifest = parseTemplatePackageManifest({ manifestSchemaVersion: 2,
       template: { id: input.id, name: input.name, version: input.version, compatibility: { sceneSchemaVersion: 5 } },
       assets: { index: [...blobs].sort().map(file => ({ id: file, path: file })) },
@@ -159,11 +190,18 @@ export class PerformancePackageService {
   }
 
   async refreshInstalledPackages(): Promise<boolean> {
-    const previous = JSON.stringify(await this.readState());
-    const current = await this.createReadSession();
-    const changed = previous !== JSON.stringify(current.state);
-    if (changed) await this.options.onChanged?.();
-    return changed;
+    try {
+      const previous = JSON.stringify(await this.readState());
+      const current = await this.createReadSession();
+      const changed = previous !== JSON.stringify(current.state);
+      if (changed || this.refreshFailure) await this.changed();
+      if (this.refreshFailure) { this.refreshFailure = null; this.publish(); }
+      return changed;
+    } catch (error) {
+      this.refreshFailure = { code: 'update-failed', key: '项目动作包', message: String(error) };
+      this.publish();
+      throw error;
+    }
   }
 
   /** Existing directory packages and imported ZIP packages enter through the same validation. */
@@ -205,7 +243,46 @@ export class PerformancePackageService {
       manifest.performanceResources = { ...resource, entries: resource.entries.map(entry => descriptions[entry.id] === undefined ? entry : { ...entry, description: descriptions[entry.id] }) };
       await this.atomicJson(path, manifest);
     });
-    if (root === this.options.getProjectRoot()) await this.options.onChanged?.();
+    if (root === this.options.getProjectRoot()) await this.changed();
+  }
+
+  /** Reassign logical entries atomically; source keys, files and explanations stay intact. */
+  async writeOwners(id: string, owners: Readonly<Record<string, string | null>>): Promise<void> {
+    const root = this.requireProjectRoot();
+    await this.serial(async () => {
+      const state = await this.readState(root);
+      const adopted = state.packages.find(item => item.id === id);
+      if (!adopted) throw new Error('动作包已不可用，请刷新后重新选择。');
+      const path = await this.projectPath(adopted.manifest, root);
+      const manifest = parseTemplatePackageManifest(JSON.parse((await this.files.readFile(path)).data));
+      const resource = manifest.performanceResources!;
+      const changes = new Map(Object.entries(owners));
+      for (const [entryId, owner] of changes) {
+        if (!resource.entries.some(entry => entry.id === entryId)) throw new Error('待分配的动作已变更，请刷新后重新选择。');
+        if (owner !== null) {
+          try { packagePath(owner); } catch { throw new Error('角色名格式有误，请使用完整的角色名称。'); }
+          if (/[@:]/.test(owner)) throw new Error('角色名不能包含 @ 或 :。');
+        }
+      }
+      const entries = resource.entries.map<PerformancePackageEntry>(entry => {
+        if (!changes.has(entry.id)) return entry;
+        const { owner: previousOwner, ...rest } = entry;
+        const owner = changes.get(entry.id);
+        return owner === null ? rest : { ...entry, owner: owner ?? previousOwner };
+      });
+      const groups = new Map<string, PerformancePackageEntry[]>();
+      for (const entry of entries) {
+        const key = JSON.stringify([entry.kind, entry.owner, entry.name]);
+        const group = groups.get(key) ?? [];
+        group.push(entry); groups.set(key, group);
+      }
+      if ([...groups.values()].some(group => group.length > 1 && group.some(entry => changes.has(entry.id)))) {
+        throw new Error('该角色已有同名动作，请分配给其他角色或调整所选动作。');
+      }
+      manifest.performanceResources = { ...resource, entries };
+      await this.atomicJson(path, manifest);
+    });
+    if (root === this.options.getProjectRoot()) await this.changed();
   }
 
   async readState(root: string | null = this.options.getProjectRoot()): Promise<ProjectPerformancePackages> {
@@ -250,6 +327,9 @@ export class PerformancePackageService {
       return manifest;
     }));
     if (root !== this.options.getProjectRoot()) throw new Error('Active project changed during package preparation');
+    if (JSON.stringify(this.updateDiagnostics) !== JSON.stringify(diagnostics)) {
+      this.updateDiagnostics = diagnostics; this.publish();
+    }
     return { state, manifests, diagnostics, models: new Map(), projectRoot: root };
   }
 
@@ -320,6 +400,7 @@ export class PerformancePackageService {
       }
       const capability = (entry: PerformancePackageEntry, key: string): PerformancePackageCapability => ({
         kind: entry.kind, key, sourceKey: entry.sourceKey, model, namespace: manifest.template.id,
+        owner: entry.owner,
         description: entry.description, parameterIds: entry.files[0].parameterIds,
         runtimeFamily: entry.files[0].format.startsWith('cubism2') ? 'cubism2' : 'cubism3-plus',
       });
@@ -415,7 +496,7 @@ export class PerformancePackageService {
       await this.atomicJson(await this.projectPath(STATE, root), state);
       return state;
     });
-    if (root === this.options.getProjectRoot()) await this.options.onChanged?.();
+    if (root === this.options.getProjectRoot()) await this.changed();
     return state;
   }
   private serial<T>(operation: () => Promise<T>): Promise<T> {

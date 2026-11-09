@@ -8,7 +8,7 @@ import {
   advanceLive2DStageClock,
   type Live2DModelHandle,
 } from './live2d/runtime/Live2DRuntimeControlModule';
-import type { Live2DPerformanceKind } from './runtime/Live2DRuntimeContracts';
+import type { Live2DPerformanceKind, Live2DPerformanceResource, PerformanceCompatibility } from './runtime/Live2DRuntimeContracts';
 
 export class Live2DPerformancePreview {
   // Absolute URLs are resolved by the editor before crossing into this realm.
@@ -29,8 +29,15 @@ export class Live2DPerformancePreview {
 
   constructor(private readonly host: HTMLElement, private readonly modelUrl: string) {}
 
-  async play(kind: Live2DPerformanceKind, key: string): Promise<void> {
+  private playbackQueue: Promise<unknown> = Promise.resolve();
+  play(kind: Live2DPerformanceKind, key: string, resource?: Live2DPerformanceResource): Promise<PerformanceCompatibility | undefined> {
     const version = ++this.version;
+    const task = this.playbackQueue.catch(() => {}).then(() => this.playCurrent(version, kind, key, resource));
+    this.playbackQueue = task;
+    return task;
+  }
+
+  private async playCurrent(version: number, kind: Live2DPerformanceKind, key: string, resource?: Live2DPerformanceResource): Promise<PerformanceCompatibility | undefined> {
     const isCurrent = () => !this.disposed && version === this.version;
     this.loading ??= this.load();
     await this.loading;
@@ -38,6 +45,12 @@ export class Live2DPerformancePreview {
     const handle = this.handle;
     if (!handle) throw new Error('模型加载失败，请重新打开预览。');
     this.app.stop();
+    // Use the same registration boundary as Stage/Bake, including WMDL main-model
+    // ownership, runtime-family checks and rejection of zero executable parameters.
+    await this.resources.configurePerformances(resource ? [{ model: this.modelUrl, resource }] : []);
+    if (!isCurrent()) return;
+    const compatibility = resource ? this.resources.getPerformanceReports().find(report => report.resource.runtimeKey === resource.runtimeKey)?.compatibility : undefined;
+    if (resource) key = resource.runtimeKey;
     handle.resetRuntimeState({ pose: 'neutral', keepFocus: false });
     if (kind === 'motion') {
       const result = await handle.performance.transition({
@@ -51,6 +64,7 @@ export class Live2DPerformancePreview {
       await handle.expression.restoreAtSceneTime(key, 0, null, isCurrent);
     }
     if (isCurrent()) this.app.start();
+    return compatibility;
   }
 
   private async load(): Promise<void> {

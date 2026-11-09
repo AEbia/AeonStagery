@@ -73,6 +73,83 @@ async function fixture() {
 }
 
 describe('performance package service and scene integration', () => {
+  it('reassigns selected entries independently of source prefixes while retaining files and concurrent descriptions', async () => {
+    const f = await fixture();
+    const made = await f.create(); await f.service.adopt(made.destination);
+    const original = made.manifest.performanceResources!.entries;
+    const wave = original.find(entry => entry.sourceKey === 'mygo/anon/wave')!;
+    const smile = original.find(entry => entry.kind === 'expression')!;
+    const sourceBefore = await fs.readFile(path.join(f.source, 'model.model3.json'), 'utf8');
+    await Promise.all([
+      f.service.writeDescriptions('shared', { [wave.id]: '新的说明' }),
+      f.service.writeOwners('shared', { [wave.id]: '爱音', [smile.id]: '素世' }),
+    ]);
+    const entries = (await f.service.createReadSession()).manifests[0].performanceResources!.entries;
+    expect(entries.find(entry => entry.id === wave.id)).toEqual({ ...wave, owner: '爱音', description: '新的说明' });
+    expect(entries.find(entry => entry.id === smile.id)).toEqual({ ...smile, owner: '素世' });
+    expect(entries.find(entry => entry.owner === 'mygo/soyo')).toEqual(original.find(entry => entry.owner === 'mygo/soyo'));
+    expect(await f.service.resolve('target.model3.json', 'motion', 'shared@爱音:wave')).toMatchObject({ external: true, sourceKey: wave.sourceKey, description: '新的说明' });
+    await expect(f.service.resolve('target.model3.json', 'motion', 'shared@mygo/anon:wave')).rejects.toMatchObject({ code: 'not-found' });
+    expect(await f.service.listForModel('target.model3.json')).toContainEqual(expect.objectContaining({ key: 'shared@爱音:wave', owner: '爱音', sourceKey: wave.sourceKey }));
+    await f.service.writeOwners('shared', { [wave.id]: null });
+    expect(await f.service.resolve('target.model3.json', 'motion', 'wave')).toMatchObject({ external: true, sourceKey: wave.sourceKey });
+    expect(await fs.readFile(path.join(f.source, 'model.model3.json'), 'utf8')).toBe(sourceBefore);
+  });
+
+  it('rejects stale, invalid and colliding role assignments atomically and allows a batch role swap', async () => {
+    const f = await fixture();
+    const made = await f.create(); await f.service.adopt(made.destination);
+    const adopted = (await f.service.readState()).packages[0];
+    const manifestPath = path.join(f.project, adopted.manifest);
+    const before = await fs.readFile(manifestPath, 'utf8');
+    const [first, second] = made.manifest.performanceResources!.entries.filter(entry => entry.kind === 'motion');
+    for (const changes of [{ [first.id]: second.owner! }, { [first.id]: 'valid', stale: 'valid' }, { [first.id]: 'bad:role' }, { [first.id]: '' }]) {
+      await expect(f.service.writeOwners('shared', changes)).rejects.toThrow();
+      expect(await fs.readFile(manifestPath, 'utf8')).toBe(before);
+    }
+    await f.service.writeOwners('shared', { [first.id]: second.owner!, [second.id]: first.owner! });
+    expect(await f.service.resolve('target.model3.json', 'motion', `shared@${second.owner}:wave`)).toMatchObject({ sourceKey: first.sourceKey });
+    expect(await f.service.resolve('target.model3.json', 'motion', `shared@${first.owner}:wave`)).toMatchObject({ sourceKey: second.sourceKey });
+  });
+
+  it('collects only requested resources under the supplied role and rejects ambiguous or stale selections', async () => {
+    const f = await fixture();
+    const model = path.join(f.source, 'model.model3.json');
+    const before = await fs.readFile(model, 'utf8');
+    const destination = path.join(f.root, 'collected');
+    const input = { model, destination, id: 'collected', name: 'Collected', version: '1.0.0', owner: '爱音' };
+    const collected = await f.service.createFromModel({ ...input, resources: [{ kind: 'motion', key: 'mygo/anon/wave' }], descriptions: { 'mygo/anon/wave': '挥手' } });
+    expect(collected.manifest.performanceResources!.entries).toEqual([expect.objectContaining({ name: 'wave', sourceKey: 'mygo/anon/wave', owner: '爱音', description: '挥手' })]);
+    expect(collected.diagnostics).toEqual([]);
+    await f.service.adopt(destination);
+    await f.service.bindModelOwner('target.model3.json', '爱音');
+    expect(await f.service.resolve('target.model3.json', 'motion', 'wave')).toMatchObject({ namespace: 'collected', description: '挥手' });
+    expect(await fs.readFile(model, 'utf8')).toBe(before);
+    const invalid = { ...input, destination: path.join(f.root, 'invalid') };
+    await expect(f.service.createFromModel(invalid)).rejects.toThrow(/同名动作/);
+    await expect(f.service.createFromModel({ ...invalid, owner: 'bad:role' })).rejects.toThrow(/角色名/);
+    await expect(f.service.createFromModel({ ...invalid, resources: [{ kind: 'motion', key: 'removed' }] })).rejects.toThrow(/已变更/);
+    expect(await nodeFiles.exists(path.join(invalid.destination, 'manifest.v2.json'))).toBe(false);
+  });
+
+  it('retains refresh failures across panel reads and retries scene preparation before clearing them', async () => {
+    const f = await fixture();
+    const first = await f.create();
+    await f.service.adopt(first.destination);
+    const updated = await f.create('shared', '2.0.0');
+    f.catalog.setPackages([{ manifest: updated.manifest, source: { scope: 'user', packageRoot: updated.destination } }]);
+    const prepare = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('Scene preparation failed')).mockResolvedValue(undefined);
+    const service = new PerformancePackageService(nodeFiles, { getProjectRoot: () => f.project, resolveForRead: f.resolve, catalog: f.catalog, onChanged: prepare });
+    const changed = vi.fn(); service.subscribe(changed);
+    await expect(service.refreshInstalledPackages()).rejects.toThrow('Scene preparation failed');
+    await service.createReadSession();
+    expect(service.getUpdateDiagnostics()).toContainEqual(expect.objectContaining({ code: 'update-failed', message: 'Error: Scene preparation failed' }));
+    expect(changed).toHaveBeenCalled();
+    await service.refreshInstalledPackages();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(service.getUpdateDiagnostics()).toEqual([]);
+  });
+
   it.each([undefined, 'missing.model3.json', '@mount/unavailable/model.model3.json'])(
     'keeps saved performances for unavailable model %s while preparing healthy peers', async model => {
       const f = await fixture();

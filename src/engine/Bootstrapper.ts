@@ -27,6 +27,7 @@ import { preBakeDaemon } from './daemons/PreBakeDaemon';
 import { ProjectResourceService } from '../services/io/ProjectResourceService';
 import { ResourceAuthoringService } from '../services/resource-authoring';
 import { ProjectPathResolver } from '../services/io/ProjectPathResolver';
+import { resolveLocalModelReadPath } from '../services/io/localModelReadPath';
 import type { DocumentFilePathPort, EditorSaveStatusPort } from '../services/document/DocumentProjectionPorts';
 import { LibraryRoots } from '../services/io/LibraryRoots';
 import { LibraryCatalog } from '../services/io/LibraryCatalog';
@@ -284,6 +285,7 @@ export interface BootstrapContext {
     projectResources: ProjectResourceService;
     resourceAuthoring: ResourceAuthoringService;
     performancePackages: PerformancePackageService;
+    getPerformanceReports?: () => readonly import('./runtime/Live2DRuntimeContracts').PreparedPerformance[];
     templateResourceFiles: TemplateResourceFileService;
     projectDependencies: ProjectDependencyComposition;
     libraryRoots: LibraryRoots;
@@ -385,7 +387,7 @@ export function bootstrap(options?: {
   
   const performancePackages = new PerformancePackageService(fileAccess, {
     getProjectRoot: () => projectSession.getCurrentProject()?.rootPath ?? null,
-    resolveForRead: reference => projectResources.resolveForRead(reference),
+    resolveForRead: reference => resolveLocalModelReadPath(reference, fileAccess, projectResources),
     catalog: templatePackageCatalog,
     onChanged: async () => {
       resourceAuthoring.invalidate();
@@ -1202,6 +1204,7 @@ export function bootstrap(options?: {
       projectResources,
       resourceAuthoring,
       performancePackages,
+      getPerformanceReports: () => getLive2DManager()?.getPerformanceReports() ?? [],
       projectDependencies,
       libraryRoots,
       libraryCatalog,
@@ -1247,6 +1250,7 @@ export function bootstrap(options?: {
       projectResources,
       resourceAuthoring,
       performancePackages,
+      getPerformanceReports: () => getLive2DManager()?.getPerformanceReports() ?? [],
       projectDependencies,
       libraryRoots,
       libraryCatalog,
