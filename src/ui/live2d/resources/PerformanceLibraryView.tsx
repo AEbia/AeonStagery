@@ -98,10 +98,10 @@ export function PerformanceLibraryView({ data, busy, active, run, notify, onDirt
           <SettingsSegmentedControl ariaLabel="资源类型" value={kind} options={[{ value: 'motion', label: '动作' }, { value: 'expression', label: '表情' }]} onChange={value => { if (selected) void editing.save(selected); setKind(value); setGroup(''); setChecked(new Set()); setSelectedId(''); setRetained(null); }} />
           <input type="search" className="settings-dialog__input" aria-label="搜索名称或说明" placeholder="搜索名称或说明" value={search} onChange={event => setSearch(event.target.value)} />
           {groups.length > 1 && <FormSelect aria-label="角色分组" value={group} options={[{ value: '', label: '全部角色' }, ...groups.map(value => ({ value, label: value }))]} onChange={setGroup} />}
-          <label><input type="checkbox" checked={unwritten} onChange={event => setUnwritten(event.target.checked)} />只看未写说明</label>
         </div>
         <div className="performance-library__results">
           <span role="status">{data.loading ? '正在读取…' : hasFilters ? `${filtered.length} / ${kindCount} 项` : `共 ${kindCount} 项`}</span>
+          <label className="performance-library__checkbox"><input type="checkbox" checked={unwritten} onChange={event => setUnwritten(event.target.checked)} /><span>只看未写说明</span></label>
           {hasFilters && <button type="button" className="btn" onClick={resetFilters}>清除筛选</button>}
         </div>
         {readError ? <div className="performance-library__empty" role="alert"><p>{readError}</p><button className="btn" type="button" onClick={data.refresh}>重试</button></div>

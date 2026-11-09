@@ -38,7 +38,7 @@ export function PerformanceCollectionForm({ data, items, busy, run, onCollected,
     }, '已收录到动作库');
   }}>
     <p className="performance-library__hint">将 {motionCount} 个动作和 {expressionCount} 个表情保存为新动作包，资源名称保持原样。</p>
-    <label className="performance-library__role-option"><input type="checkbox" checked={preserveRoles} disabled={busy} onChange={event => setPreserveRoles(event.target.checked)} />保留模型中的角色分组</label>
+    <label className="performance-library__checkbox"><input type="checkbox" checked={preserveRoles} disabled={busy} onChange={event => setPreserveRoles(event.target.checked)} /><span>保留模型中的角色分组</span></label>
     {preserveRoles ? <p className="performance-library__hint">按原分组收录多个角色的资源，收录后可在包内重新分配。</p>
       : <label>角色名<input className="settings-dialog__input" aria-label="角色名" required autoFocus value={role} onChange={event => setRole(event.target.value)} placeholder="填写这些资源所属的角色" /></label>}
     <label>动作包名称<input className="settings-dialog__input" aria-label="动作包名称" required value={packageName} onChange={event => setName(event.target.value)} /></label>

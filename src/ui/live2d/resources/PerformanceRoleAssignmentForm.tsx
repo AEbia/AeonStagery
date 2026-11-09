@@ -29,10 +29,10 @@ export function PerformanceRoleAssignmentForm({ data, items, busy, run, onAssign
   }}>
     <p className="performance-library__hint">将所选的 {items.length} 个资源分配给角色。制作时，显示名称匹配此角色后优先展示这些动作。</p>
     <ul className="performance-library__assignment-items">{items.map(item => <li key={item.id}><strong>{item.name}</strong><span>{item.owner || '通用'}</span></li>)}</ul>
+    <label className="performance-library__checkbox"><input type="checkbox" checked={shared} disabled={busy} onChange={event => setShared(event.target.checked)} /><span>设为通用动作</span></label>
     <label>角色名<input className="settings-dialog__input" aria-label="角色名" autoFocus required={!shared} disabled={busy || shared}
       list={suggestionsId} value={owner} onChange={event => setOwner(event.target.value)} placeholder="填写角色的显示名称" /></label>
     <datalist id={suggestionsId}>{owners.map(value => <option key={value} value={value} />)}</datalist>
-    <label className="performance-library__role-option"><input type="checkbox" checked={shared} disabled={busy} onChange={event => setShared(event.target.checked)} />设为通用动作</label>
     <p className="performance-library__hint">角色归属保存到本项目的动作包，导出时一并包含。</p>
     <div className="performance-resources__toolbar">
       <button type="submit" className="btn btn--primary" disabled={busy || !data.project || (!shared && !owner.trim())}>保存分配</button>
