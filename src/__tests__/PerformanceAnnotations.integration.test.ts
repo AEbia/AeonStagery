@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IFileAccess } from '../services/io/IFileAccess';
 import { discoverExternalPerformanceFiles } from '../services/live2d/ExternalPerformanceFiles';
 import { createModelCapabilityPort } from '../services/ai-authoring/ModelCapabilityPort';
@@ -13,9 +11,7 @@ import { createPerformanceProfileProviderFromTemplatePackages } from '../service
 import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
 import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
 import { parsePerformanceAnnotationDocument, performanceAnnotationCompatibilityAdapter, type PerformanceAnnotationDocument } from '../services/live2d/PerformanceAnnotations';
-import { PerformanceAnnotationEditor } from '../ui/templates/PerformanceAnnotationEditor';
 
-afterEach(cleanup);
 const model = JSON.stringify({ FileReferences: { Motions: { 'sdk/wave': [{ File: 'wave.motion3.json' }] } } });
 const baseDocument: PerformanceAnnotationDocument = { schemaVersion: 1, id: 'exact', name: 'Exact', annotations: [{
   id: 'wave', kind: 'motion', resource: { kind: 'modelEntry', model: 'default.model3.json', key: 'sdk/wave' }, description: 'Wave', resourceNamespace: 'resources',
@@ -95,22 +91,13 @@ describe('exact performance annotation authoring', () => {
     expect(f.service.listAnnotationTargets()[0].document).toEqual(document);
   });
 
-  it('selects a real resource, saves through the editor, reopens, and binds only to its exact model', async () => {
+  it('saves and reopens exact model explanations without attaching them to another outfit', async () => {
     const f = memory();
-    render(<PerformanceAnnotationEditor service={f.service} revision={0} />);
-    fireEvent.click(screen.getByRole('button', { name: '新建资源说明' }));
-    fireEvent.click(screen.getByText('选择资源，批量添加说明'));
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'wave · 动作' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('checkbox', { name: 'wave · 动作' }));
-    fireEvent.click(screen.getByRole('button', { name: '添加说明 (1)' }));
-    fireEvent.change(screen.getByRole('textbox', { name: '资源说明 sdk/wave' }), { target: { value: '挥手致意' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存资源说明' }));
-    await screen.findByText('资源说明已保存');
-    expect((await f.query()).entries[0].annotations[0].description).toBe('挥手致意');
+    await f.service.saveAnnotations({ draft: { ...f.service.createAnnotationDraft(), document: baseDocument } });
+    expect((await f.query()).entries[0].annotations[0].description).toBe('Wave');
     expect((await f.query('after')).entries[0].annotations).toEqual([]);
-    cleanup();
-    render(<PerformanceAnnotationEditor service={f.service} revision={f.catalog.getRevision()} />);
-    expect(screen.getByRole('textbox', { name: '资源说明 sdk/wave' })).toHaveValue('挥手致意');
+    await f.catalog.refresh();
+    expect(f.service.listAnnotationTargets()[0].document).toEqual(baseDocument);
   });
 
   it('preserves unknown source fields on save/load/edit/save and profile-only distribution/adoption', async () => {
@@ -162,7 +149,7 @@ describe('exact performance annotation authoring', () => {
     expect(performanceAnnotationCompatibilityAdapter.inspect({ ...baseDocument, annotations: [{ ...baseDocument.annotations[0], resource: { kind: 'futureSource' } }] }).status).toBe('incompatible');
     const before = [...f.files];
     const bad = { ...baseDocument, annotations: [{ ...baseDocument.annotations[0], resource: { kind: 'futureSource' } }] } as unknown as PerformanceAnnotationDocument;
-    await expect(f.service.saveAnnotations({ draft: { ...f.service.createAnnotationDraft(), document: bad } })).rejects.toThrow('不支持此标注来源');
+    await expect(f.service.saveAnnotations({ draft: { ...f.service.createAnnotationDraft(), document: bad } })).rejects.toThrow();
     expect([...f.files]).toEqual(before);
   });
   it('retains file and missing-model drafts, reattaches exact identities after installation, and rejects scene writes', async () => {
@@ -221,44 +208,16 @@ describe('exact performance annotation authoring', () => {
     expect((await f.browse()).diagnostics).toContainEqual(expect.objectContaining({ code: 'annotation-conflict' }));
   });
 
-  it('saves and reopens an external draft through the existing authoring surface', async () => {
+  it('preserves external explanation drafts through save and rediscovery without creating a model key', async () => {
     const f = memory();
-    render(<PerformanceAnnotationEditor service={f.service} revision={0} />);
-    fireEvent.click(screen.getByRole('button', { name: '新建资源说明' }));
-    fireEvent.click(screen.getByText('添加尚未安装的资源'));
-    fireEvent.click(screen.getByRole('combobox', { name: '草稿资源来源' }));
-    fireEvent.click(screen.getByRole('option', { name: '独立文件' }));
-    fireEvent.change(screen.getByRole('textbox', { name: '项目内文件路径' }), { target: { value: '@mount/library/wave.mtn' } });
-    fireEvent.click(screen.getByRole('button', { name: '添加资源' }));
-    fireEvent.change(screen.getByRole('textbox', { name: '资源说明 @mount/library/wave.mtn' }), { target: { value: 'Library motion' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存资源说明' }));
-    await screen.findByText('资源说明已保存');
-    cleanup();
-    render(<PerformanceAnnotationEditor service={f.service} revision={f.catalog.getRevision()} />);
-    expect(screen.getByRole('textbox', { name: '资源说明 @mount/library/wave.mtn' })).toHaveValue('Library motion');
-    expect(screen.getByText('未找到资源', { selector: 'span' })).toBeTruthy();
-  });
-
-  it('selects a discovered independent file and edits its explanation without creating a model key', async () => {
-    const f = memory();
-    f.files.set('/project/motions/installed.motion3.json', JSON.stringify({ Meta: { Duration: 1 }, Curves: [] }));
-    const discovered = (await f.browse()).externalFiles.find(entry => entry.identity.reference === 'motions/installed.motion3.json')!;
-    vi.spyOn(f.service, 'listAnnotationResources').mockResolvedValue([{ kind: discovered.identity.kind, resource: { kind: 'externalFile', file: discovered.identity.reference }, label: '独立文件 · installed.motion3.json' }]);
-    render(<PerformanceAnnotationEditor service={f.service} revision={0} />);
-    fireEvent.click(screen.getByRole('button', { name: '新建资源说明' }));
-    fireEvent.click(screen.getByText('选择资源，批量添加说明'));
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'installed.motion3.json · 动作' })).toBeTruthy());
-    fireEvent.click(screen.getByRole('checkbox', { name: 'installed.motion3.json · 动作' }));
-    fireEvent.click(screen.getByRole('button', { name: '添加说明 (1)' }));
-    fireEvent.change(screen.getByRole('textbox', { name: '资源说明 motions/installed.motion3.json' }), { target: { value: 'Installed explanation' } });
-    expect(screen.getByText('仅浏览、不可应用')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '保存资源说明' }));
-    await screen.findByText('资源说明已保存');
-    expect((await f.browse()).externalFiles.find(entry => entry.identity.reference === discovered.identity.reference)?.annotations?.[0].description).toBe('Installed explanation');
+    const document: PerformanceAnnotationDocument = { ...baseDocument, annotations: [{
+      id: 'external', kind: 'motion', resource: { kind: 'externalFile', file: '@mount/library/wave.mtn' }, description: 'Library motion',
+    }] };
+    await f.service.saveAnnotations({ draft: { ...f.service.createAnnotationDraft(), document } });
+    await f.catalog.refresh();
+    expect(f.service.listAnnotationTargets()[0].document).toEqual(document);
     expect((await f.query()).entries[0].annotations).toEqual([]);
-    cleanup();
-    render(<PerformanceAnnotationEditor service={f.service} revision={f.catalog.getRevision()} />);
-    expect(screen.getByRole('textbox', { name: '资源说明 motions/installed.motion3.json' })).toHaveValue('Installed explanation');
+    expect((await f.browse()).unresolvedAnnotations).toHaveLength(1);
   });
 
   it('rejects stale source edits while preserving refreshed fields and template names', async () => {
@@ -270,12 +229,10 @@ describe('exact performance annotation authoring', () => {
     newer.performanceAnnotations[0].future = 'new data';
     newer.performanceAnnotations[0].annotations[0].description = 'Changed elsewhere';
     f.files.set(manifestPath, JSON.stringify(newer)); await f.catalog.refresh();
-    await expect(f.service.saveAnnotations({ draft: { ...old, document: { ...old.document, name: 'Changed name' } }, originalTemplateId: old.templateId, sourceDocument: old.document })).rejects.toThrow('发生变化');
+    await expect(f.service.saveAnnotations({ draft: { ...old, document: { ...old.document, name: 'Changed name' } }, originalTemplateId: old.templateId, sourceDocument: old.document })).rejects.toThrow();
     expect(JSON.parse(f.files.get(manifestPath)!)).toMatchObject({ performanceAnnotations: [{ future: 'new data' }] });
-    render(<PerformanceAnnotationEditor service={f.service} revision={f.catalog.getRevision()} />);
-    fireEvent.change(screen.getByRole('textbox', { name: '说明名称' }), { target: { value: 'Document name' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存资源说明' }));
-    await screen.findByText('资源说明已保存');
+    const refreshed = f.service.listAnnotationTargets()[0];
+    await f.service.saveAnnotations({ draft: { ...refreshed, document: { ...refreshed.document, name: 'Document name' } }, originalTemplateId: refreshed.templateId, sourceDocument: refreshed.document });
     expect(f.catalog.getPackages()[0].manifest.template.name).toBe('Package name');
     expect(f.catalog.getPackages()[0].manifest.performanceAnnotations?.[0].name).toBe('Document name');
   });

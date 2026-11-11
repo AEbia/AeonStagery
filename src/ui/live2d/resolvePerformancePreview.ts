@@ -11,7 +11,7 @@ import { resolveLocalModelReadPath } from '../../services/io/localModelReadPath'
 export async function resolvePerformancePreview(item: PerformanceItem, services: {
   fileAccess?: IFileAccess; performancePackages?: PerformancePackageService;
   projectResources?: ProjectResourceService; resourceAuthoring?: ResourceAuthoringService;
-}, includeFileMetadata = true): Promise<{ key: string; resource?: Live2DPerformanceResource; metadata?: Live2DPerformanceFileMetadata }> {
+}, includeFileMetadata = true, forceExternal = false): Promise<{ key: string; resource?: Live2DPerformanceResource; metadata?: Live2DPerformanceFileMetadata }> {
   const files = services.fileAccess;
   if (!files) throw new Error('文件服务不可用，请重新打开项目。');
   const resolve = (reference: string) => resolveLocalModelReadPath(reference, files, services.projectResources);
@@ -42,7 +42,7 @@ export async function resolvePerformancePreview(item: PerformanceItem, services:
   } else return { key: item.key };
   // Independent files have no manifest parameter metadata; their selected preview
   // must inspect the file to retain registry compatibility and zero-parameter rejection.
-  if (!includeFileMetadata && !item.external) {
+  if (!includeFileMetadata && !item.external && !forceExternal) {
     if (nativeKey !== undefined) return { key: nativeKey };
     if (!item.external && item.declaration) return { key: item.key };
     const key = `preview:${item.id}`;
@@ -53,8 +53,8 @@ export async function resolvePerformancePreview(item: PerformanceItem, services:
   }
   const fileMetadata = readLive2DPerformanceFileMetadata((await files.readFile(path)).data, item.kind, { kind: 'file', reference, resolvedPath: path });
   const metadata = { ...fileMetadata, fadeInSeconds: fadeIn ?? fileMetadata.fadeInSeconds, fadeOutSeconds: fadeOut ?? fileMetadata.fadeOutSeconds };
-  if (nativeKey !== undefined) return { key: nativeKey, metadata };
-  if (!item.external && item.declaration) return { key: item.key, metadata };
+  if (!forceExternal && nativeKey !== undefined) return { key: nativeKey, metadata };
+  if (!forceExternal && !item.external && item.declaration) return { key: item.key, metadata };
   const key = `preview:${item.id}`;
   const runtimeUri = /^(asset|https?):\/\//.test(path) ? path : encodeURI(`asset://localhost/${path.replace(/\\/g, '/')}`);
   return { key, metadata, resource: { runtimeKey: key, kind: item.kind,

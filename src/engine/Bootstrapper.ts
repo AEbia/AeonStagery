@@ -361,9 +361,8 @@ export function bootstrap(options?: {
         const catalog = new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include), performancePackages);
         const models = characters.flatMap(character => [character.model, ...(character.variants ?? []).map(variant => variant.model)]).filter((model): model is string => !!model);
         const snapshot = await catalog.query({ context, purpose: 'browse', models, locator: { kind: 'insert-statement', statementIndex: document.statements.length, time: 0, target: characters[0]?.id ?? '' } });
-        if (snapshot.reads.some(read => read.status === 'failed')) throw new Error(snapshot.reads.flatMap(read => read.diagnostics.map(item => item.message)).join('；'));
         return [
-          ...snapshot.entries.map(entry => ({ kind: entry.identity.kind, resource: { kind: 'modelEntry' as const, model: entry.identity.model, key: entry.identity.key }, label: `${entry.identity.model} · ${entry.identity.kind} · ${entry.identity.key}` })),
+          ...snapshot.entries.filter(entry => entry.status !== 'failed').map(entry => ({ kind: entry.identity.kind, resource: { kind: 'modelEntry' as const, model: entry.identity.model, key: entry.identity.key }, label: `${entry.identity.model} · ${entry.identity.kind} · ${entry.identity.key}` })),
           ...snapshot.externalFiles.map(entry => ({ kind: entry.identity.kind, resource: { kind: 'externalFile' as const, file: entry.identity.reference }, label: `独立文件 · ${entry.identity.kind} · ${entry.identity.reference}`, resourceNamespace: entry.declarations[0]?.namespace })),
         ];
       },

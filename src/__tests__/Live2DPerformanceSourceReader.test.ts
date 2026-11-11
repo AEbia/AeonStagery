@@ -226,6 +226,18 @@ describe('Live2DPerformanceSourceReader', () => {
       expression: { Type: 'Live2D Expression', Parameters: [{ Id: 'ParamSmile', Value: 1 }], FadeInTime: 0.4, FadeOutTime: 0.2 },
       format: 'cubism3-expression', parameterIds: ['ParamSmile'],
     },
+    ...[undefined, null].flatMap(parameters => [
+      {
+        model: { expressions: [{ name: 'smile', file: 'smile.json', fade_in: 100 }] },
+        expression: { params: parameters, fade_in: 400, fade_out: 200 },
+        format: 'cubism2-expression', parameterIds: [],
+      },
+      {
+        model: { FileReferences: { Moc: 'hero.moc3', Expressions: [{ Name: 'smile', File: 'smile.json', FadeInTime: 0.1 }] } },
+        expression: { Type: 'Live2D Expression', Parameters: parameters, FadeInTime: 0.4, FadeOutTime: 0.2 },
+        format: 'cubism3-expression', parameterIds: [],
+      },
+    ]),
   ])('retains expression declaration and file provenance for $format', async ({ model, expression, format, parameterIds }) => {
     const fixture = files({ '/project/model.json': model, '/project/smile.json': expression });
     const reader = new Live2DPerformanceSourceReader(fixture.fileAccess, async reference => `/project/${reference}`);
@@ -234,6 +246,17 @@ describe('Live2DPerformanceSourceReader', () => {
         source: { kind: 'model', model: 'model.json' }, fadeInSeconds: 0.1,
         metadata: { source: { kind: 'file', reference: 'smile.json' }, format, parameterIds, fadeInSeconds: 0.4, fadeOutSeconds: 0.2 },
       }] }],
+    });
+  });
+
+  it.each([{}, 1, 'invalid'])('diagnoses a non-array expression parameter list: %j', async parameters => {
+    const fixture = files({
+      '/project/model.json': { FileReferences: { Moc: 'hero.moc3', Expressions: [{ Name: 'default', File: 'default.exp3.json' }] } },
+      '/project/default.exp3.json': { Type: 'Live2D Expression', Parameters: parameters },
+    });
+    const reader = new Live2DPerformanceSourceReader(fixture.fileAccess, async reference => `/project/${reference}`);
+    expect(await reader.read('model.json', { includeFileMetadata: true })).toMatchObject({
+      status: 'failed', diagnostics: [{ stage: 'metadata', resource: { kind: 'expression', key: 'default' } }],
     });
   });
 });

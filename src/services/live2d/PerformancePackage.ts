@@ -22,6 +22,24 @@ export interface PerformancePackageEntry {
 export interface PerformancePackageDocument {
   readonly schemaVersion: 1;
   readonly entries: readonly PerformancePackageEntry[];
+  /** Package characters are independent of scene characters and preview models. */
+  readonly roles?: readonly PerformancePackageRole[];
+}
+export interface PerformancePackageRole {
+  readonly name: string;
+}
+
+export function parsePerformancePackageRoles(input: unknown): readonly PerformancePackageRole[] {
+  if (!Array.isArray(input)) throw new Error('Invalid performance package roles');
+  const names = new Set<string>();
+  return input.map(raw => {
+    const role = packageRecord(raw);
+    const name = packagePath(role.name);
+    if (/[@:]/.test(name)) throw new Error('角色名不能包含 @ 或 :。');
+    if (names.has(name)) throw new Error('动作包中已有同名角色，请使用其他名称。');
+    names.add(name);
+    return { ...role, name };
+  });
 }
 
 export function packageRecord(value: unknown): Record<string, unknown> {
@@ -78,7 +96,8 @@ export function parsePerformancePackage(input: unknown): PerformancePackageDocum
     });
     return { ...entry, id, name, kind, sourceKey: performanceKey(entry.sourceKey), files } as unknown as PerformancePackageEntry;
   });
-  return { ...doc, schemaVersion: 1, entries };
+  const roles = doc.roles === undefined ? undefined : parsePerformancePackageRoles(doc.roles);
+  return { ...doc, schemaVersion: 1, entries, ...(roles ? { roles } : {}) };
 }
 
 export interface PerformanceShortName {

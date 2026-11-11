@@ -1,4 +1,6 @@
-import { parseCubism3MotionBuffer } from '../../engine/live2d/cubism3MotionParser';
+import { parseRolePerformances, roleBindingKey, type RolePerformanceBinding, type RolePerformance } from './RolePerformance';
+import { writeAuthoredPerformancePackage, type PerformancePackageDraft } from './PerformancePackageAuthoring';
+import { inspectPackageFile, performanceFileDigest as digest } from './PerformancePackageFiles';
 import { writePerformancePackageArchive } from './PerformancePackageArchive';
 import { gt, valid } from 'semver';
 import type { IFileAccess } from '../io/IFileAccess';
@@ -13,12 +15,16 @@ export interface AdoptedPerformancePackage {
   readonly id: string;
   readonly version: string;
   readonly manifest: string;
+  /** Explicit project edits pin this generation until the author chooses an update. */
+  readonly edited?: boolean;
+  readonly previous?: { readonly version: string; readonly manifest: string };
 }
 export interface ProjectPerformancePackages {
   readonly schemaVersion: 1;
   /** First package wins. Only adopted package IDs participate in updates. */
   readonly packages: readonly AdoptedPerformancePackage[];
   readonly modelOwners: Readonly<Record<string, string>>;
+  readonly rolePerformances?: readonly RolePerformance[];
 }
 export interface PerformancePackageDiagnostic {
   readonly code: 'missing-file' | 'invalid-file' | 'update-failed';
@@ -52,7 +58,7 @@ export interface PerformancePackageCapability {
   readonly description?: string;
 }
 export class PerformancePackageResolutionError extends Error {
-  constructor(readonly code: 'not-found' | 'ambiguous' | 'incompatible' | 'model-unavailable', message: string, readonly candidates: readonly string[] = []) {
+  constructor(readonly code: 'not-found' | 'ambiguous' | 'incompatible' | 'model-unavailable' | 'stale-session', message: string, readonly candidates: readonly string[] = []) {
     super(message);
     this.name = 'PerformancePackageResolutionError';
   }
@@ -87,6 +93,33 @@ export class PerformancePackageService {
   private async changed() { this.publish(); await this.options.onChanged?.(); }
   private writes: Promise<unknown> = Promise.resolve();
   constructor(private readonly files: IFileAccess, private readonly options: PackageOptions) {}
+
+  /** Save the entire editor draft as one generation, then atomically publish its pointer. */
+  async savePackage(input: PerformancePackageDraft): Promise<TemplatePackageManifest> {
+    let saved: TemplatePackageManifest | undefined;
+    await this.mutate(async (state, root) => {
+      const adopted = state.packages.find(item => item.id === input.id);
+      if ((adopted?.manifest ?? undefined) !== input.baseManifest) throw new Error('动作包已被更新，请重新打开后编辑；当前草稿仍保留。');
+      const previous = adopted ? parseTemplatePackageManifest(JSON.parse((await this.files.readFile(await this.projectPath(adopted.manifest, root))).data)) : undefined;
+      const relative = `template/performance-packages/${packageId(input.id)}/${previous?.template.version ?? '1.0.0'}-${crypto.randomUUID()}`;
+      const previousRoot = adopted ? await this.files.dirname(await this.projectPath(adopted.manifest, root)) : '';
+      const manifest = await writeAuthoredPerformancePackage(input, {
+        files: this.files, destination: await this.projectPath(relative, root), previous,
+        resolveForRead: this.options.resolveForRead,
+        resolveExisting: path => this.contained(previousRoot, path),
+      });
+      if (root !== this.options.getProjectRoot()) throw new Error('当前项目已切换，草稿未保存。请回到原项目后重试。');
+      const reference = `${relative}/manifest.v2.json`;
+      await this.atomicJson(await this.projectPath(reference, root), manifest);
+      const next: AdoptedPerformancePackage = { ...adopted, id: input.id, version: manifest.template.version, manifest: reference, edited: true,
+        ...(adopted ? { previous: { version: adopted.version, manifest: adopted.manifest } } : {}),
+      };
+      saved = manifest;
+      return { ...state, packages: adopted ? state.packages.map(item => item.id === input.id ? next : item) : [...state.packages, next] };
+    });
+    if (!saved) throw new Error('动作包保存失败，草稿已保留。');
+    return saved;
+  }
 
   async createFromModel(input: {
     readonly model: string;
@@ -175,6 +208,40 @@ export class PerformancePackageService {
     return { manifest, diagnostics, uniqueFiles: blobs.size };
   }
 
+  async createFromFiles(input: {
+    readonly destination: string; readonly id: string; readonly name: string; readonly owner?: string;
+    readonly resources: readonly { readonly kind: PerformanceKind; readonly reference: string; readonly description?: string }[];
+  }): Promise<{ readonly manifest: TemplatePackageManifest; readonly diagnostics: readonly PerformancePackageDiagnostic[]; readonly uniqueFiles: number }> {
+    packageId(input.id);
+    if (input.owner) packagePath(input.owner);
+    const entries: PerformancePackageEntry[] = [], diagnostics: PerformancePackageDiagnostic[] = [];
+    const files = new Set<string>();
+    for (const resource of input.resources) {
+      try {
+        const content = (await this.files.readFile(await this.options.resolveForRead(resource.reference))).data;
+        const metadata = inspectPackageFile(content, resource.kind, resource.reference);
+        const suffix = { 'cubism2-motion': 'mtn', 'cubism3-motion': 'motion3.json', 'cubism2-expression': 'exp.json', 'cubism3-expression': 'exp3.json' }[metadata.format];
+        const file = `resources/${await digest(new TextEncoder().encode(content))}.${suffix}`;
+        const destination = await this.files.join(input.destination, file);
+        await this.files.ensureDir(await this.files.dirname(destination));
+        await this.files.writeFile(destination, content); files.add(file);
+        const name = resource.reference.split('/').at(-1)!.replace(/\.(?:motion3|exp3|exp)\.json$|\.mtn$/i, '');
+        entries.push({ id: `${resource.kind}:${resource.reference}`, kind: resource.kind, name, sourceKey: resource.reference,
+          ...(input.owner ? { owner: input.owner } : {}), description: resource.description,
+          files: [{ ...metadata, file }] });
+      } catch (error) { diagnostics.push({ code: 'invalid-file', key: resource.reference, message: String(error) }); }
+    }
+    if (!entries.length) throw new Error('所选文件均无法读取，未创建动作包。');
+    const names = entries.map(entry => `${entry.kind}:${entry.name}`);
+    if (new Set(names).size !== names.length) throw new Error('所选文件包含同名资源，请分开收录。');
+    const manifest = parseTemplatePackageManifest({ manifestSchemaVersion: 2,
+      template: { id: input.id, name: input.name, version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+      assets: { index: [...files].map(file => ({ id: file, path: file })) }, performanceResources: { schemaVersion: 1, entries },
+    });
+    await this.atomicJson(await this.files.join(input.destination, 'manifest.v2.json'), manifest);
+    return { manifest, diagnostics, uniqueFiles: files.size };
+  }
+
   /** Stream a community ZIP to the host's file writer; never retain the entire archive. */
   async exportArchive(packageRoot: string, write: (bytes: Uint8Array) => Promise<void>): Promise<void> {
     const manifest = parseTemplatePackageManifest(JSON.parse((await this.files.readFile(await this.files.join(packageRoot, 'manifest.v2.json'))).data));
@@ -210,14 +277,53 @@ export class PerformancePackageService {
       const adopted = await this.copyPackage(packageRoot, root);
       const packages = [...state.packages];
       const index = packages.findIndex(item => item.id === adopted.id);
-      if (index < 0) packages.push(adopted); else packages[index] = { ...packages[index], ...adopted };
+      if (index < 0) packages.push(adopted); else packages[index] = { ...packages[index], ...adopted, previous: { version: packages[index].version, manifest: packages[index].manifest } };
       return { ...state, packages };
     });
   }
 
   async bindModelOwner(model: string, owner: string): Promise<ProjectPerformancePackages> {
-    packageString(model); packagePath(owner);
-    return this.mutate(async state => ({ ...state, modelOwners: { ...state.modelOwners, [model]: owner } }));
+    packageString(model); if (owner) packagePath(owner);
+    return this.mutate(async state => {
+      const modelOwners = { ...state.modelOwners };
+      if (owner) modelOwners[model] = owner; else delete modelOwners[model];
+      return { ...state, modelOwners };
+    });
+  }
+
+  async saveRolePerformance(performance: RolePerformance): Promise<RolePerformance> {
+    const [parsed] = parseRolePerformances([performance]);
+    const session = await this.createReadSession();
+    const validated = { ...parsed, bindings: await Promise.all(parsed.bindings.map(async binding => ({ ...binding,
+      fingerprint: binding.fingerprint ?? await this.fingerprintRoleBinding(binding, parsed.kind, session),
+    }))) };
+    if (session.projectRoot !== this.options.getProjectRoot()) throw new Error('项目已切换，请在原项目中重新保存表演。');
+    await this.mutate(async state => ({ ...state, rolePerformances: parseRolePerformances([
+      ...(state.rolePerformances ?? []).filter(item => item.id !== validated.id), validated,
+    ]) }));
+    return validated;
+  }
+
+  async fingerprintRoleBinding(binding: RolePerformanceBinding, kind: PerformanceKind, session: PerformancePackageReadSession): Promise<string> {
+    const key = roleBindingKey(binding, session);
+    if (!key) throw new Error('对应资源已缺失，请重新选择资源。');
+    const selected = await this.resolve(binding.model, kind, key, session);
+    const content = (await this.files.readFile(await this.options.resolveForRead(selected.reference))).data;
+    return digest(new TextEncoder().encode(JSON.stringify([selected.runtimeFamily, selected.sourceKey, selected.file, content])));
+  }
+
+  async removeRolePerformance(id: string): Promise<void> {
+    await this.mutate(async state => ({ ...state, rolePerformances: (state.rolePerformances ?? []).filter(item => item.id !== id) }));
+  }
+
+  async restorePackage(id: string): Promise<void> {
+    await this.mutate(async state => ({ ...state, packages: state.packages.map(item => item.id === id && item.previous
+      ? { ...item, ...item.previous, edited: true, previous: { version: item.version, manifest: item.manifest } } : item) }));
+  }
+
+  async removePackage(id: string): Promise<void> {
+    // Keep immutable generations and explicit relations for recovery/re-adoption.
+    await this.mutate(async state => ({ ...state, packages: state.packages.filter(item => item.id !== id) }));
   }
 
   async setPackageOrder(ids: readonly string[]): Promise<ProjectPerformancePackages> {
@@ -241,6 +347,7 @@ export class PerformancePackageService {
         if (typeof value !== 'string' || !resource.entries.some(entry => entry.id === key)) throw new Error(`Unknown description entry: ${key}`);
       }
       manifest.performanceResources = { ...resource, entries: resource.entries.map(entry => descriptions[entry.id] === undefined ? entry : { ...entry, description: descriptions[entry.id] }) };
+      await this.atomicJson(await this.projectPath(STATE, root), { ...state, packages: state.packages.map(item => item.id === id ? { ...item, edited: true } : item) });
       await this.atomicJson(path, manifest);
     });
     if (root === this.options.getProjectRoot()) await this.changed();
@@ -280,6 +387,7 @@ export class PerformancePackageService {
         throw new Error('该角色已有同名动作，请分配给其他角色或调整所选动作。');
       }
       manifest.performanceResources = { ...resource, entries };
+      await this.atomicJson(await this.projectPath(STATE, root), { ...state, packages: state.packages.map(item => item.id === id ? { ...item, edited: true } : item) });
       await this.atomicJson(path, manifest);
     });
     if (root === this.options.getProjectRoot()) await this.changed();
@@ -295,12 +403,17 @@ export class PerformancePackageService {
       const item = packageRecord(value);
       const id = packageId(item.id), version = packageString(item.version), manifest = packagePath(item.manifest);
       if (!valid(version) || !manifest.startsWith(`template/performance-packages/${id}/`)) throw new Error('Invalid adopted package');
+      if (item.edited !== undefined && typeof item.edited !== 'boolean') throw new Error('Invalid package edit state');
+      if (item.previous !== undefined) {
+        const previous = packageRecord(item.previous);
+        if (!valid(packageString(previous.version)) || !packagePath(previous.manifest).startsWith(`template/performance-packages/${id}/`)) throw new Error('Invalid previous package generation');
+      }
       return { ...item, id, version, manifest };
     });
     if (new Set(packages.map(item => item.id)).size !== packages.length) throw new Error('Duplicate adopted package');
     const owners = packageRecord(raw.modelOwners);
     for (const owner of Object.values(owners)) packagePath(owner);
-    return { ...raw, schemaVersion: 1, packages, modelOwners: owners as Record<string, string> };
+    return { ...raw, schemaVersion: 1, packages, modelOwners: owners as Record<string, string>, ...(raw.rolePerformances !== undefined ? { rolePerformances: parseRolePerformances(raw.rolePerformances) } : {}) };
   }
 
   async createReadSession(): Promise<PerformancePackageReadSession> {
@@ -315,7 +428,8 @@ export class PerformancePackageService {
         const latest = this.options.catalog?.getPackages().filter(pkg => pkg.manifest.template.id === adopted.id && pkg.source.packageRoot && valid(pkg.manifest.template.version) && gt(pkg.manifest.template.version, adopted.version))
           .sort((a, b) => gt(a.manifest.template.version, b.manifest.template.version) ? -1 : gt(b.manifest.template.version, a.manifest.template.version) ? 1 : 0)[0];
         if (!latest?.source.packageRoot) continue;
-        try { packages[index] = { ...adopted, ...await this.copyPackage(latest.source.packageRoot, root) }; changed = true; }
+        if (adopted.edited) { diagnostics.push({ code: 'update-failed', key: adopted.id, message: `已保留项目修改（${adopted.version}）；可用版本 ${latest.manifest.template.version}。导出备份后可从动作包管理重新采用。` }); continue; }
+        try { packages[index] = { ...adopted, ...await this.copyPackage(latest.source.packageRoot, root), previous: { version: adopted.version, manifest: adopted.manifest } }; changed = true; }
         catch (error) { diagnostics.push({ code: 'update-failed', key: adopted.id, message: String(error) }); }
       }
       if (changed) await this.atomicJson(await this.projectPath(STATE, root), { ...state, packages });
@@ -335,7 +449,7 @@ export class PerformancePackageService {
 
   async resolve(model: string, kind: PerformanceKind, key: string, session?: PerformancePackageReadSession): Promise<PerformancePackageSelection> {
     const read = session ?? await this.createReadSession();
-    if (read.projectRoot !== this.options.getProjectRoot()) throw new Error('Active project changed during package resolution');
+    if (read.projectRoot !== this.options.getProjectRoot()) throw new PerformancePackageResolutionError('stale-session', 'Active project changed during package resolution');
     let pending = read.models.get(model);
     if (!pending) { pending = new Live2DPerformanceSourceReader(this.files, this.options.resolveForRead).read(model); read.models.set(model, pending); }
     const source = await pending;
@@ -504,28 +618,4 @@ export class PerformancePackageService {
     this.writes = result.catch(() => {});
     return result;
   }
-}
-
-async function digest(bytes: Uint8Array): Promise<string> {
-  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice().buffer))].map(value => value.toString(16).padStart(2, '0')).join('');
-}
-
-function inspectPackageFile(text: string, kind: PerformanceKind, reference: string) {
-  const metadata = readLive2DPerformanceFileMetadata(text, kind, { kind: 'file', reference, resolvedPath: reference });
-  if (metadata.format === 'cubism3-motion') {
-    parseCubism3MotionBuffer(new TextEncoder().encode(text).buffer);
-  } else if (kind === 'expression') {
-    const json = packageRecord(JSON.parse(text));
-    const modern = metadata.format === 'cubism3-expression';
-    const parameters: unknown = modern ? json.Parameters : json.params;
-    if (!Array.isArray(parameters)) throw new Error('Expression parameters must be an array');
-    for (const raw of parameters) {
-      const parameter = packageRecord(raw);
-      const value = modern ? parameter.Value : parameter.val;
-      if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Invalid expression parameter value');
-      const blend = modern ? parameter.Blend : parameter.calc;
-      if (blend !== undefined && !(modern ? ['Add', 'Multiply', 'Overwrite'] : ['add', 'mult', 'set']).includes(String(blend))) throw new Error('Invalid expression blend');
-    }
-  }
-  return metadata;
 }

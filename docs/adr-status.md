@@ -48,7 +48,7 @@
 | [0037 项目画布与原生分辨率导出](adr/0037-project-video-format-and-native-resolution-export.md) | current, implemented | 项目输出像素、逻辑画布、独立预览质量、导出覆盖、帧率步进及流式转码混音、磁盘空间与输出生命周期契约的权威入口。 |
 | [0038 统一摄像机求值](adr/0038-unified-camera-evaluation.md) | current, partially implemented | 正式时间线按场景时间求值；运镜黑边按可见环境层的实际几何覆盖并集诊断，高频编辑复用覆盖输入未变的任务与结果，并限制图片加载并发和采样批次耗时。临时预览保留独立 `CameraController` 状态，角色跟随使用活动舞台锚点，Cubism 3+ 按 DisplayInfo 部件语义与层级排除乐器对身体锚点的影响；seek 和导出不重建历史角色姿态。 |
 
-| [0041 Live2D performance packages and contextual short names](adr/0041-live2d-performance-packages.md) | current, implemented | 模型声明提取、内容去重、社区 ZIP、项目独立采用、模型归属与动态短名、同 ID 自动升级、Stage/Seek/Bake 外部资源注册和统一 AI/Agent 能力目录的权威入口。 |
+| [0041 Live2D performance packages and contextual short names](adr/0041-live2d-performance-packages.md) | current, implemented | 模型声明提取、内容去重、社区 ZIP、项目独立采用、模型归属与动态短名、包内角色与模型资源收录、顶栏动作包编辑器、前缀批选与按资源名倒数第二段自动建角、独立预览演员、项目编辑保护与版本恢复、Stage/Seek/Bake 外部资源注册和统一 AI/Agent 能力目录的权威入口；单个表演资源不可用时跳过对应运行时动作，保留源语句并允许继续编辑。 |
 
 ## Proposed Decisions
 

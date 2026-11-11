@@ -1,3 +1,4 @@
+import { eventBus } from '../../../api/events';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { SearchableSelectProps } from '../../SearchableSelect';
@@ -104,6 +105,8 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
     {open && createPortal(<div ref={element => { overlayRef.current = element; props.onOverlayElementChange?.(element); }} id={id} role="dialog" aria-label={kind === 'motion' ? '选择动作' : '选择表情'} className="performance-picker" style={{ position: 'fixed', ...position }}
       onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); close(); triggerRef.current?.focus(); } }}>
       <strong>{character?.name || charId || '角色'} · {kind === 'motion' ? '动作' : '表情'}</strong>
+      <p className="performance-picker__hint">活动模型：{model || '未配置'}。分组优先展示同名角色；实际调用按原模型资源、模型默认归属、动作包顺序解析。</p>
+      <button className="btn" type="button" onClick={() => { close(); void eventBus.emit('ui:openPerformanceWorkbench'); }}>编辑动作包</button>
       {props.clearable && <button type="button" className="btn" onClick={() => { props.onChange(''); close(); }}>{props.clearLabel || '清除'}</button>}
       {performanceCatalog.loading ? <p role="status">正在读取资源…</p> : <fieldset disabled={pending} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <PerformanceBrowser items={items} value={props.value} onSelect={item => void choose(item)}

@@ -170,7 +170,7 @@ flowchart TD
 - [严格写入 gate](../../src/services/project-agent-service/ProjectAgentAuthoringGate.ts) 对完整候选调用位置化资源 gate。编辑器和[独立宿主](../../src/services/project-agent-standalone/StandaloneProjectAgentEngine.ts) 均装配共享目录，恢复和最终提交继续验证。独立宿主每次查询重新发现模板与标注。
 - [独立文件发现](../../src/services/live2d/ExternalPerformanceFiles.ts) 复用项目 figure 根、启用模板资产根和挂载根的资源索引，覆盖 `.mtn`、`.motion3.json`、`.exp.json`、`.exp3.json`。身份保留稳定引用，文件 metadata 与声明分开；外部文件及未解析标注不进入当前 scene 可写集合。
 - [后台诊断器](../../src/engine/daemons/ValidationDaemon.ts) 使用 canonical events 和共享目录，删除自身的模型时间推导、JSON 清单解析及组合模型 key 并集。
-- [真实标注跨入口检查](../../src/__tests__/ScopedEnhancement.integration.test.ts) 对齐手动选择、AI prompt/gate 与 Agent 查询；[Agent 位置检查](../../src/__tests__/ProjectAgentPositionCapabilities.test.ts)、[独立文件检查](../../src/__tests__/ExternalPerformanceFiles.test.ts)和[标注创作检查](../../src/__tests__/PerformanceAnnotations.integration.test.tsx)覆盖工具写入、说明保存重开、未安装恢复与兼容往返。
+- [真实标注跨入口检查](../../src/__tests__/ScopedEnhancement.integration.test.ts) 对齐手动选择、AI prompt/gate 与 Agent 查询；[Agent 位置检查](../../src/__tests__/ProjectAgentPositionCapabilities.test.ts)、[独立文件检查](../../src/__tests__/ExternalPerformanceFiles.test.ts)和[标注创作检查](../../src/__tests__/PerformanceAnnotations.integration.test.ts)覆盖工具写入、说明保存重开、未安装恢复与兼容往返。
 
 ### AI 能力投影与查询迁移
 

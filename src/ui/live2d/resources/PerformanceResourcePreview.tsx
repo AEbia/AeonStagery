@@ -1,0 +1,77 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useOptionalApp } from '../../context/AppContext';
+import { FormSelect } from '../../FormSelect';
+import { Live2DPreviewViewport } from '../Live2DPreviewViewport';
+import { leafName, type PerformanceItem } from '../performanceBrowserModel';
+import { resolvePerformancePreview } from '../resolvePerformancePreview';
+import '../performancePreview.css';
+
+type ResolvedPreview = Awaited<ReturnType<typeof resolvePerformancePreview>>;
+
+/** Keeps the isolated preview runtime outside resource and authoring panel lifecycles. */
+export function PerformanceResourcePreview({ item, playbackId, actor, onActorChange, modelOptions = [], onClose }: {
+  item: PerformanceItem;
+  playbackId: number;
+  actor: string;
+  onActorChange: (model: string) => void;
+  modelOptions?: readonly { value: string; label: string }[];
+  onClose?: () => void;
+}) {
+  const app = useOptionalApp();
+  const { fileAccess, projectResources, performancePackages, resourceAuthoring } = app?.services ?? {};
+  const services = useMemo(() => ({ fileAccess, projectResources, performancePackages, resourceAuthoring }),
+    [fileAccess, projectResources, performancePackages, resourceAuthoring]);
+  const [modelError, setModelError] = useState('');
+  const model = actor || item.model || modelOptions[0]?.value || '';
+  const identity = JSON.stringify([model, item.id, item.kind, item.key, item.namespace, item.sourceKey, item.packageEntry?.reference, item.external?.identity.reference, item.declaration?.file?.reference]);
+  const itemRef = useRef(item); itemRef.current = item;
+  const [resolved, setResolved] = useState<{ identity: string; model: string; result: ResolvedPreview } | null>(null);
+  const [failure, setFailure] = useState<{ identity: string; message: string } | null>(null);
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const selected = itemRef.current;
+    if (!model) return;
+    let cancelled = false;
+    setFailure(null);
+    void resolvePerformancePreview(selected, services, false, model !== selected.model).then(result => {
+      if (!cancelled) setResolved({ identity, model, result });
+    }, () => {
+      if (!cancelled) setFailure({ identity, message: '无法预览此动作，请检查资源文件或更换预览模型。' });
+    });
+    return () => { cancelled = true; };
+  }, [identity, model, services, retry]);
+
+  const current = resolved?.identity === identity;
+  const error = failure?.identity === identity ? failure.message : '';
+  return <section className="performance-preview" aria-label="动作效果预览">
+    <header className="performance-preview__heading">
+      <h2>效果预览</h2>
+      <span>{item.kind === 'motion' ? '动作' : '表情'}</span>
+    </header>
+    <div className="performance-preview__model">
+      <label>预览演员<FormSelect aria-label="预览演员" value={model} placeholder="选择用于预览的模型"
+        options={[...modelOptions, ...(model && !modelOptions.some(option => option.value === model) ? [{ value: model, label: leafName(model) }] : []), { value: '__browse__', label: '选择其他模型…' }]}
+        onChange={value => {
+          setModelError('');
+          if (value !== '__browse__') { onActorChange(value); return; }
+          void window.aeonStageryAPI?.dialog.showOpen({ title: '选择 Live2D 预览模型', properties: ['openFile'], filters: [{ name: 'Live2D 模型', extensions: ['json', 'wmdl'] }] })
+            .then(result => { const path = result.filePaths?.[0]; if (!result.canceled && path) onActorChange(path); })
+            .catch(() => setModelError('无法打开模型文件，请重新选择。'));
+        }} /></label>
+      {modelError && <p role="alert">{modelError}</p>}
+    </div>
+    <div className="performance-preview__canvas">
+      {!model ? <div className="performance-preview__empty">选择预览演员</div>
+        : error ? <div className="performance-preview__empty" role="alert"><p>{error}</p><button className="btn" type="button" onClick={() => setRetry(value => value + 1)}>重试预览</button></div>
+          : resolved && resolved.model === model ? <Live2DPreviewViewport key={model}
+            modelPath={model} kind={item.kind} resourceKey={resolved.result.key} resource={resolved.result.resource}
+            resourceName={item.name} playbackId={playbackId} open={current} onClose={onClose} />
+            : <p className="performance-preview__empty" role="status">正在加载预览…</p>}
+    </div>
+    <footer className="performance-preview__caption">
+      <strong title={item.name}>{item.name}</strong>
+      <span title={item.sourceKey}>{item.sourceKey ?? item.key}</span>
+    </footer>
+  </section>;
+}

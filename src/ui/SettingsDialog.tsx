@@ -1,4 +1,3 @@
-import { PerformanceResourcesSettings } from './live2d/PerformanceResourcesSettings';
 import { SettingsSection as Section, SettingsItem as SettingItem, SettingsSegmentedControl as SegmentedControl, SettingsTextInput as TextInput } from './settings/SettingsControls';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -72,14 +71,7 @@ function getProjectVoiceGenerationConfiguration(project: ProjectState | null): P
 }
 
 export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'general', onClose, directoryPicker, templateContent }: SettingsDialogProps) => {
-  const [performanceVisited, setPerformanceVisited] = useState(initialTab === 'live2d-resources');
-  useEffect(() => { if (!isOpen) setPerformanceVisited(false); }, [isOpen]);
-  const [performanceDirty, setPerformanceDirty] = useState(false);
-  useEffect(() => { if (!isOpen) setPerformanceDirty(false); }, [isOpen]);
-  const closeSettings = () => {
-    if (performanceDirty && !window.confirm('动作资源说明有未保存修改。关闭设置会丢弃修改，是否继续？')) return;
-    onClose();
-  };
+  const closeSettings = onClose;
   const dialogRef = useModalDialog(closeSettings, isOpen);
   const tabIdPrefix = React.useId();
   const { settings, setSetting } = useSettings();
@@ -224,7 +216,6 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
   };
 
   const tabs = findSettingsCategories(searchQuery);
-  useEffect(() => { if (isOpen && activeTab === 'live2d-resources') setPerformanceVisited(true); }, [activeTab, isOpen]);
   const activeCategory = SETTINGS_CATEGORIES.find(category => category.id === activeTab)!;
   const categoryIcons = { settings: IconSettings, activity: IconActivity, sparkles: IconSparkles, volume: IconVolume2, folder: IconFolder, info: IconInfo, dialogue: IconDialogue };
   const handleSearch = (query: string) => {
@@ -329,15 +320,12 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
             role="tabpanel"
             aria-labelledby={`${tabIdPrefix}-${activeTab}-tab`}
             tabIndex={0}
-            className={`settings-dialog__content${activeTab === 'live2d-resources' ? ' settings-dialog__content--performance' : ''}`}
+            className="settings-dialog__content"
             hidden={tabs.length === 0}
           >
             <div className="settings-navigation__scope">{activeCategory.scope}{activeTab === 'templates' && (' · ' + (currentProject?.metadata.name ?? '未打开项目'))}</div>
             <div hidden={activeTab !== 'templates'}>
               {templateContent ?? <p>打开项目后可配置模板包与默认预设。</p>}
-            </div>
-            <div className="settings-dialog__performance-panel" hidden={activeTab !== 'live2d-resources'}>
-              {isOpen && performanceVisited && <PerformanceResourcesSettings active={activeTab === 'live2d-resources'} onDirtyChange={setPerformanceDirty} />}
             </div>
             {activeTab === 'general' && (
               <Section title="基础体验">

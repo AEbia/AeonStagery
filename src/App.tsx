@@ -5,6 +5,7 @@ import { registerSceneSummaryProvider } from './services/crash/CrashReporter';
 import { buildRedactedSceneSummary } from './services/crash/sceneSummary';
 import {
   IconAgent,
+  IconActivity,
   IconAiProse,
   IconArrowLeft,
   IconBell,
@@ -50,8 +51,6 @@ import { ProjectSettingsDialog } from './ui/ProjectSettingsDialog';
 import { FirstLessonController } from './ui/onboarding/FirstLessonController';
 import { TemplatePackageSelector } from './ui/templates/TemplateCapabilityConfig';
 import { TemplateProjectConfigDialog } from './ui/templates/TemplateProjectConfigDialog';
-import { PerformanceAnnotationEditor } from './ui/templates/PerformanceAnnotationEditor';
-import { TemplatePerformanceProfileEditor } from './ui/templates/TemplatePerformanceProfileEditor';
 import { WebGalRegenerateDialog } from './ui/WebGalRegenerateDialog';
 import { Live2DRuntimeMissingDialog } from './ui/live2d/Live2DRuntimeMissingDialog';
 import { CollaborationConnectPanel } from './ui/CollaborationConnectPanel';
@@ -77,6 +76,7 @@ const BakeProgressOverlay = React.lazy(() => import('./ui/BakeProgressOverlay'))
 const SettingsDialog = React.lazy(() => import('./ui/SettingsDialog').then(m => ({ default: m.SettingsDialog })));
 const ChangelogDialog = React.lazy(() => import('./ui/changelog/ChangelogDialog').then(m => ({ default: m.ChangelogDialog })));
 const VoiceWorkbench = React.lazy(() => import('./ui/voice/VoiceWorkbench').then(m => ({ default: m.VoiceWorkbench })));
+const PerformanceWorkbench = React.lazy(() => import('./ui/live2d/PerformanceWorkbench').then(m => ({ default: m.PerformanceWorkbench })));
 
 function isCurrentBootstrapLifecycle(ref: { current: number }, generation: number): boolean {
   return ref.current === generation;
@@ -130,18 +130,16 @@ function AppContent({ contextValue, sessionBindings }: {
   const {
     showExport, setShowExport, showWebGalRegenerate, setShowWebGalRegenerate,
     showAIWorkbench, setShowAIWorkbench, showVoiceWorkbench, setShowVoiceWorkbench,
+    showPerformanceWorkbench, setShowPerformanceWorkbench,
     voiceWorkbenchContext, isSettingsOpen, isSettingsClosing, settingsInitialTab,
     hasUnreadChangelog, isChangelogOpen, setIsChangelogOpen,
     showLive2DRuntimeDialog, setShowLive2DRuntimeDialog, live2DRuntimeReport,
-    setIsPerformanceProfileEditorDirty, handleCloseSettings, handleRestartApp,
+    handleCloseSettings, handleRestartApp,
   } = useAppDialogs();
-  const [profileEditorDirty, setProfileEditorDirty] = useState(false);
-  const [annotationEditorDirty, setAnnotationEditorDirty] = useState(false);
-  useEffect(() => { setIsPerformanceProfileEditorDirty(profileEditorDirty || annotationEditorDirty); }, [profileEditorDirty, annotationEditorDirty, setIsPerformanceProfileEditorDirty]);
   const project = useAppProjectWorkspace(contextValue, hasLoadedScene);
   const { setIsCollaborationJoinHomeLocked } = project;
   const {
-    currentProject, templatePackages, templatePackageRevision, isCollaborationJoinHomeLocked,
+    currentProject, templatePackages, isCollaborationJoinHomeLocked,
     handleLoadFile, handleCreateProject, handleOpenProject, handleOpenRecentProject, handleRenameProject,
     handleRegenerateWebGalScene, handleRegisterWebGalAssetSource, handleSaveTemplateConfiguration,
     handleBrowseCreateLocation, handleBrowseCollaborationDirectory, handleImportTemplatePackage, handleDeleteTemplatePackage,
@@ -185,10 +183,11 @@ function AppContent({ contextValue, sessionBindings }: {
     setIsCollaborationJoinHomeLocked(false);
     setShowAIWorkbench(false);
     setShowVoiceWorkbench(false);
+    setShowPerformanceWorkbench(false);
     setShowExport(false);
     setShowWebGalRegenerate(false);
     setRenameTarget(null);
-  }, [handleCloseProject, returnHome, setIsCollaborationJoinHomeLocked, setShowAIWorkbench, setShowVoiceWorkbench, setShowExport, setShowWebGalRegenerate]);
+  }, [handleCloseProject, returnHome, setIsCollaborationJoinHomeLocked, setShowAIWorkbench, setShowVoiceWorkbench, setShowPerformanceWorkbench, setShowExport, setShowWebGalRegenerate]);
   const layout = useAppLayout(hasLoadedScene);
   const {
     contextTab, sidePanelView, isTracksMode, leftPanelWidth, sidePanelWidth,
@@ -329,8 +328,18 @@ function AppContent({ contextValue, sessionBindings }: {
               </button>
             )}
 
-            {/* AI 与语音创作工具组合 */}
+            {/* 创作工作台入口 */}
             <div className="top-bar__creation-capsule">
+              <button
+                className={`btn btn--secondary btn--sm top-bar__performance-trigger ${showPerformanceWorkbench ? 'btn--active' : ''}`}
+                onClick={() => setShowPerformanceWorkbench(true)}
+                title="Live2D 动作工作台：角色表演、动作模板与资源预览"
+                aria-haspopup="dialog"
+                aria-expanded={showPerformanceWorkbench}
+                disabled={!initialized}
+              >
+                <IconActivity width={14} height={14} /> Live2D 动作
+              </button>
               <button
                 className={`btn btn--secondary btn--sm top-bar__ai-trigger ${showAIWorkbench ? 'btn--active' : ''}`}
                 onClick={() => setShowAIWorkbench(!showAIWorkbench)}
@@ -733,28 +742,22 @@ function AppContent({ contextValue, sessionBindings }: {
                   />
                 ) : (
                   <>
-                    <p className="settings-template-panel__empty">未打开项目。AI 表演模板可独立编辑；项目模板启用顺序与角色导入会在打开项目后显示。</p>
+                    <p className="settings-template-panel__empty">打开项目后可配置模板启用顺序与导入角色。动作包在顶部「Live2D 动作」中编辑。</p>
                     <TemplatePackageSelector packages={templatePackages} onDeletePackage={handleDeleteTemplatePackage} />
                   </>
                 )}
-                <TemplatePerformanceProfileEditor
-                  service={contextValue.services.templatePerformanceProfiles}
-                  packages={contextValue.services.templatePackages.getPackages()}
-                  revision={templatePackageRevision}
-                  enabledTemplateIds={currentProject
-                    ? currentProject.metadata.templates?.enabledTemplateIds ?? []
-                    : undefined}
-                  onDirtyChange={setProfileEditorDirty}
-                />
-                <PerformanceAnnotationEditor
-                  service={contextValue.services.templatePerformanceProfiles}
-                  revision={templatePackageRevision}
-                  onDirtyChange={setAnnotationEditorDirty}
-                />
               </div>
             )}
           />
         )}
+      </React.Suspense>
+
+      <React.Suspense fallback={null}>
+        {showPerformanceWorkbench && <PerformanceWorkbench
+          key={currentProject?.rootPath ?? 'no-project'}
+          onClose={() => setShowPerformanceWorkbench(false)}
+          projectName={currentProject?.metadata.name}
+        />}
       </React.Suspense>
 
       <React.Suspense fallback={null}>

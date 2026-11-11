@@ -4,8 +4,11 @@ import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IFileAccess } from '../services/io/IFileAccess';
 import { PerformancePackageService } from '../services/live2d/PerformancePackageService';
+import { modelPerformanceSourceId, performancePackageDraft, type PerformancePackageDraft } from '../services/live2d/PerformancePackageAuthoring';
+import { Live2DPerformanceSourceReader } from '../services/live2d/Live2DPerformanceSourceReader';
 import { preparePerformancePackages } from '../services/live2d/PerformancePackagePreparation';
 import { TemplatePackageCatalog } from '../services/template-package/TemplatePackageCatalog';
+import { buildTemplateAuthoringPreview, SEMANTIC_BUILTIN_TEMPLATE_PACKAGE } from '../services/template-package';
 import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
 import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
 import { createModelCapabilityPort } from '../services/ai-authoring/ModelCapabilityPort';
@@ -73,6 +76,76 @@ async function fixture() {
 }
 
 describe('performance package service and scene integration', () => {
+  it('keeps character-specific meanings for a shared model across rename and explicit model rebinding', async () => {
+    const f = await fixture();
+    const pkg = await f.create(); await f.service.adopt(pkg.destination);
+    const wave = pkg.manifest.performanceResources!.entries.find(item => item.sourceKey === 'mygo/anon/wave')!;
+    await f.service.saveRolePerformance({ id: 'greeting', characterId: 'renamed', name: '告别', description: '克制地挥手', kind: 'motion', bindings: [
+      { model: 'target.model3.json', resource: { kind: 'package', packageId: 'shared', entryId: wave.id } },
+    ] });
+    await f.service.saveRolePerformance({ id: 'greeting-other', characterId: 'other', name: '招呼', description: '热情地挥手', kind: 'motion', bindings: [
+      { model: 'target.model3.json', resource: { kind: 'package', packageId: 'shared', entryId: wave.id } },
+    ] });
+    const document = structuredClone(f.document);
+    document.meta.characters!.push({ id: 'other', name: '另一角色', model: 'target.model3.json' });
+    document.meta.characters![0].name = '修改后的名称';
+    const query = (target: string) => new Live2DPerformanceCatalog(nodeFiles, f.resolve, undefined, f.service).query({
+      context: new PerformanceSceneContext(document), locator: { kind: 'insert-statement', statementIndex: 1, time: 0, target },
+    });
+    expect((await query('renamed')).packageEntries?.find(item => item.key === 'shared@mygo/anon:wave')?.description).toBe('告别：克制地挥手');
+    expect((await query('other')).packageEntries?.find(item => item.key === 'shared@mygo/anon:wave')?.description).toBe('招呼：热情地挥手');
+    await fs.writeFile(path.join(f.project, 'outfit.model3.json'), JSON.stringify({ Version: 3, FileReferences: { Moc: 'model.moc3', Textures: [], Motions: { hello_02: [{ File: 'wave.motion3.json' }] } } }));
+    await fs.copyFile(path.join(f.source, 'wave.motion3.json'), path.join(f.project, 'wave.motion3.json'));
+    document.meta.characters![0].model = 'outfit.model3.json';
+    expect((await query('renamed')).diagnostics.some(item => item.code === 'role-binding-unresolved')).toBe(true);
+    const role = (await f.service.readState()).rolePerformances![0];
+    await expect(f.service.saveRolePerformance({ ...role, id: 'duplicate', bindings: role.bindings.map(binding => ({ ...binding,
+      resource: { ...binding.resource, extension: 'preserved metadata cannot change identity' },
+    })) })).rejects.toThrow('另一条表演');
+    await f.service.saveRolePerformance({ ...role, bindings: [...role.bindings, { model: 'outfit.model3.json', resource: { kind: 'native', key: 'hello_02' } }] });
+    const snapshot = await query('renamed');
+    expect(snapshot.entries.find(item => item.identity.key === 'hello_02')?.annotations[0]?.description).toBe('告别：克制地挥手');
+    expect(snapshot.diagnostics.some(item => item.code === 'role-binding-unresolved')).toBe(false);
+    await fs.writeFile(path.join(f.project, 'wave.motion3.json'), motion(3));
+    const changed = await query('renamed');
+    expect(changed.diagnostics.some(item => item.code === 'role-binding-unresolved')).toBe(true);
+    expect(changed.entries.find(item => item.identity.key === 'hello_02')?.annotations).toEqual([]);
+    expect((await f.service.readState()).rolePerformances!.find(item => item.id === 'greeting')!.bindings).toHaveLength(2);
+  });
+
+  it('collects independent files into an adopted package without modifying the target model', async () => {
+    const f = await fixture();
+    const before = await fs.readFile(path.join(f.project, 'target.model3.json'), 'utf8');
+    const destination = path.join(f.root, 'standalone');
+    const result = await f.service.createFromFiles({ destination, id: 'standalone', name: 'Standalone', owner: 'hero', resources: [
+      { reference: path.join(f.source, 'wave.motion3.json'), kind: 'motion', description: 'Greeting' },
+      { reference: path.join(f.source, 'missing.motion3.json'), kind: 'motion' },
+    ] });
+    expect(result.manifest.performanceResources!.entries).toHaveLength(1);
+    expect(result.diagnostics).toHaveLength(1);
+    await f.service.adopt(destination);
+    expect(await f.service.resolve('target.model3.json', 'motion', 'standalone@hero:wave')).toMatchObject({ external: true, description: 'Greeting' });
+    expect(await fs.readFile(path.join(f.project, 'target.model3.json'), 'utf8')).toBe(before);
+  });
+
+  it('pins locally edited package generations when a newer source is installed', async () => {
+    const f = await fixture(); const original = await f.create(); await f.service.adopt(original.destination);
+    const wave = original.manifest.performanceResources!.entries[0];
+    await f.service.writeDescriptions('shared', { [wave.id]: 'Project meaning' });
+    const newer = await f.create('shared', '2.0.0');
+    f.catalog.setPackages([{ manifest: newer.manifest, source: { scope: 'user', packageRoot: newer.destination, manifestPath: path.join(newer.destination, 'manifest.v2.json') } }]);
+    const session = await f.service.createReadSession();
+    expect(session.state.packages[0].version).toBe('1.0.0');
+    expect(session.manifests[0].performanceResources!.entries[0].description).toBe('Project meaning');
+    expect(session.diagnostics).toHaveLength(1);
+    await f.service.adopt(newer.destination);
+    expect((await f.service.readState()).packages[0].version).toBe('2.0.0');
+    await f.service.restorePackage('shared');
+    const restored = await f.service.createReadSession();
+    expect(restored.state.packages[0].version).toBe('1.0.0');
+    expect(restored.manifests[0].performanceResources!.entries[0].description).toBe('Project meaning');
+  });
+
   it('reassigns selected entries independently of source prefixes while retaining files and concurrent descriptions', async () => {
     const f = await fixture();
     const made = await f.create(); await f.service.adopt(made.destination);
@@ -174,13 +247,143 @@ describe('performance package service and scene integration', () => {
     },
   );
 
-  it('still rejects unavailable performances on a readable model', async () => {
+  it('commits the default dialogue template with a missing idle motion and keeps subsequent edits undoable', async () => {
     const f = await fixture();
+    await f.service.adopt((await f.create()).destination);
     await f.service.bindModelOwner('target.model3.json', 'mygo/anon');
     const pipeline = new SemanticScenePipeline({ resolveAsset: f.resolve,
+      prepareSource: async source => {
+        const detached = structuredClone(source);
+        await materializeResourceMotionDurations(detached, nodeFiles, f.resolve,
+          async (model, key) => (await f.service.resolve(model, 'motion', key)).file.durationSeconds);
+        return detached;
+      },
       preparePerformances: (source, prepared) => preparePerformancePackages(f.service, source, prepared, f.resolve) });
-    await expect(pipeline.processDocument(f.document)).rejects.toMatchObject({ code: 'not-found' });
+    const store = new DocumentStore();
+    const coordinator = new SemanticDocumentCoordinator(store, pipeline, { projectPreparedScene: async () => undefined });
+    const authoring = new SemanticAuthoringApplicationService(store, coordinator);
+    await coordinator.applyDocument(f.document);
+    const combo = SEMANTIC_BUILTIN_TEMPLATE_PACKAGE.manifest.authoringCombos!.find(item => item.id === 'dialogue_push')!;
+    const preview = buildTemplateAuthoringPreview(combo, {
+      anchorTime: 3, correlationId: 'missing-idle', scope: { kind: 'character', charId: 'renamed' },
+    })!;
+
+    const receipt = await authoring.author(preview.intent);
+    const saved = store.getCurrentSceneDocumentSnapshot()!;
+    expect(saved.statements).toHaveLength(2);
+    const dialogue = saved.statements.find(statement => statement.id === receipt.createdStatementIds[0])!;
+    expect(dialogue.companions).toEqual([expect.objectContaining({ type: 'characterPerformance',
+      params: { target: 'renamed', motion: { kind: 'resource', key: 'idle', durationSeconds: 1 } },
+    })]);
+    const reopened = await pipeline.processRawJson(JSON.stringify(saved));
+    expect(reopened.source).toEqual(saved);
+    expect(reopened.prepared.live2dPerformances).toHaveLength(2);
+    expect(reopened.prepared.actions.filter(action => action.source.statementId === dialogue.id).map(action => action.action))
+      .not.toContain('playMotion');
+
+    await authoring.author({ ...preview.intent, correlationId: 'next-dialogue' });
+    expect(store.getCurrentSceneDocumentSnapshot()!.statements).toHaveLength(3);
+    expect(await authoring.undo()).toBe(true);
+    expect(store.getCurrentSceneDocumentSnapshot()).toEqual(saved);
+    expect(await authoring.redo()).toBe(true);
+    expect(store.getCurrentSceneDocumentSnapshot()!.statements).toHaveLength(3);
+
+    await fs.writeFile(path.join(f.project, 'idle.motion3.json'), motion());
+    await fs.writeFile(path.join(f.project, 'target.model3.json'), JSON.stringify({ Version: 3,
+      FileReferences: { Moc: 'target.moc3', Textures: [], Motions: { idle: [{ File: 'idle.motion3.json' }] } },
+    }));
+    const recovered = await pipeline.processRawJson(JSON.stringify(saved));
+    expect(recovered.prepared.actions.filter(action => action.source.statementId === dialogue.id))
+      .toContainEqual(expect.objectContaining({ action: 'playMotion',
+        params: expect.objectContaining({ motion: expect.objectContaining({ key: 'idle', durationSeconds: 2 }) }),
+      }));
   });
+
+  it('rejects preparation from another project instead of treating it as an unavailable resource', async () => {
+    const f = await fixture();
+    await f.service.adopt((await f.create()).destination);
+    await f.service.bindModelOwner('target.model3.json', 'mygo/anon');
+    const session = { ...await f.service.createReadSession(), projectRoot: path.join(f.root, 'other-project') };
+    const pipeline = new SemanticScenePipeline({ resolveAsset: f.resolve,
+      preparePerformances: (source, prepared) => preparePerformancePackages(f.service, source, prepared, f.resolve, session) });
+    await expect(pipeline.processDocument(f.document)).rejects.toMatchObject({ code: 'stale-session' });
+  });
+
+  it.each(['missing', 'ambiguous', 'incompatible', 'unreadable', 'invalid-key'] as const)(
+    'keeps source editable and prepares healthy peers when a performance is %s', async failure => {
+      const f = await fixture();
+      const made = await f.create();
+      if (failure === 'ambiguous') {
+        const resources = made.manifest.performanceResources!;
+        const entry = resources.entries.find(item => item.kind === 'motion')!;
+        made.manifest.performanceResources = { ...resources, entries: [...resources.entries, { ...entry, id: 'duplicate' }] };
+        await fs.writeFile(path.join(made.destination, 'manifest.v2.json'), JSON.stringify(made.manifest));
+      }
+      await f.service.adopt(made.destination);
+      await f.service.bindModelOwner('target.model3.json', 'mygo/soyo');
+      // This owner has a healthy motion; the expression is explicitly borrowed.
+      f.document.statements[0].params = { target: 'renamed', motion: { kind: 'resource', key: 'wave' }, expression: 'anon:smile' };
+      let key = 'idle';
+      let model = 'target.model3.json';
+      if (failure === 'ambiguous') key = 'anon:wave';
+      if (failure === 'invalid-key') key = 'removed/native/key';
+      if (failure === 'incompatible') {
+        model = 'legacy.model.json'; key = 'soyo:wave';
+        await fs.writeFile(path.join(f.project, model), JSON.stringify({ model: 'legacy.moc', textures: [] }));
+      }
+      if (failure === 'unreadable') {
+        await fs.writeFile(path.join(f.project, model), JSON.stringify({ Version: 3,
+          FileReferences: { Moc: 'target.moc3', Textures: [], Motions: { idle: [{ File: 'missing.motion3.json' }] } },
+        }));
+      }
+      f.document.meta.characters!.push({ id: 'broken', name: 'Broken', model });
+      f.document.statements.unshift({ id: 'broken-performance', type: 'characterPerformance', time: 0,
+        params: { target: 'broken', motion: { kind: 'resource', key, durationSeconds: 3 }, expression: 'missing' } });
+      const pipeline = new SemanticScenePipeline({ resolveAsset: f.resolve,
+        preparePerformances: (source, prepared) => preparePerformancePackages(f.service, source, prepared, f.resolve) });
+
+      const bundle = await pipeline.processDocument(f.document);
+
+      expect(bundle.source.statements[0]).toEqual(f.document.statements[0]);
+      expect(bundle.compiled.actions.filter(action => action.source.statementId === 'broken-performance')).toHaveLength(2);
+      expect(bundle.prepared.actions.filter(action => action.source.statementId === 'broken-performance')).toEqual([]);
+      expect(bundle.prepared.live2dPerformances).toHaveLength(2);
+      expect(bundle.prepared.live2dMotionSelections).toHaveLength(1);
+      expect(bundle.prepared.durationSeconds).toBe(bundle.compiled.durationSeconds);
+    },
+  );
+
+  it.each(['no-parameters', 'unavailable-uri', 'empty-uri'] as const)(
+    'skips an unusable external motion (%s) while retaining its playable expression', async failure => {
+      const f = await fixture();
+      await f.service.adopt((await f.create()).destination);
+      await f.service.bindModelOwner('target.model3.json', 'mygo/anon');
+      if (failure === 'no-parameters') {
+        const session = await f.service.createReadSession();
+        const manifest = structuredClone(session.manifests[0]);
+        const resources = manifest.performanceResources!;
+        manifest.performanceResources = { ...resources, entries: resources.entries.map(entry => entry.kind === 'motion'
+          ? { ...entry, files: entry.files.map(file => ({ ...file, parameterIds: [] })) } : entry) };
+        await fs.writeFile(path.join(f.project, session.state.packages[0].manifest), JSON.stringify(manifest));
+      }
+      const selection = await f.service.resolve('target.model3.json', 'motion', 'wave');
+      const pipeline = new SemanticScenePipeline({ resolveAsset: f.resolve,
+        preparePerformances: (source, prepared) => preparePerformancePackages(f.service, source, prepared, async reference => {
+          if (reference === selection.reference) {
+            if (failure === 'unavailable-uri') throw new Error('Asset unavailable');
+            if (failure === 'empty-uri') return '  ';
+          }
+          return f.resolve(reference);
+        }) });
+
+      const bundle = await pipeline.processDocument(f.document);
+
+      expect(bundle.source).toEqual(f.document);
+      expect(bundle.prepared.actions.map(action => action.action)).toEqual(['setExpression']);
+      expect(bundle.prepared.live2dPerformances).toHaveLength(1);
+      expect(bundle.prepared.live2dMotionSelections).toEqual([]);
+    },
+  );
 
   it('keeps fades distinct for logical motions sharing deduplicated bytes', async () => {
     const f = await fixture();
@@ -434,4 +637,125 @@ describe('performance package service and scene integration', () => {
     process.stdout.write('Large performance package: ' + JSON.stringify({ motions: motions.length, entries: made.manifest.performanceResources!.entries.length, uniqueFiles: made.uniqueFiles, diagnostics: made.diagnostics.length, invalidExamples: made.diagnostics.filter(item => item.code === 'invalid-file').slice(0, 3), catalogMs: Math.round(performance.now() - catalogStarted), totalMs: Math.round(performance.now() - started) }) + '\n');
   }, 120_000);
 
+});
+
+describe('atomic package authoring', () => {
+  async function draftFixture() {
+    const f = await fixture();
+    const read = await new Live2DPerformanceSourceReader(nodeFiles, f.resolve).read(path.join(f.source, 'model.model3.json'));
+    const selected = read.entries.filter(entry => entry.identity.key !== 'mygo/anon/missing');
+    const draft: PerformancePackageDraft = {
+      id: 'authored', name: 'Authored actions',
+      roles: [{ name: '爱音' }, { name: 'soyo' }, { name: 'empty' }],
+      entries: selected.map((source, index) => ({
+        id: `entry-${index}`, kind: source.identity.kind, sourceKey: source.identity.key,
+        owner: source.identity.key.includes('/soyo/') ? 'soyo' : '爱音', description: `Meaning ${index}`,
+        source: { kind: 'model', model: path.join(f.source, 'model.model3.json'), resourceId: modelPerformanceSourceId(source) },
+      })),
+    };
+    return { ...f, draft };
+  }
+
+  it.each([
+    ['cubism3-expression', undefined], ['cubism3-expression', null], ['cubism3-expression', []],
+    ['cubism2-expression', undefined], ['cubism2-expression', null], ['cubism2-expression', []],
+  ] as const)('saves and reopens a default %s with %j parameters without changing its file', async (format, parameters) => {
+    const f = await fixture();
+    const modern = format === 'cubism3-expression';
+    const text = JSON.stringify(modern
+      ? { Type: 'Live2D Expression', FadeInTime: 0.25, FadeOutTime: 0.5, Parameters: parameters }
+      : { type: 'Live2D Expression', fade_in: 250, fade_out: 500, params: parameters });
+    const model = path.join(f.source, modern ? 'model.model3.json' : 'model.json');
+    const expressionFile = modern ? 'default.exp3.json' : 'default.exp.json';
+    await fs.writeFile(path.join(f.source, expressionFile), text);
+    await fs.writeFile(model, JSON.stringify(modern
+      ? { Version: 3, FileReferences: { Moc: 'model.moc3', Textures: [], Expressions: [{ Name: 'anon/default', File: expressionFile }] } }
+      : { model: 'model.moc', textures: [], expressions: [{ name: 'anon/default', file: expressionFile }] }));
+    const source = (await new Live2DPerformanceSourceReader(nodeFiles, f.resolve).read(model)).entries[0];
+    const saved = await f.service.savePackage({
+      id: 'defaults', name: 'Default expressions', roles: [{ name: 'anon' }],
+      entries: [{ id: 'default', kind: 'expression', sourceKey: source.identity.key, owner: 'anon',
+        source: { kind: 'model', model, resourceId: modelPerformanceSourceId(source) },
+      }],
+    });
+    expect(saved.performanceResources?.entries).toMatchObject([{ id: 'default', kind: 'expression', sourceKey: 'anon/default',
+      name: 'default', files: [{ format, parameterIds: [], fadeInSeconds: 0.25, fadeOutSeconds: 0.5 }],
+    }]);
+    await fs.rm(f.source, { recursive: true });
+    const session = await f.service.createReadSession();
+    const reopened = await f.service.savePackage(performancePackageDraft(session.manifests[0], session.state.packages[0].manifest));
+    expect(reopened.performanceResources).toEqual(saved.performanceResources);
+    const state = await f.service.readState();
+    const packageRoot = path.dirname(path.join(f.project, state.packages[0].manifest));
+    expect(await fs.readFile(path.join(packageRoot, reopened.performanceResources!.entries[0].files[0].file), 'utf8')).toBe(text);
+  });
+
+  it('deduplicates shared files, retains empty roles and remains playable after removing all source models', async () => {
+    const f = await draftFixture();
+    const sourceBefore = await fs.readFile(path.join(f.source, 'model.model3.json'), 'utf8');
+    const saved = await f.service.savePackage(f.draft);
+    expect(saved.performanceResources?.entries).toHaveLength(3);
+    expect(saved.assets?.index).toHaveLength(2);
+    expect(saved.performanceResources?.roles).toEqual(f.draft.roles);
+    expect(saved.performanceResources?.entries[0].files[0].fadeInSeconds).toBe(0.2);
+    expect(await fs.readFile(path.join(f.source, 'model.model3.json'), 'utf8')).toBe(sourceBefore);
+    await fs.rm(f.source, { recursive: true });
+    const session = await f.service.createReadSession();
+    const reference = session.state.packages[0].manifest;
+    const edit = performancePackageDraft(session.manifests[0], reference);
+    const edited = await f.service.savePackage({ ...edit, name: 'Edited actions', entries: edit.entries.map(entry => ({ ...entry, description: 'Revised meaning' })) });
+    expect(edited.performanceResources?.entries.map(entry => entry.id)).toEqual(saved.performanceResources?.entries.map(entry => entry.id));
+    expect(edited.performanceResources?.roles).toEqual(f.draft.roles);
+    expect((await f.service.readState()).packages[0].previous?.manifest).toBe(reference);
+    const selected = await f.service.resolve('target.model3.json', 'motion', 'authored@爱音:wave');
+    expect(selected).toMatchObject({ external: true, sourceKey: 'mygo/anon/wave', description: 'Revised meaning' });
+    await expect(fs.access(path.join(f.project, selected.reference))).resolves.toBeUndefined();
+  });
+
+  it('collects selected resources from several models without conflating roles or duplicate source keys', async () => {
+    const f = await draftFixture();
+    const second = path.join(f.root, 'second.model3.json');
+    await fs.writeFile(second, JSON.stringify({ Version: 3, FileReferences: { Motions: { 'anon/point': [{ File: 'source/wave.motion3.json', FadeOutTime: 0.45 }] } } }));
+    const source = (await new Live2DPerformanceSourceReader(nodeFiles, f.resolve).read(second)).entries[0];
+    const saved = await f.service.savePackage({ ...f.draft, entries: [...f.draft.entries, {
+      id: 'second', kind: 'motion', sourceKey: source.identity.key, owner: '爱音',
+      source: { kind: 'model', model: second, resourceId: modelPerformanceSourceId(source) },
+    }, { ...f.draft.entries[0], id: 'borrowed', owner: 'empty' }] });
+    expect(saved.performanceResources?.entries).toHaveLength(5);
+    expect(saved.assets?.index).toHaveLength(2);
+    expect(saved.performanceResources?.entries.find(entry => entry.id === 'second')?.files[0].fadeOutSeconds).toBe(0.45);
+    expect((await f.service.resolve('target.model3.json', 'motion', 'authored@empty:wave')).sourceKey).toBe('mygo/anon/wave');
+    expect((await f.service.resolve('target.model3.json', 'motion', 'authored@爱音:point')).sourceKey).toBe('anon/point');
+  });
+
+  it('keeps the previous generation when a selected file or the final configuration write fails', async () => {
+    const f = await draftFixture(); await f.service.savePackage(f.draft);
+    const session = await f.service.createReadSession();
+    const baseline = await f.service.readState();
+    const edit = performancePackageDraft(session.manifests[0], baseline.packages[0].manifest);
+    const broken = f.draft.entries[0];
+    await fs.unlink(path.join(f.source, 'wave.motion3.json'));
+    await expect(f.service.savePackage({ ...edit, roles: [...edit.roles, { name: 'new' }], entries: [...edit.entries, { ...broken, id: 'missing', owner: 'new' }] })).rejects.toThrow();
+    expect(await f.service.readState()).toEqual(baseline);
+    const replace = vi.spyOn(nodeFiles, 'replaceFile');
+    replace.mockImplementationOnce((source, target) => fs.rename(source, target));
+    replace.mockRejectedValueOnce(new Error('configuration write failed'));
+    await expect(f.service.savePackage({ ...edit, entries: edit.entries.map(entry => ({ ...entry, description: 'Failed publication' })) })).rejects.toThrow();
+    replace.mockRestore();
+    expect(await f.service.readState()).toEqual(baseline);
+    expect((await f.service.resolve('target.model3.json', 'motion', 'authored@爱音:wave')).description).toBe('Meaning 0');
+    await f.service.savePackage({ ...edit, entries: edit.entries.map(entry => ({ ...entry, description: 'Retry succeeds' })) });
+    expect((await f.service.createReadSession()).manifests[0].performanceResources?.entries[0].description).toBe('Retry succeeds');
+  });
+
+  it('rejects stale drafts and same-role leaf collisions before changing the adopted package', async () => {
+    const f = await draftFixture(); await f.service.savePackage(f.draft);
+    const session = await f.service.createReadSession();
+    const edit = performancePackageDraft(session.manifests[0], session.state.packages[0].manifest);
+    await expect(f.service.savePackage({ ...edit, entries: edit.entries.map(entry => ({ ...entry, owner: '爱音' })) })).rejects.toThrow();
+    expect((await f.service.readState()).packages[0].manifest).toBe(edit.baseManifest);
+    await f.service.savePackage({ ...edit, name: 'New revision' });
+    await expect(f.service.savePackage({ ...edit, name: 'Stale revision' })).rejects.toThrow();
+    expect((await f.service.createReadSession()).manifests[0].template.name).toBe('New revision');
+  });
 });

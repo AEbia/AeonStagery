@@ -1,3 +1,4 @@
+import { roleBindingKey } from './RolePerformance';
 import { PerformancePackageResolutionError, type PerformancePackageService, type PerformancePackageCapability, type PerformancePackageReadSession } from './PerformancePackageService';
 import type { PerformanceAnnotation, PerformanceAnnotationSource } from './PerformanceAnnotations';
 import type { CharacterMotionOutput } from '../../api/types/semantic-scene';
@@ -26,7 +27,7 @@ export interface PerformanceCatalogEntry extends Live2DPerformanceSource {
 }
 
 export interface PerformanceCatalogDiagnostic {
-  readonly code: PerformanceProfileDiagnostic['code'] | 'profile-model-unconfigured' | 'profile-model-failed' | 'annotation-conflict' | 'annotation-unresolved';
+  readonly code: PerformanceProfileDiagnostic['code'] | 'profile-model-unconfigured' | 'profile-model-failed' | 'annotation-conflict' | 'annotation-unresolved' | 'role-binding-unresolved';
   readonly characterId?: string;
   readonly profileId?: string;
   readonly model?: string;
@@ -125,7 +126,7 @@ export class Live2DPerformanceCatalog {
     private readonly fileAccess: Pick<IFileAccess, 'readFile' | 'stat'>,
     private readonly resolveForRead: (reference: string) => Promise<string>,
     private readonly discoverExternalFiles?: (includeFileMetadata: boolean) => Promise<ExternalPerformanceDiscoveryResult>,
-    private readonly performancePackages?: Pick<PerformancePackageService, 'createReadSession' | 'listForModel' | 'resolve'>,
+    private readonly performancePackages?: Pick<PerformancePackageService, 'createReadSession' | 'listForModel' | 'resolve'> & Partial<Pick<PerformancePackageService, 'fingerprintRoleBinding'>>,
   ) {}
 
   /** Share model facts only within one validation pass; discard the session afterwards. */
@@ -158,6 +159,7 @@ export class Live2DPerformanceCatalog {
 
   async query(input: PerformanceCatalogQuery): Promise<PerformanceCatalogSnapshot> {
     const position = input.context.resolve(input.locator);
+    const packageSession = await this.readPackages();
     const activeModel = position.ok ? position.value.model : undefined;
     const characters = input.context.document.meta.characters ?? [];
     const diagnostics: PerformanceCatalogDiagnostic[] = [];
@@ -253,6 +255,30 @@ export class Live2DPerformanceCatalog {
         annotations.set(id, []);
       } else annotations.set(id, winning);
     }
+    const rolePerformances = (packageSession?.state.rolePerformances ?? []).filter(item => input.purpose !== 'browse' && position.ok && item.characterId === position.value.characterId);
+    const staleRoles = new Set<string>();
+    for (const performance of rolePerformances) {
+      const binding = performance.bindings.find(item => item.model === activeModel);
+      if (!binding) {
+        diagnostics.push({ code: 'role-binding-unresolved', characterId: performance.characterId, model: activeModel, kind: performance.kind, key: performance.id, message: `「${performance.name}」尚未对应当前模型的资源。` });
+        continue;
+      }
+      if (binding.fingerprint && packageSession && this.performancePackages?.fingerprintRoleBinding) {
+        const current = await this.performancePackages.fingerprintRoleBinding(binding, performance.kind, packageSession).catch(() => undefined);
+        if (current !== binding.fingerprint) {
+          staleRoles.add(performance.id);
+          diagnostics.push({ code: 'role-binding-unresolved', characterId: performance.characterId, model: activeModel, kind: performance.kind, key: performance.id, message: `「${performance.name}」的资源内容已变化，请预览后重新确认对应。` });
+          continue;
+        }
+      }
+      if (binding.resource.kind !== 'native') continue;
+      const id = identityKey({ model: binding.model, kind: performance.kind, key: binding.resource.key });
+      if (!activeRead?.entries.some(entry => identityKey(entry.identity) === id)) {
+        diagnostics.push({ code: 'role-binding-unresolved', characterId: performance.characterId, model: activeModel, kind: performance.kind, key: binding.resource.key, message: `「${performance.name}」对应的资源已缺失，请重新对应。` });
+        continue;
+      }
+      annotations.set(id, [{ characterId: performance.characterId, profileId: performance.id, scope: 'project', description: `${performance.name}：${performance.description}` }]);
+    }
     const displayedReads = input.purpose === 'browse'
       ? await Promise.all([...new Set([...(input.models ?? []), ...characters.flatMap((character) => character.model ? [character.model] : []), ...(activeModel ? [activeModel] : []), ...exactSources.flatMap(source => source.document.annotations.flatMap(annotation => annotation.resource.kind === 'modelEntry' ? [annotation.resource.model] : []))])].map(read))
       : activeRead ? [activeRead] : [];
@@ -294,7 +320,6 @@ export class Live2DPerformanceCatalog {
         message: `资源说明保留为草稿，资源尚未解析：${resource.kind === 'modelEntry' ? `${resource.model} · ${resource.key}` : resource.file}` });
       return [{ annotation, source: { scope: source.scope, templateId: source.templateId, namespace: source.namespace }, status: 'unresolved' as const }];
     }));
-    const packageSession = await this.readPackages();
     const packageEntries: PerformancePackageCapability[] = [];
     if (packageSession && this.performancePackages && (packageSession.state.packages.length || Object.keys(packageSession.state.modelOwners).length)) {
       for (const result of displayedReads) {
@@ -330,6 +355,22 @@ export class Live2DPerformanceCatalog {
           if (input.kind && candidate.kind !== input.kind) continue;
           if (!candidate.key.includes('@') && (originalKeys.has(`${candidate.kind}:${candidate.key}`) || modelShortNames.has(`${candidate.kind}:${candidate.key}`))) continue;
           if (candidate.runtimeFamily === family && candidate.parameterIds?.length) packageEntries.push(candidate);
+        }
+      }
+    }
+    if (packageSession) for (const performance of rolePerformances) {
+      const binding = performance.bindings.find(item => item.model === activeModel);
+      if (binding?.resource.kind !== 'package' || staleRoles.has(performance.id)) continue;
+      const key = roleBindingKey(binding, packageSession);
+      const candidate = packageEntries.find(entry => entry.model === activeModel && entry.kind === performance.kind && entry.key === key);
+      if (!candidate) {
+        diagnostics.push({ code: 'role-binding-unresolved', characterId: performance.characterId, model: activeModel, kind: performance.kind, key: performance.id, message: `「${performance.name}」的动作包资源未采用或与当前模型格式不兼容。` });
+      } else {
+        for (let index = 0; index < packageEntries.length; index++) {
+          const entry = packageEntries[index];
+          if (entry.model === candidate.model && entry.namespace === candidate.namespace && entry.sourceKey === candidate.sourceKey && entry.kind === candidate.kind && entry.owner === candidate.owner) {
+            packageEntries[index] = { ...entry, description: `${performance.name}：${performance.description}` };
+          }
         }
       }
     }

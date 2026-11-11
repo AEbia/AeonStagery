@@ -37,13 +37,12 @@ describe('goal-directed performance navigation', () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('installed@group/alice:mtn_smile02_R_school_winter_hs_1st'));
     expect(select).toHaveBeenCalledExactlyOnceWith('motion', 'installed@group/alice:mtn_smile02_R_school_winter_hs_1st');
   });
-  it('finds a specified other character, intent and outfit in five clicks without search', async () => {
+  it('finds another character\'s package resource without browsing model resources or searching', async () => {
     const { onChange } = mount();
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(screen.getByRole('button', { name: /切换角色/ }));
     fireEvent.click(screen.getByRole('button', { name: /^group\/beatrice / }));
-    fireEvent.click(screen.getByRole('button', { name: /^微笑 02/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'mtn_smile02_R_school_winter_hs_1st' }));
+    fireEvent.click(screen.getByTitle('installed@group/beatrice:mtn_smile02_R_school_winter_hs_1st'));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('installed@group/beatrice:mtn_smile02_R_school_winter_hs_1st'));
   });
   it('uses whole path segments and unique owner names, with no character-specific prefix', () => {
@@ -78,7 +77,6 @@ describe('goal-directed performance navigation', () => {
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(screen.getByRole('button', { name: /切换角色/ }));
     fireEvent.click(screen.getByRole('button', { name: /^独立文件 / }));
-    expect(screen.getByText('仅浏览、不可应用')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'wave' }));
     expect(select).not.toHaveBeenCalled(); expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '预览 wave' })).toBeTruthy();

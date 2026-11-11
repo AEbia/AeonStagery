@@ -49,7 +49,8 @@ export function readLive2DPerformanceFileMetadata(
     } else {
       const modern = json.Parameters !== undefined || json.Type === 'Live2D Expression';
       format = modern ? 'cubism3-expression' : 'cubism2-expression';
-      const parameters = modern ? json.Parameters : json.params;
+      // Default expressions can omit their parameter list or store it as null.
+      const parameters = (modern ? json.Parameters : json.params) ?? [];
       if (!Array.isArray(parameters)) throw new Error('Expression parameters must be an array');
       parameterIds = parameters.map((value: unknown) => {
         const parameter = record(value);

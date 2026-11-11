@@ -41,10 +41,16 @@ export async function preparePerformancePackages(
     try {
       selected = await packages.resolve(position.value.model, motionKey || derivedKey ? 'motion' : 'expression', key, session);
     } catch (error) {
-      // Unavailable model targets degrade like other prepared assets. A saved
-      // custom motion also stays playable after its derivation source is removed.
-      if (!derivedKey && !(error instanceof PerformancePackageResolutionError && error.code === 'model-unavailable')) throw error;
-      actions.push(action);
+      // A preparation from another project must never be committed here.
+      if (error instanceof PerformancePackageResolutionError && error.code === 'stale-session') throw error;
+      // Resource readiness cannot veto authoring. Keep source/compiled data for
+      // editing and retry on the next preparation, but do not play an unresolved
+      // key: native short-name fallback could select an unintended resource.
+      // Saved custom motions still play without their optional derivation source.
+      if (derivedKey || (error instanceof PerformancePackageResolutionError && error.code === 'model-unavailable')) {
+        actions.push(action);
+      }
+      console.warn(`[Live2D] Cannot prepare performance ${position.value.model}/${key}`, error);
       continue;
     }
     // Runtime keys include content-generation references so a package upgrade
@@ -53,14 +59,18 @@ export async function preparePerformancePackages(
     let samplingResource: Live2DPerformanceResource | undefined;
     if (selected.external) {
       if (!selected.file.parameterIds.length) {
-        if (derivedKey) { actions.push(action); continue; }
-        throw new Error(`Performance has no executable parameters: ${key}`);
+        if (derivedKey) actions.push(action);
+        console.warn(`[Live2D] Skipping performance without executable parameters: ${key}`);
+        continue;
       }
       let runtimeUri: string;
-      try { runtimeUri = await resolveRuntimeUri(selected.reference); }
+      try {
+        runtimeUri = await resolveRuntimeUri(selected.reference);
+        if (!runtimeUri.trim()) throw new Error('Performance resolver returned an empty runtime URI');
+      }
       catch (error) {
-        if (!derivedKey) throw error;
-        actions.push(action);
+        if (derivedKey) actions.push(action);
+        console.warn(`[Live2D] Cannot prepare performance asset ${selected.reference}`, error);
         continue;
       }
       const resource: Live2DPerformanceResource = {
