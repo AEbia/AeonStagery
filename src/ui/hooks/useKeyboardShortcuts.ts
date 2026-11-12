@@ -61,6 +61,8 @@ export function shouldIgnoreGlobalShortcut(
   if (event.isComposing) return true;
   const target = event.target;
   if (!(target instanceof Element)) return false;
+  // The package editor owns its save/history, including focus on the dialog itself.
+  if (target.closest('.performance-workbench-overlay, .performance-workbench__confirmation-overlay')) return true;
   if (target.closest(TEXT_ENTRY_SHORTCUT_TARGET)) return true;
   // 关键帧编辑器接管局部操作；撤销/重做复用命令层的统一历史。
   if (target.closest('.cme')) {

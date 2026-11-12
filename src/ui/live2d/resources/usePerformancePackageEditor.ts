@@ -5,20 +5,22 @@ import type { PerformancePackageReadSession } from '../../../services/live2d/Per
 import { Live2DPerformanceSourceReader } from '../../../services/live2d/Live2DPerformanceSourceReader';
 import type { Live2DPerformanceReadResult } from '../../../services/live2d/Live2DPerformanceSources';
 import { resolveLocalModelReadPath } from '../../../services/io/localModelReadPath';
+import { findProjectPerformanceUsages } from '../../../services/live2d/PerformanceUsage';
+import { freshPackageDraft, samePackageDraft, travelPackageDraft, updatePackageDraft, type PackageDraftHistory } from './performancePackageHistory';
 
-interface EditorDraft { readonly value: PerformancePackageDraft; readonly baseline: string }
 const newDraft = (): PerformancePackageDraft => ({ id: `actions.${crypto.randomUUID()}`, name: '', roles: [], entries: [] });
-const isDirty = (draft: EditorDraft) => JSON.stringify(draft.value) !== draft.baseline;
+const isDirty = (draft: PackageDraftHistory) => draft.dirty;
 
 /** Package authoring deliberately does not discover scene characters or loose performance files. */
 export function usePerformancePackageEditor() {
-  const services = useOptionalApp()?.services;
+  const app = useOptionalApp();
+  const services = app?.services;
   const { performancePackages: packages, templatePackages: templates, projectWorkspace: workspace } = services ?? {};
   const project = useSyncExternalStore(listener => workspace?.subscribe(listener) ?? (() => {}), () => workspace?.getCurrentProject() ?? null);
   const packageRevision = useSyncExternalStore(listener => packages?.subscribe(listener) ?? (() => {}), () => packages?.getRevision() ?? 0);
   const templateRevision = useSyncExternalStore(listener => templates?.subscribe(listener) ?? (() => {}), () => templates?.getRevision() ?? 0);
   const [session, setSession] = useState<PerformancePackageReadSession | null>(null);
-  const [drafts, setDrafts] = useState<ReadonlyMap<string, EditorDraft>>(new Map());
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, PackageDraftHistory>>(new Map());
   const [choice, setChoice] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -45,7 +47,8 @@ export function usePerformancePackageEditor() {
           const existing = updated.get(manifest.template.id);
           if (!existing || !isDirty(existing)) {
             const value = performancePackageDraft(manifest, reference);
-            updated.set(value.id, { value, baseline: JSON.stringify(value) });
+            // Preserve redo on a clean draft unless the saved generation actually changed.
+            if (!existing || !samePackageDraft(existing.baseline, value)) updated.set(value.id, freshPackageDraft(value));
           }
         }
         return updated;
@@ -59,15 +62,28 @@ export function usePerformancePackageEditor() {
     const first = session?.state.packages[0]?.id;
     if (first) { setChoice(first); return; }
     const value = newDraft();
-    setDrafts(previous => new Map(previous).set(value.id, { value, baseline: JSON.stringify(value) }));
+    setDrafts(previous => new Map(previous).set(value.id, freshPackageDraft(value)));
     setChoice(value.id);
   }, [loading, choice, session]);
   const current = drafts.get(choice)?.value;
   const dirty = [...drafts.values()].some(isDirty);
-  const update = (value: PerformancePackageDraft) => {
+  const update = (value: PerformancePackageDraft, editKey?: string) => {
+    if (busy || modelLoading) return;
+    const time = Date.now();
     setDrafts(previous => {
       const existing = previous.get(value.id);
-      return new Map(previous).set(value.id, { value, baseline: existing?.baseline ?? JSON.stringify(value) });
+      const next = existing ? updatePackageDraft(existing, value, editKey, time) : freshPackageDraft(value);
+      return next === existing ? previous : new Map(previous).set(value.id, next);
+    });
+    setError('');
+  };
+  const travel = (direction: 'past' | 'future') => {
+    if (busy || modelLoading) return;
+    setDrafts(previous => {
+      const draft = previous.get(choice);
+      if (!draft) return previous;
+      const next = travelPackageDraft(draft, direction);
+      return next === draft ? previous : new Map(previous).set(choice, next);
     });
     setError('');
   };
@@ -77,7 +93,7 @@ export function usePerformancePackageEditor() {
     update(value); setChoice(value.id);
   };
   const choose = (id: string) => {
-    setDrafts(previous => new Map([...previous].filter(([key, editor]) => key === id || editor.value.baseManifest || isDirty(editor))));
+    setDrafts(previous => new Map([...previous].filter(([key, editor]) => key === id || editor.value.baseManifest || isDirty(editor) || editor.past.length || editor.future.length)));
     setChoice(id); setError('');
   };
   const forget = (id: string) => {
@@ -85,7 +101,7 @@ export function usePerformancePackageEditor() {
     const empty = !replacement && choice === id ? newDraft() : undefined;
     setDrafts(previous => {
       const next = new Map([...previous].filter(([key]) => key !== id));
-      if (empty) next.set(empty.id, { value: empty, baseline: JSON.stringify(empty) });
+      if (empty) next.set(empty.id, freshPackageDraft(empty));
       return next;
     });
     if (choice === id) setChoice(replacement ?? empty!.id);
@@ -98,6 +114,14 @@ export function usePerformancePackageEditor() {
       for (const editor of drafts.values()) {
         if (!isDirty(editor)) continue;
         savingId = editor.value.id;
+        const nextEntries = new Map(editor.value.entries.map(entry => [entry.id, entry]));
+        const renamed = (session?.manifests.find(item => item.template.id === savingId)?.performanceResources?.entries ?? [])
+          .filter(entry => nextEntries.has(entry.id) && nextEntries.get(entry.id)?.owner !== entry.owner);
+        if (renamed.length) {
+          if (!services?.fileAccess) throw new Error('文件服务不可用，请重新打开项目。');
+          const usages = await findProjectPerformanceUsages(project, app?.stores.document.getCurrentSceneDocumentView() ?? null, services.fileAccess, savingId, renamed);
+          if (usages.length) throw new Error(`角色资源仍被场景引用，请先替换引用或撤销重命名：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
+        }
         await packages.savePackage(editor.value);
         const next = await packages.createReadSession();
         const manifest = next.manifests.find(item => item.template.id === editor.value.id);
@@ -105,7 +129,7 @@ export function usePerformancePackageEditor() {
         if (!manifest || !adopted) throw new Error('保存后的动作包无法读取，请刷新重试。');
         const value = performancePackageDraft(manifest, adopted.manifest);
         setSession(next);
-        setDrafts(previous => new Map(previous).set(value.id, { value, baseline: JSON.stringify(value) }));
+        setDrafts(previous => new Map(previous).set(value.id, freshPackageDraft(value)));
       }
       return true;
     } catch (cause) {
@@ -142,7 +166,9 @@ export function usePerformancePackageEditor() {
   })), [drafts]);
   return { services, packages, templates, project, session, current, dirty, loading, busy: busy || modelLoading,
     error, saving, models, modelLoading, packageOptions, choice, choose, update, create, save, run, pickModel,
-    refresh, forget, setError };
+    refresh, forget, setError,
+    canUndo: !!drafts.get(choice)?.past.length, canRedo: !!drafts.get(choice)?.future.length,
+    undo: () => travel('past'), redo: () => travel('future') };
 }
 
 export type PerformancePackageEditor = ReturnType<typeof usePerformancePackageEditor>;
