@@ -1,4 +1,5 @@
 import type {
+  CollaborativeAssetFileEntry,
   CollaborativeAssetManifest,
   ContentHash,
 } from '../../api/types/collaboration';
@@ -8,7 +9,7 @@ import { ProjectResourceResolutionError } from '../../api/types/project';
 import {
   type CollaborativeAssetFileTransferOptions,
   type CollaborativeAssetTransferOptions,
-  type CollaborativeAssetTransferProgress,
+  transferCollaborativeAssetManifest,
   throwIfTransferAborted,
 } from './CollaborativeAssetTransfer';
 
@@ -23,11 +24,6 @@ export interface CollaborativeAssetDownloaderOptions {
   fileAccess: IFileAccess;
   projectResources: Pick<ProjectResourceService, 'resolveForProjectWrite'> & Partial<Pick<ProjectResourceService, 'resolveForRead'>>;
   client: CollaborativeAssetDownloadClient;
-}
-
-interface ManifestFileFingerprint {
-  contentHash: ContentHash;
-  sizeBytes: number;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -62,110 +58,47 @@ export class CollaborativeAssetDownloader {
     if (!this.fileAccess.writeBinaryFile) {
       throw new Error('Binary file writes are required to download collaborative assets');
     }
+    const writeBinaryFile = this.fileAccess.writeBinaryFile.bind(this.fileAccess);
 
-    const seenFiles = new Map<string, ManifestFileFingerprint>();
-    for (const entry of Object.values(manifest)) {
-      for (const file of entry.files) {
-        const previous = seenFiles.get(file.relativePath);
-        if (previous) {
-          if (previous.contentHash !== file.contentHash || previous.sizeBytes !== file.sizeBytes) {
-            throw new Error(`Collaborative asset manifest has conflicting file metadata: ${file.relativePath}`);
-          }
-          continue;
-        }
-        seenFiles.set(file.relativePath, {
-          contentHash: file.contentHash,
-          sizeBytes: file.sizeBytes,
-        });
+    await transferCollaborativeAssetManifest(manifest, {
+      direction: 'download',
+      transferFile: (file, transferOptions) => this.downloadFile(file, transferOptions, writeBinaryFile),
+    }, options);
+  }
+
+  private async downloadFile(
+    file: CollaborativeAssetFileEntry,
+    options: CollaborativeAssetFileTransferOptions | undefined,
+    writeBinaryFile: NonNullable<IFileAccess['writeBinaryFile']>,
+  ): Promise<void> {
+    const targetPath = await this.projectResources.resolveForProjectWrite(file.relativePath);
+    const readablePath = await this.resolveForRead(file.relativePath, targetPath);
+    if (await this.hasMatchingLocalFile(readablePath, file.contentHash, file.sizeBytes)) {
+      if (normalizeAbsolutePath(readablePath) !== normalizeAbsolutePath(targetPath)) {
+        await this.fileAccess.ensureDir(await this.fileAccess.dirname(targetPath));
+        await this.fileAccess.copyFile(readablePath, targetPath);
       }
+      return;
     }
 
-    const files = Array.from(seenFiles.entries()).map(([relativePath, fingerprint]) => ({
-      relativePath,
-      ...fingerprint,
-    }));
-    const totalBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
-    let completedFiles = 0;
-    let completedBytes = 0;
-    const emitProgress = (
-      currentFilePath?: string,
-      currentFileBytes = 0,
-      currentFileSizeBytes = 0,
-    ): void => {
-      const progress: CollaborativeAssetTransferProgress = {
-        currentFilePath,
-        currentFileBytes,
-        currentFileSizeBytes,
-        completedFiles,
-        totalFiles: files.length,
-        completedBytes,
-        totalBytes,
-      };
-      options.onProgress?.(progress);
-    };
+    if (await this.hasMatchingLocalFile(targetPath, file.contentHash, file.sizeBytes)) return;
 
-    emitProgress();
-    for (const file of files) {
-      throwIfTransferAborted(options.signal);
-      emitProgress(file.relativePath, 0, file.sizeBytes);
-      const targetPath = await this.projectResources.resolveForProjectWrite(file.relativePath);
-      const readablePath = await this.resolveForRead(file.relativePath, targetPath);
-      if (await this.hasMatchingLocalFile(readablePath, file.contentHash, file.sizeBytes)) {
-        if (normalizeAbsolutePath(readablePath) !== normalizeAbsolutePath(targetPath)) {
-          await this.fileAccess.ensureDir(await this.fileAccess.dirname(targetPath));
-          await this.fileAccess.copyFile(readablePath, targetPath);
-        }
-        emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
-        completedFiles += 1;
-        completedBytes += file.sizeBytes;
-        emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
-        continue;
-      }
-
-      if (await this.hasMatchingLocalFile(targetPath, file.contentHash, file.sizeBytes)) {
-        emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
-        completedFiles += 1;
-        completedBytes += file.sizeBytes;
-        emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
-        continue;
-      }
-
-      throwIfTransferAborted(options.signal);
-      const transferOptions: CollaborativeAssetFileTransferOptions = {
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(options.onProgress
-          ? {
-            totalBytes: file.sizeBytes,
-            onProgress: (transfer: { loadedBytes: number; totalBytes: number }) => {
-              emitProgress(
-                file.relativePath,
-                Math.min(file.sizeBytes, transfer.loadedBytes),
-                file.sizeBytes,
-              );
-            },
-          }
-          : {}),
-      };
-      const bytes = Object.keys(transferOptions).length > 0
-        ? await this.client.downloadAssetFile(file.relativePath, transferOptions)
-        : await this.client.downloadAssetFile(file.relativePath);
-      if (bytes.byteLength !== file.sizeBytes) {
-        throw new Error(`Downloaded collaborative asset size mismatch: ${file.relativePath}`);
-      }
-
-      const actualHash = await sha256(bytes);
-      if (actualHash !== file.contentHash) {
-        throw new Error(`Downloaded collaborative asset hash mismatch: ${file.relativePath}`);
-      }
-
-      throwIfTransferAborted(options.signal);
-      await this.fileAccess.ensureDir(await this.fileAccess.dirname(targetPath));
-      await this.fileAccess.writeBinaryFile(targetPath, toArrayBuffer(bytes));
-      emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
-      completedFiles += 1;
-      completedBytes += file.sizeBytes;
-      emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
+    throwIfTransferAborted(options?.signal);
+    const bytes = options
+      ? await this.client.downloadAssetFile(file.relativePath, options)
+      : await this.client.downloadAssetFile(file.relativePath);
+    if (bytes.byteLength !== file.sizeBytes) {
+      throw new Error(`Downloaded collaborative asset size mismatch: ${file.relativePath}`);
     }
+
+    const actualHash = await sha256(bytes);
+    if (actualHash !== file.contentHash) {
+      throw new Error(`Downloaded collaborative asset hash mismatch: ${file.relativePath}`);
+    }
+
+    throwIfTransferAborted(options?.signal);
+    await this.fileAccess.ensureDir(await this.fileAccess.dirname(targetPath));
+    await writeBinaryFile(targetPath, toArrayBuffer(bytes));
   }
 
   private async resolveForRead(relativePath: string, fallbackPath: string): Promise<string> {
