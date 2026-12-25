@@ -6,7 +6,8 @@ import { ProjectResourceResolutionError } from '../../api/types/project';
 import type { ValidationIssue } from '../../api/types/validation';
 import { extractLive2DModelData } from '../Live2DModelData';
 import type { CharacterPerformanceParams, CurrentSceneDocument, SceneStatement } from '../../api/types/semantic-scene';
-import { sceneStatementDefinitionRegistry, validateSemanticSceneStructure } from '../../services/semantic-scene';
+import { validateSemanticSceneStructure } from '../../services/semantic-scene';
+import { iterateSceneAssetReferences } from '../../services/semantic-scene/SceneAssetReferences';
 import { isValidImageSize, type ImageSize } from '../EnvironmentFrameCoverage';
 import { prepareSemanticSceneCameraCoverage, type PreparedCameraCoverageValidation } from '../../services/semantic-scene/SemanticSceneValidator';
 import { DEFAULT_VIDEO_FORMAT } from '../../api/types/video-format';
@@ -191,36 +192,30 @@ export class ValidationDaemon {
     try {
       const issues: ValidationIssue[] = [];
       const assetChecks: Array<Promise<void>> = [];
-      const visit = (statement: SceneStatement, sourceId = statement.id) => {
-        for (const asset of sceneStatementDefinitionRegistry.collectAssetReferences(statement)) {
-          assetChecks.push((async () => {
-            const probe = await this.probeAsset(asset.value);
-            if (probe.exists) return;
-            // A whole missing library (unbound / stale root / unreadable) is
-            // surfaced once per mount by the project dependency scan;
-            // repeating it per statement produced dozens of generic
-            // "资源不存在" rows before.
-            if (probe.unreadable || isAggregateMountStatus(probe.resolution)) return;
-            issues.push({
-              severity: 'error',
-              code: 'resource.missing',
-              message: probe.resolution?.status === 'asset-missing'
-                ? `外部资源库中的资源不存在: "${probe.resolution.mountId}/${probe.resolution.relativePath}"`
-                : probe.resolution?.status === 'invalid-reference'
-                  ? `资源引用无效: ${asset.value}`
-                  : `资源不存在: ${asset.value}`,
-              actionId: sourceId,
-              actionType: statement.type,
-              location: `scene.statements["${sourceId}"].params`,
-            });
-          })());
-        }
-      };
-      for (const statement of document.statements) {
-        visit(statement);
-        for (const companion of statement.companions ?? []) {
-          visit({ id: companion.id, time: statement.time, type: companion.type, params: companion.params } as SceneStatement, statement.id);
-        }
+      for (const asset of iterateSceneAssetReferences(document)) {
+        if (asset.scope !== 'statement') continue;
+        const sourceId = asset.source.statementId;
+        assetChecks.push((async () => {
+          const probe = await this.probeAsset(asset.value);
+          if (probe.exists) return;
+          // A whole missing library (unbound / stale root / unreadable) is
+          // surfaced once per mount by the project dependency scan;
+          // repeating it per statement produced dozens of generic
+          // "资源不存在" rows before.
+          if (probe.unreadable || isAggregateMountStatus(probe.resolution)) return;
+          issues.push({
+            severity: 'error',
+            code: 'resource.missing',
+            message: probe.resolution?.status === 'asset-missing'
+              ? `外部资源库中的资源不存在: "${probe.resolution.mountId}/${probe.resolution.relativePath}"`
+              : probe.resolution?.status === 'invalid-reference'
+                ? `资源引用无效: ${asset.value}`
+                : `资源不存在: ${asset.value}`,
+            actionId: sourceId,
+            actionType: asset.statement.type,
+            location: `scene.statements["${sourceId}"].params`,
+          });
+        })());
       }
       await Promise.all(assetChecks);
       if (!isCurrent()) return;
