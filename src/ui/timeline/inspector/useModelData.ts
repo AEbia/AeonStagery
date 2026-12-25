@@ -57,7 +57,7 @@ export function useCharacterModelData(context: PerformanceSceneContext | null, l
     if (!bindingRevision || !locatorKey) return null;
     const { context, locator } = positionInput.current;
     return context && locator ? {
-      context, locator, includeExternalFiles: true,
+      context, locator,
       profileProvider: createPerformanceProfileProviderFromTemplatePackages(
         templates?.getPackages() ?? [], project?.metadata.templates?.enabledTemplateIds,
       ),

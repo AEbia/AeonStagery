@@ -71,15 +71,12 @@ describe('goal-directed performance navigation', () => {
     expect(matchPerformanceOwner('', ['one/alice', 'two/alice'], undefined, 'two/alice')).toBe('two/alice');
     expect(matchPerformanceOwner('', ['alice'], undefined, 'alic')).toBeUndefined();
   });
-  it('keeps independent files previewable without writing a scene value', () => {
+  it('omits independent files from the selection dropdown', () => {
     const snapshot: PerformanceCatalogSnapshot = { ...fixture(), externalFiles: [{ identity: { source: 'externalFile', kind: 'motion', reference: 'motions/wave.motion3.json' }, name: 'wave', status: 'discovered', applicationStatus: 'unsupported', declarations: [] }] };
-    const { select, onChange } = mount(snapshot);
+    mount(snapshot);
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(screen.getByRole('button', { name: /切换角色/ }));
-    fireEvent.click(screen.getByRole('button', { name: /^独立文件 / }));
-    fireEvent.click(screen.getByRole('button', { name: 'wave' }));
-    expect(select).not.toHaveBeenCalled(); expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: '预览 wave' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^独立文件 / })).toBeNull();
   });
 });
 

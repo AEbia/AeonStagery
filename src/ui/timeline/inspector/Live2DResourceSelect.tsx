@@ -80,7 +80,7 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
     return () => { window.removeEventListener('resize', update); window.removeEventListener('scroll', onScroll, true); };
   }, [open]);
   const hints = resolveCharacterModelHints(charId, character, model);
-  const items = useMemo(() => performanceCatalog.snapshot ? performanceItems(performanceCatalog.snapshot, model, hints.preferredGroup, false, character?.name).filter(item => item.kind === kind) : [], [performanceCatalog.snapshot, model, hints.preferredGroup, kind, character?.name]);
+  const items = useMemo(() => performanceCatalog.snapshot ? performanceItems(performanceCatalog.snapshot, model, hints.preferredGroup, false, character?.name).filter(item => item.kind === kind && !item.browseOnly) : [], [performanceCatalog.snapshot, model, hints.preferredGroup, kind, character?.name]);
   const closePreview = () => { setPreviewOpen(false); if (panelRef.current?.contains(document.activeElement)) triggerRef.current?.focus(); };
   const choose = async (item: PerformanceItem) => {
     const request = ++attempt.current;

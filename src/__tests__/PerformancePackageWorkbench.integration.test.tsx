@@ -193,13 +193,9 @@ describe('package editor and Inspector integration', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'wave' }));
     await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith('wave'));
     fireEvent.click(screen.getByRole('combobox'));
-    fireEvent.click(await screen.findByRole('button', { name: /切换角色/ }));
-    fireEvent.click(screen.getByRole('button', { name: /^独立文件 / }));
-    expect(screen.getByRole('button', { name: '预览 independent' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'independent' }));
-    await act(async () => {});
-    expect(change).toHaveBeenCalledTimes(1);
-    expect(f.discover).toHaveBeenCalledWith(false);
+    await screen.findByRole('button', { name: 'wave' });
+    expect(screen.queryByRole('button', { name: /独立文件/ })).not.toBeInTheDocument();
+    expect(f.discover).not.toHaveBeenCalled();
   });
 
   it('reads file information on demand with declaration fades and preserves native playback for native short names', async () => {
