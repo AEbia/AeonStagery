@@ -2,8 +2,8 @@ import type {
   AgentInspectResourceResult,
   AgentValidateSceneDiagnostic,
 } from '../../api/types/project-agent';
-import type { CurrentSceneDocument, SceneStatement } from '../../api/types/semantic-scene';
-import { sceneStatementDefinitionRegistry } from '../semantic-scene/SceneStatementDefinitionRegistry';
+import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
+import { iterateSceneAssetReferences } from '../semantic-scene/SceneAssetReferences';
 
 export interface ProjectAgentAuthoringGateOptions {
   /**
@@ -45,32 +45,9 @@ async function inspectStrictResources(
   options: ProjectAgentAuthoringGateOptions,
 ): Promise<readonly AgentValidateSceneDiagnostic[]> {
   const diagnostics: AgentValidateSceneDiagnostic[] = [];
-  for (const statement of document.statements) {
-    await inspectStatementReferences(statement, { statementId: statement.id }, diagnostics, options);
-    for (const companion of statement.companions ?? []) {
-      await inspectStatementReferences(
-        {
-          id: companion.id,
-          time: statement.time,
-          type: companion.type,
-          params: companion.params,
-        } as SceneStatement,
-        { statementId: statement.id, companionId: companion.id },
-        diagnostics,
-        options,
-      );
-    }
-  }
-  return diagnostics;
-}
-
-async function inspectStatementReferences(
-  statement: SceneStatement,
-  source: { readonly statementId: string; readonly companionId?: string },
-  diagnostics: AgentValidateSceneDiagnostic[],
-  options: ProjectAgentAuthoringGateOptions,
-): Promise<void> {
-  for (const reference of sceneStatementDefinitionRegistry.collectAssetReferences(statement)) {
+  for (const reference of iterateSceneAssetReferences(document)) {
+    if (reference.scope !== 'statement') continue;
+    const { statement, source } = reference;
     if (typeof reference.value !== 'string' || reference.value.trim() === '') continue;
     let inspected: AgentInspectResourceResult | null;
     try {
@@ -118,4 +95,5 @@ async function inspectStatementReferences(
       });
     }
   }
+  return diagnostics;
 }

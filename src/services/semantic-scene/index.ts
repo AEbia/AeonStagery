@@ -1,5 +1,10 @@
 export { SceneDocumentCodec, sceneDocumentCodec } from './SceneDocumentCodec';
 export {
+  collectSceneAssetDependencyPaths,
+  iterateSceneAssetReferences,
+  type SceneAssetReference,
+} from './SceneAssetReferences';
+export {
   CompatibleSceneSession,
   type CompatibleSceneOutcome,
   type CompatibleSceneTypedEditOptions,

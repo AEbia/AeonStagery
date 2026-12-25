@@ -1,10 +1,10 @@
-import type { CurrentSceneDocument, SceneStatement } from '../../api/types/semantic-scene';
+import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
 import type { ProjectExternalLibraryBindings, ResourceResolution } from '../../api/types/project';
 import { getProjectExternalLibraryBinding } from '../../api/types/project';
 import type { ValidationIssue, ValidationMountDetail } from '../../api/types/validation';
 import type { ProjectSceneEntry } from '../../api/types/project';
 import type { ProjectResourceService } from '../io/ProjectResourceService';
-import { sceneStatementDefinitionRegistry } from '../semantic-scene';
+import { collectSceneAssetDependencyPaths } from '../semantic-scene/SceneAssetReferences';
 import { MOUNT_ID_SOURCE } from '../../api/types/project';
 
 const SAMPLE_LIMIT = 6;
@@ -121,7 +121,7 @@ export class ProjectDependencyScanner {
         });
         continue;
       }
-      for (const reference of collectSceneAssetReferences(document)) {
+      for (const reference of collectSceneAssetDependencyPaths(document)) {
         if (!reference.startsWith('@mount/')) continue;
         const parsed = parseMountReference(reference);
         if (!parsed) continue;
@@ -316,50 +316,4 @@ function parseMountReference(reference: string): { mountId: string; relativePath
   return { mountId: match[1], relativePath: relative };
 }
 
-/**
- * Every asset-bearing string a scene document depends on: character default
- * models and outfit variants, all statement and companion asset references,
- * and the declared source asset slots.
- */
-export function collectSceneAssetReferences(document: CurrentSceneDocument): string[] {
-  const refs = new Set<string>();
-  const add = (value: unknown) => {
-    if (typeof value === 'string' && value.trim()) refs.add(value.trim());
-  };
-
-  for (const character of document.meta.characters ?? []) {
-    add(character.model);
-    for (const variant of character.variants ?? []) add(variant.model);
-  }
-
-  const visit = (statement: SceneStatement) => {
-    for (const asset of sceneStatementDefinitionRegistry.collectAssetReferences(statement)) add(asset.value);
-    for (const slot of sceneStatementDefinitionRegistry.sourceAssetSlots(statement)) {
-      const value = readSlotValue(statement.params, slot.path);
-      add(value);
-    }
-  };
-  for (const statement of document.statements) {
-    visit(statement);
-    for (const companion of statement.companions ?? []) {
-      visit({
-        id: companion.id,
-        time: statement.time,
-        type: companion.type,
-        params: companion.params,
-      } as SceneStatement);
-    }
-  }
-  return Array.from(refs);
-}
-
-function readSlotValue(params: unknown, slotPath: string): unknown {
-  // Slot paths are of the form `params.<field>[.<nested>]`.
-  if (!slotPath.startsWith('params.')) return undefined;
-  let cursor: unknown = params;
-  for (const segment of slotPath.slice('params.'.length).split('.')) {
-    if (!cursor || typeof cursor !== 'object') return undefined;
-    cursor = (cursor as Record<string, unknown>)[segment];
-  }
-  return cursor;
-}
+export { collectSceneAssetDependencyPaths as collectSceneAssetReferences } from '../semantic-scene/SceneAssetReferences';

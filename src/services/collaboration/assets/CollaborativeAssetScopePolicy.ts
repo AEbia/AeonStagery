@@ -3,13 +3,9 @@ import type {
   ProjectRelativeAssetPath,
 } from '../../../api/types/collaboration';
 import type { ResourceImportKind } from '../../../api/types/project';
-import type {
-  DialogueCompanion,
-  SceneDocumentV5,
-  SceneStatement,
-} from '../../../api/types/semantic-scene';
+import type { SceneDocumentV5 } from '../../../api/types/semantic-scene';
 import type { SceneAudio, SceneMeta } from '../../../api/types/scene-common';
-import { sceneStatementDefinitionRegistry } from '../../semantic-scene';
+import { iterateSceneAssetReferences, type SceneAssetReference } from '../../semantic-scene/SceneAssetReferences';
 import { isLive2DModelEntryPath } from './Live2DModelEntry';
 
 export interface LegacyCollaborativeSceneTimelineAction {
@@ -57,15 +53,9 @@ function collectSceneMetaAssetRefs(
   refs: Map<string, CollaborativeAssetRef>,
   scene: { readonly meta: SceneMeta },
 ): void {
-  for (const character of scene.meta.characters || []) {
-    if (isLive2DModelEntryPath(character.model)) {
-      addProjectRelativeRef(refs, { kind: 'live2d-bundle', importKind: 'figure', projectRelativePath: character.model });
-    }
-    for (const variant of character.variants || []) {
-      if (isLive2DModelEntryPath(variant.model)) {
-        addProjectRelativeRef(refs, { kind: 'live2d-bundle', importKind: 'figure', projectRelativePath: variant.model });
-      }
-    }
+  for (const reference of iterateSceneAssetReferences({ meta: scene.meta })) {
+    const ref = classifySceneDocumentAssetRef(reference);
+    if (ref) addProjectRelativeRef(refs, ref);
   }
 }
 
@@ -143,13 +133,16 @@ export function getCollaborativeAssetReferenceKeys(scene: LegacyCollaborativeSce
     .sort();
 }
 
-type SceneStatementAssetSource = Pick<SceneStatement, 'type' | 'params'> | Pick<DialogueCompanion, 'type' | 'params'>;
-
 function classifySceneDocumentAssetRef(
-  statement: SceneStatementAssetSource,
-  path: string,
-  value: string,
+  reference: SceneAssetReference,
 ): CollaborativeAssetRef | null {
+  const { path, value } = reference;
+  if (reference.scope === 'metadata') {
+    return isLive2DModelEntryPath(value)
+      ? { kind: 'live2d-bundle', importKind: 'figure', projectRelativePath: value }
+      : null;
+  }
+  const { statement } = reference;
   switch (statement.type) {
     case 'dialogue':
       return path === 'params.voice'
@@ -184,26 +177,11 @@ function classifySceneDocumentAssetRef(
   }
 }
 
-function collectStatementAssetRefs(
-  refs: Map<string, CollaborativeAssetRef>,
-  statement: SceneStatementAssetSource,
-): void {
-  for (const field of sceneStatementDefinitionRegistry.collectAssetReferences(statement as SceneStatement)) {
-    const ref = classifySceneDocumentAssetRef(statement, field.path, field.value);
-    if (ref) addProjectRelativeRef(refs, ref);
-  }
-}
-
 export function collectCollaborativeSceneDocumentV5AssetRefs(document: SceneDocumentV5): CollaborativeAssetRef[] {
   const refs = new Map<string, CollaborativeAssetRef>();
-
-  collectSceneMetaAssetRefs(refs, document);
-
-  for (const statement of document.statements) {
-    collectStatementAssetRefs(refs, statement);
-    for (const companion of statement.companions || []) {
-      collectStatementAssetRefs(refs, companion);
-    }
+  for (const reference of iterateSceneAssetReferences(document)) {
+    const ref = classifySceneDocumentAssetRef(reference);
+    if (ref) addProjectRelativeRef(refs, ref);
   }
 
   return Array.from(refs.values());

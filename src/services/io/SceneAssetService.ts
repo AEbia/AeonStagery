@@ -6,7 +6,6 @@ import type {
   PreparedCompiledScene,
   PreparedRuntimeValue,
   SceneDocumentV5,
-  SceneStatement,
 } from '../../api/types/semantic-scene';
 import type { ResourceImportKind } from '../../api/types/project';
 import { DEFAULT_PROJECT_ASSET_ROOTS } from '../../api/types/project';
@@ -22,7 +21,7 @@ import {
   hashCollaborativeAssetBundle,
   isLive2DAssetBundleEntrypoint,
 } from '../collaboration/assets';
-import { sceneStatementDefinitionRegistry } from '../semantic-scene/SceneStatementDefinitionRegistry';
+import { iterateSceneAssetReferences } from '../semantic-scene/SceneAssetReferences';
 
 interface AssetRefTarget {
   kind: ResourceImportKind;
@@ -145,26 +144,6 @@ function bundleDirectoryName(entrypointRelativePath: string, hashPrefix: string)
   return `${stem}__${hashPrefix}`;
 }
 
-function setNestedRecordValue(
-  record: Record<string, unknown>,
-  dotPath: string,
-  value: string,
-): void {
-  const parts = dotPath.split('.').filter(Boolean);
-  if (parts.length === 0) {
-    throw new Error('Expected semantic asset reference path');
-  }
-  let target: Record<string, unknown> = record;
-  for (const part of parts.slice(0, -1)) {
-    const nested = target[part];
-    if (!nested || typeof nested !== 'object' || Array.isArray(nested)) {
-      throw new Error(`Cannot set nested semantic asset reference path "${dotPath}"`);
-    }
-    target = nested as Record<string, unknown>;
-  }
-  target[parts[parts.length - 1]] = value;
-}
-
 export interface SceneAssetHooks {
   importAssetPath(sourcePath: string, kind: ResourceImportKind, mode?: 'copy' | 'mount'): Promise<string>;
   importTemplateAssetPath(sourcePath: string, trustedRoot: string, kind: ResourceImportKind): Promise<string>;
@@ -236,13 +215,9 @@ export class SceneAssetService implements SceneAssetHooks {
 
   async normalizeSemanticSource(scene: CurrentSceneDocument): Promise<CurrentSceneDocument> {
     const cloned = JSON.parse(JSON.stringify(scene)) as CurrentSceneDocument;
-    const charactersToNormalize = this.projectResources.getCurrentProject() ? cloned.meta.characters ?? [] : [];
-    for (const character of charactersToNormalize) {
-      if (character.model) {
-        character.model = await this.normalizeSemanticAssetReferenceOrKeep(character.model, 'figure');
-      }
-      for (const variant of character.variants ?? []) {
-        variant.model = await this.normalizeSemanticAssetReferenceOrKeep(variant.model, 'figure');
+    if (this.projectResources.getCurrentProject()) {
+      for (const reference of iterateSceneAssetReferences({ meta: cloned.meta })) {
+        reference.replace(await this.normalizeSemanticAssetReferenceOrKeep(reference.value, reference.kind));
       }
     }
     await materializeResourceMotionDurations(cloned, this.fileAccess, (reference) => this.resolveScenePathForRead(reference));
@@ -299,32 +274,14 @@ export class SceneAssetService implements SceneAssetHooks {
   async prepareCollaborativeV5SceneDocumentAssetReferences(scene: SceneDocumentV5): Promise<SceneDocumentV5> {
     if (!this.projectResources.getCurrentProject()) return scene;
     const cloned = JSON.parse(JSON.stringify(scene)) as SceneDocumentV5;
-    await this.projectizeSemanticDocumentAssetReferences(cloned);
-    return cloned;
-  }
-
-  private async projectizeSemanticDocumentAssetReferences(
-    cloned: { meta: SceneMeta; statements: SceneStatement[] },
-  ): Promise<void> {
     const projectized: CollaborativeProjectizationContext = {
       references: new Map<string, Promise<string>>(),
       targetHashes: new Map<string, string>(),
     };
-    for (const character of cloned.meta.characters ?? []) {
-      if (character.model) {
-        character.model = await this.projectizeCollaborativeReference(character.model, 'figure', projectized);
-      }
-      for (const variant of character.variants ?? []) {
-        variant.model = await this.projectizeCollaborativeReference(variant.model, 'figure', projectized);
-      }
+    for (const reference of iterateSceneAssetReferences(cloned)) {
+      reference.replace(await this.projectizeCollaborativeReference(reference.value, reference.kind, projectized));
     }
-
-    for (const statement of cloned.statements) {
-      await this.projectizeSemanticStatementAssetReferences(statement, projectized);
-      for (const companion of statement.companions ?? []) {
-        await this.projectizeSemanticStatementAssetReferences(companion, projectized);
-      }
-    }
+    return cloned;
   }
 
   async prepareForSave<T extends AssetReferenceScene>(scene: T, savePath?: string): Promise<T> {
@@ -552,21 +509,6 @@ export class SceneAssetService implements SceneAssetHooks {
     }
 
     return refs.filter((ref) => !!ref.get());
-  }
-
-  private async projectizeSemanticStatementAssetReferences(
-    statement: Pick<SceneStatement, 'type' | 'params'>,
-    projectized: CollaborativeProjectizationContext,
-  ): Promise<void> {
-    for (const field of sceneStatementDefinitionRegistry.collectAssetReferences(statement as unknown as SceneStatement)) {
-      const key = field.path.replace(/^params\./, '');
-      const nextValue = await this.projectizeCollaborativeReference(
-        field.value,
-        field.kind,
-        projectized,
-      );
-      setNestedRecordValue(statement.params as unknown as Record<string, unknown>, key, nextValue);
-    }
   }
 
   private projectizeCollaborativeReference(
