@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import type { IFileAccess } from '../services/io/IFileAccess';
@@ -226,14 +226,18 @@ describe('package editor and Inspector integration', () => {
     } }));
     await fs.writeFile(path.join(f.projectRoot, 'smile.exp3.json'), expression);
   }
+  async function createPackage(name: string) {
+    fireEvent.change(await screen.findByRole('textbox', { name: '动作包名称' }), { target: { value: name } });
+    fireEvent.click(screen.getByRole('button', { name: '创建动作包' }));
+  }
   async function createRole(name: string) {
-    fireEvent.change(await screen.findByRole('textbox', { name: '角色名称' }), { target: { value: name } });
+    fireEvent.change(await screen.findByRole('textbox', { name: '角色名' }), { target: { value: name } });
     fireEvent.click(screen.getByRole('button', { name: '创建角色' }));
   }
   async function chooseModel(f: Awaited<ReturnType<typeof fixture>>) {
     f.open.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(f.projectRoot, f.source)] });
     fireEvent.click(screen.getByRole('button', { name: '选择模型…' }));
-    await screen.findByRole('button', { name: '收录 haru/wave' });
+    await screen.findByRole('button', { name: '添加 haru/wave' });
   }
 
   it('collects a prefix and borrowed expressions into an independent character and publishes only on Save', async () => {
@@ -241,20 +245,25 @@ describe('package editor and Inspector integration', () => {
     const modelBefore = await fs.readFile(path.join(f.projectRoot, f.source), 'utf8');
     const discovery = vi.spyOn(f.resourceAuthoring, 'discoverProjectModels');
     render(<PerformanceWorkbench onClose={vi.fn()} />);
+    await createPackage('初始动作包');
+    fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
+    await screen.findByRole('alert');
+    expect((await f.packages.readState()).packages).toEqual([]);
     await createRole('春日');
+    expect(screen.getByRole('textbox', { name: '动作包名称' })).toHaveValue('初始动作包');
     await chooseModel(f);
-    chooseOption(screen.getByRole('combobox', { name: '动作名前缀' }), 'haru/');
-    fireEvent.click(screen.getByRole('checkbox', { name: '全选待收录资源' }));
-    fireEvent.click(screen.getByRole('button', { name: '收录选中资源' }));
-    expect(within(screen.getByRole('grid', { name: '角色已收录资源' })).getAllByRole('row')).toHaveLength(3);
-    chooseOption(screen.getByRole('combobox', { name: '动作名前缀' }), 'natsu/');
-    fireEvent.click(screen.getByRole('button', { name: '收录 natsu/wave' }));
-    expect(within(screen.getByRole('grid', { name: '角色已收录资源' })).getAllByRole('row')).toHaveLength(3);
-    fireEvent.click(screen.getByRole('button', { name: '收录 natsu/frown' }));
+    chooseOption(screen.getByRole('combobox', { name: '按目录筛选' }), 'haru/');
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选待添加项' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加到角色' }));
+    expect(within(screen.getByRole('grid', { name: '已添加列表' })).getAllByRole('row')).toHaveLength(3);
+    chooseOption(screen.getByRole('combobox', { name: '按目录筛选' }), 'natsu/');
+    fireEvent.click(screen.getByRole('button', { name: '添加 natsu/wave' }));
+    expect(within(screen.getByRole('grid', { name: '已添加列表' })).getAllByRole('row')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: '添加 natsu/frown' }));
     fireEvent.change(screen.getByRole('textbox', { name: '动作包名称' }), { target: { value: '日常动作' } });
-    chooseOption(screen.getByRole('combobox', { name: '动作名前缀' }), '全部前缀');
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择已收录 haru/wave' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'haru/wave 的用途说明' }), { target: { value: '挥手打招呼' } });
+    chooseOption(screen.getByRole('combobox', { name: '按目录筛选' }), '全部目录');
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择已添加 haru/wave' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'haru/wave 的说明' }), { target: { value: '挥手打招呼' } });
     expect((await f.packages.readState()).packages).toEqual([]);
     expect(discovery).not.toHaveBeenCalled(); expect(f.discover).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
@@ -265,7 +274,7 @@ describe('package editor and Inspector integration', () => {
     expect(saved.manifests[0].performanceResources?.entries).toHaveLength(4);
     expect(saved.manifests[0].performanceResources?.entries.every(entry => entry.owner === '春日')).toBe(true);
     expect(saved.manifests[0].performanceResources?.entries.find(entry => entry.sourceKey === 'haru/wave')?.description).toBe('挥手打招呼');
-    expect(screen.getByRole('grid', { name: '模型候选资源' })).toHaveAttribute('aria-rowcount', '1');
+    expect(screen.getByRole('grid', { name: '待添加列表' })).toHaveAttribute('aria-rowcount', '1');
     expect((await f.packages.readState()).rolePerformances).toBeUndefined();
     expect(await fs.readFile(path.join(f.projectRoot, f.source), 'utf8')).toBe(modelBefore);
   });
@@ -273,9 +282,9 @@ describe('package editor and Inspector integration', () => {
   it('moves a multi-selection by dragging in both directions and preserves edited descriptions when recollected', async () => {
     const f = await fixture(); await groupedModel(f);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
-    await createRole('春日'); await chooseModel(f);
-    const source = screen.getByRole('grid', { name: '模型候选资源' });
-    const collected = screen.getByRole('grid', { name: '角色已收录资源' });
+    await createPackage('春日合集'); await createRole('春日'); await chooseModel(f);
+    const source = screen.getByRole('grid', { name: '待添加列表' });
+    const collected = screen.getByRole('grid', { name: '已添加列表' });
     const payload = new Map<string, string>();
     const dataTransfer = { effectAllowed: '', dropEffect: '', setData: (key: string, value: string) => payload.set(key, value), getData: (key: string) => payload.get(key) ?? '' };
     fireEvent.drop(collected, { dataTransfer });
@@ -288,24 +297,24 @@ describe('package editor and Inspector integration', () => {
     fireEvent.drop(collected, { dataTransfer });
     expect(source).toHaveAttribute('aria-rowcount', '3');
     expect(collected).toHaveAttribute('aria-rowcount', '2');
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择已收录 haru/wave' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'haru/wave 的用途说明' }), { target: { value: '挥手打招呼' } });
-    fireEvent.click(screen.getByRole('checkbox', { name: '全选已收录资源' }));
-    fireEvent.dragStart(screen.getByRole('checkbox', { name: '选择已收录 haru/wave' }).closest('[role="row"]')!, { dataTransfer });
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择已添加 haru/wave' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'haru/wave 的说明' }), { target: { value: '挥手打招呼' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选已添加项' }));
+    fireEvent.dragStart(screen.getByRole('checkbox', { name: '选择已添加 haru/wave' }).closest('[role="row"]')!, { dataTransfer });
     fireEvent.dragOver(source, { dataTransfer });
     fireEvent.drop(source, { dataTransfer });
     expect(collected).toHaveAttribute('aria-rowcount', '0');
     expect(source).toHaveAttribute('aria-rowcount', '5');
-    chooseOption(screen.getByRole('combobox', { name: '动作名前缀' }), 'haru/');
-    fireEvent.click(screen.getByRole('checkbox', { name: '全选待收录资源' }));
-    fireEvent.click(screen.getByRole('button', { name: '收录选中资源' }));
+    chooseOption(screen.getByRole('combobox', { name: '按目录筛选' }), 'haru/');
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选待添加项' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加到角色' }));
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     const manifest = (await f.packages.createReadSession()).manifests[0];
     expect(manifest.performanceResources?.entries).toHaveLength(3);
     expect(manifest.performanceResources?.entries.find(entry => entry.sourceKey === 'haru/wave')?.description).toBe('挥手打招呼');
-    fireEvent.click(screen.getByRole('button', { name: '移出 haru/wave' }));
-    fireEvent.click(screen.getByRole('button', { name: '收录 haru/wave' }));
+    fireEvent.click(screen.getByRole('button', { name: '移除 haru/wave' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加 haru/wave' }));
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     const recollected = (await f.packages.createReadSession()).manifests[0].performanceResources?.entries;
@@ -317,14 +326,14 @@ describe('package editor and Inspector integration', () => {
   it('limits transfer to visible selections and supports range selection and reverse keyboard transfer', async () => {
     const f = await fixture(); await groupedModel(f);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
-    await createRole('春日'); await chooseModel(f);
+    await createPackage('春日合集'); await createRole('春日'); await chooseModel(f);
     fireEvent.click(screen.getByRole('checkbox', { name: '选择 haru/wave' }));
-    chooseOption(screen.getByRole('combobox', { name: '动作名前缀' }), 'natsu/');
-    expect(screen.getByRole('button', { name: '收录选中资源' })).toBeDisabled();
-    const source = screen.getByRole('grid', { name: '模型候选资源' });
+    chooseOption(screen.getByRole('combobox', { name: '按目录筛选' }), 'natsu/');
+    expect(screen.getByRole('button', { name: '添加到角色' })).toBeDisabled();
+    const source = screen.getByRole('grid', { name: '待添加列表' });
     fireEvent.keyDown(source, { key: 'a', ctrlKey: true });
     fireEvent.keyDown(source, { key: 'ArrowRight' });
-    const collected = screen.getByRole('grid', { name: '角色已收录资源' });
+    const collected = screen.getByRole('grid', { name: '已添加列表' });
     expect(collected).toHaveAttribute('aria-rowcount', '2');
     fireEvent.keyDown(collected, { key: 'Home' });
     fireEvent.keyDown(collected, { key: 'ArrowDown', shiftKey: true });
@@ -332,7 +341,7 @@ describe('package editor and Inspector integration', () => {
     fireEvent.keyDown(collected, { key: 'ArrowLeft' });
     expect(collected).toHaveAttribute('aria-rowcount', '0');
     expect(source).toHaveAttribute('aria-rowcount', '2');
-    chooseOption(screen.getByRole('combobox', { name: '动作名前缀' }), '全部前缀');
+    chooseOption(screen.getByRole('combobox', { name: '按目录筛选' }), '全部目录');
     expect(source).toHaveAttribute('aria-rowcount', '5');
   });
 
@@ -346,15 +355,20 @@ describe('package editor and Inspector integration', () => {
     await fs.writeFile(path.join(f.projectRoot, 'smile.exp3.json'), expression);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     // Retain an earlier model so a missing per-role source choice cannot fall back to the right model.
+    await createPackage('先建动作包');
     await createRole('Earlier');
     f.open.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(f.projectRoot, 'target.model3.json')] });
     fireEvent.click(screen.getByRole('button', { name: '选择模型…' }));
-    await screen.findByRole('combobox', { name: '来源模型' });
+    await screen.findByRole('combobox', { name: '动作来源' });
     fireEvent.click(screen.getByRole('button', { name: '新建动作包' }));
+    await createPackage('分组动作包');
+    await createRole('anon');
     f.open.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(f.projectRoot, f.source)] });
-    fireEvent.click(await screen.findByRole('button', { name: '选择模型并自动创建角色' }));
-    fireEvent.click(await screen.findByRole('button', { name: '移出 mygo/anon/smile01' }));
-    fireEvent.click(screen.getByRole('button', { name: '收录 mygo/anon/smile01' }));
+    fireEvent.click(screen.getByRole('button', { name: '更换模型…' }));
+    await screen.findByRole('button', { name: '添加 mygo/anon/smile01' });
+    fireEvent.click(screen.getByRole('button', { name: '按目录建角色' }));
+    fireEvent.click(await screen.findByRole('button', { name: '移除 mygo/anon/smile01' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加 mygo/anon/smile01' }));
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
 
@@ -375,10 +389,12 @@ describe('package editor and Inspector integration', () => {
 
   it('automatically creates package characters, reopens and exports them without their source model', async () => {
     const f = await fixture(); await groupedModel(f);
-    f.open.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(f.projectRoot, f.source)] });
     const first = render(<PerformanceWorkbench onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: '选择模型并自动创建角色' }));
-    await screen.findByRole('button', { name: '移出 haru/wave' });
+    await createPackage('双角色动作包');
+    await createRole('haru');
+    await chooseModel(f);
+    fireEvent.click(screen.getByRole('button', { name: '按目录建角色' }));
+    await screen.findByRole('button', { name: '移除 haru/wave' });
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     const session = await f.packages.createReadSession();
@@ -390,8 +406,8 @@ describe('package editor and Inspector integration', () => {
     first.unmount();
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'natsu' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择已收录 natsu/frown' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'natsu/frown 的用途说明' }), { target: { value: '不满地皱眉' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择已添加 natsu/frown' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'natsu/frown 的说明' }), { target: { value: '不满地皱眉' } });
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     f.save.mockResolvedValueOnce({ canceled: false, filePath: path.join(f.root, 'actions.zip') });
@@ -410,11 +426,11 @@ describe('package editor and Inspector integration', () => {
     await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
-    fireEvent.change(await screen.findByRole('textbox', { name: 'cast/alice/wave 的用途说明' }), { target: { value: 'Existing draft' } });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'cast/alice/wave 的说明' }), { target: { value: 'Existing draft' } });
     fireEvent.click(screen.getByRole('button', { name: '新建动作包' }));
+    await createPackage('Second');
     await createRole('新增角色');
-    fireEvent.change(screen.getByRole('textbox', { name: '动作包名称' }), { target: { value: 'Second' } });
-    chooseOption(screen.getByRole('combobox', { name: '编辑动作包' }), 'Shared · 未保存');
+    chooseOption(screen.getByRole('combobox', { name: '当前动作包' }), 'Shared · 未保存');
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     const saved = await f.packages.createReadSession();
@@ -426,12 +442,12 @@ describe('package editor and Inspector integration', () => {
   it('keeps package histories separate, coalesces typing, and publishes keyboard-saved undo results', async () => {
     const f = await fixture(); await groupedModel(f);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
-    await createRole('春日'); await chooseModel(f);
-    fireEvent.click(screen.getByRole('button', { name: '收录 haru/wave' }));
-    const description = screen.getByRole('textbox', { name: 'haru/wave 的用途说明' });
+    await createPackage('春日动作包'); await createRole('春日'); await chooseModel(f);
+    fireEvent.click(screen.getByRole('button', { name: '添加 haru/wave' }));
+    const description = screen.getByRole('textbox', { name: 'haru/wave 的说明' });
     fireEvent.change(description, { target: { value: '挥手' } });
     fireEvent.change(description, { target: { value: '挥手打招呼' } });
-    const grid = screen.getByRole('grid', { name: '角色已收录资源' });
+    const grid = screen.getByRole('grid', { name: '已添加列表' });
     // Text editing shortcuts must not consume the package's history.
     expect(fireEvent.keyDown(description, { key: 'z', ctrlKey: true })).toBe(true);
     fireEvent.keyDown(grid, { key: 'z', ctrlKey: true });
@@ -439,15 +455,17 @@ describe('package editor and Inspector integration', () => {
     fireEvent.keyDown(grid, { key: 'z', metaKey: true, shiftKey: true });
     expect(description).toHaveValue('挥手打招呼');
     fireEvent.click(screen.getByRole('button', { name: '新建动作包' }));
-    await createRole('夏日');
-    chooseOption(screen.getByRole('combobox', { name: '编辑动作包' }), '春日动作包 · 未保存');
-    fireEvent.click(screen.getByRole('button', { name: '撤销动作包编辑' }));
-    expect(screen.getByRole('textbox', { name: 'haru/wave 的用途说明' })).toHaveValue('');
-    chooseOption(screen.getByRole('combobox', { name: '编辑动作包' }), '夏日动作包 · 未保存');
-    fireEvent.click(screen.getByRole('button', { name: '撤销动作包编辑' }));
-    chooseOption(screen.getByRole('combobox', { name: '编辑动作包' }), '春日动作包 · 未保存');
-    chooseOption(screen.getByRole('combobox', { name: '编辑动作包' }), '新动作包');
-    fireEvent.click(screen.getByRole('button', { name: '重做动作包编辑' }));
+    await createPackage('夏日动作包'); await createRole('夏日');
+    chooseOption(screen.getByRole('combobox', { name: '当前动作包' }), '春日动作包 · 未保存');
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    expect(screen.getByRole('textbox', { name: 'haru/wave 的说明' })).toHaveValue('');
+    chooseOption(screen.getByRole('combobox', { name: '当前动作包' }), '夏日动作包 · 未保存');
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    chooseOption(screen.getByRole('combobox', { name: '当前动作包' }), '春日动作包 · 未保存');
+    chooseOption(screen.getByRole('combobox', { name: '当前动作包' }), '新动作包');
+    fireEvent.click(screen.getByRole('button', { name: '重做' }));
+    fireEvent.click(screen.getByRole('button', { name: '重做' }));
     expect(screen.getByRole('button', { name: '夏日', pressed: true })).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole('dialog', { name: 'Live2D 动作' }), { key: 's', ctrlKey: true });
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
@@ -455,8 +473,8 @@ describe('package editor and Inspector integration', () => {
     expect(saved.manifests.map(manifest => manifest.template.name)).toEqual(['春日动作包', '夏日动作包']);
     expect(saved.manifests[0].performanceResources?.entries[0]).toMatchObject({ sourceKey: 'haru/wave', owner: '春日' });
     expect(saved.manifests[0].performanceResources?.entries[0].description).toBeUndefined();
-    expect(screen.getByRole('button', { name: '撤销动作包编辑' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '重做动作包编辑' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '撤销' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '重做' })).toBeDisabled();
   });
 
   it('renames roles without changing resource identities and undoes removal before saving', async () => {
@@ -468,15 +486,15 @@ describe('package editor and Inspector integration', () => {
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'haru' }));
     fireEvent.click(screen.getByRole('button', { name: '重命名角色' }));
-    const input = screen.getByRole('textbox', { name: '新的角色名称' });
+    const input = screen.getByRole('textbox', { name: '新角色名' });
     fireEvent.change(input, { target: { value: 'natsu' } });
-    fireEvent.click(screen.getByRole('button', { name: '应用名称' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
     expect(screen.getByRole('button', { name: 'haru', pressed: true })).toBeInTheDocument();
     fireEvent.change(input, { target: { value: '春日' } });
-    fireEvent.click(screen.getByRole('button', { name: '应用名称' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: '移除角色' }));
-    fireEvent.click(screen.getByRole('button', { name: '撤销动作包编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     const after = (await f.packages.createReadSession()).manifests[0].performanceResources!;
@@ -487,28 +505,28 @@ describe('package editor and Inspector integration', () => {
   it('filters missing descriptions without interrupting typing and searches saved meanings', async () => {
     const f = await fixture(); await groupedModel(f);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
-    await createRole('春日'); await chooseModel(f);
-    fireEvent.click(screen.getByRole('button', { name: '收录 haru/wave' }));
-    fireEvent.click(screen.getByRole('button', { name: '收录 haru/nod' }));
-    const collected = screen.getByRole('grid', { name: '角色已收录资源' });
-    chooseOption(screen.getByRole('combobox', { name: '用途说明筛选' }), '未填写说明（2）');
-    const description = screen.getByRole('textbox', { name: 'haru/nod 的用途说明' });
+    await createPackage('春日合集'); await createRole('春日'); await chooseModel(f);
+    fireEvent.click(screen.getByRole('button', { name: '添加 haru/wave' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加 haru/nod' }));
+    const collected = screen.getByRole('grid', { name: '已添加列表' });
+    chooseOption(screen.getByRole('combobox', { name: '按说明筛选' }), '未写说明（2）');
+    const description = screen.getByRole('textbox', { name: 'haru/nod 的说明' });
     fireEvent.focus(description);
     fireEvent.change(description, { target: { value: '点头表示同意' } });
     expect(collected).toHaveAttribute('aria-rowcount', '2');
     expect(description).toHaveValue('点头表示同意');
     fireEvent.blur(description);
     expect(collected).toHaveAttribute('aria-rowcount', '1');
-    expect(within(collected).getByRole('button', { name: '移出 haru/wave' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '清除已收录筛选' }));
-    fireEvent.change(screen.getByRole('searchbox', { name: '搜索已收录资源' }), { target: { value: '同意' } });
+    expect(within(collected).getByRole('button', { name: '移除 haru/wave' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '清空右侧筛选' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索已添加项' }), { target: { value: '同意' } });
     expect(collected).toHaveAttribute('aria-rowcount', '1');
-    expect(within(collected).getByRole('button', { name: '移出 haru/nod' })).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('searchbox', { name: '搜索待收录资源' }), { target: { value: 'absent' } });
-    fireEvent.click(screen.getByRole('button', { name: '清除待收录筛选' }));
-    expect(screen.getByRole('grid', { name: '模型候选资源' })).toHaveAttribute('aria-rowcount', '3');
+    expect(within(collected).getByRole('button', { name: '移除 haru/nod' })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索待添加项' }), { target: { value: 'absent' } });
+    fireEvent.click(screen.getByRole('button', { name: '清空左侧筛选' }));
+    expect(screen.getByRole('grid', { name: '待添加列表' })).toHaveAttribute('aria-rowcount', '3');
     expect(collected).toHaveAttribute('aria-rowcount', '1');
-    const foundDescription = screen.getByRole('textbox', { name: 'haru/nod 的用途说明' });
+    const foundDescription = screen.getByRole('textbox', { name: 'haru/nod 的说明' });
     fireEvent.focus(foundDescription);
     fireEvent.change(foundDescription, { target: { value: '点头回应' } });
     expect(collected).toHaveAttribute('aria-rowcount', '1');
@@ -535,17 +553,17 @@ describe('package editor and Inspector integration', () => {
     const save = vi.spyOn(f.packages, 'savePackage');
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: '重命名角色' }));
-    fireEvent.change(screen.getByRole('textbox', { name: '新的角色名称' }), { target: { value: '春日' } });
-    fireEvent.click(screen.getByRole('button', { name: '应用名称' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '新角色名' }), { target: { value: '春日' } });
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await screen.findByRole('alert');
-    await waitFor(() => expect(screen.getByRole('button', { name: '撤销动作包编辑' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: '撤销' })).toBeEnabled());
     expect(save).not.toHaveBeenCalled();
     expect(await f.packages.readState()).toEqual(before);
     expect(screen.getByRole('button', { name: '春日', pressed: true })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '撤销动作包编辑' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'cast/alice/wave 的用途说明' }), { target: { value: '挥手打招呼' } });
-    expect(screen.getByRole('button', { name: '重做动作包编辑' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'cast/alice/wave 的说明' }), { target: { value: '挥手打招呼' } });
+    expect(screen.getByRole('button', { name: '重做' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     expect((await f.packages.createReadSession()).manifests[0].performanceResources?.entries[0]).toMatchObject({ owner: 'cast/alice', description: '挥手打招呼' });
@@ -554,7 +572,7 @@ describe('package editor and Inspector integration', () => {
   it.each(['retry', 'discard'] as const)('retains package drafts on failed publication and supports %s when closing', async outcome => {
     const f = await fixture(); const close = vi.fn();
     render(<PerformanceWorkbench onClose={close} />);
-    await createRole('春日');
+    await createPackage('春日合集'); await createRole('春日');
     const write = vi.spyOn(files, 'replaceFile').mockRejectedValueOnce(new Error('disk full'));
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     fireEvent.click(screen.getByRole('button', { name: '保存并关闭' }));
@@ -566,7 +584,7 @@ describe('package editor and Inspector integration', () => {
       await waitFor(() => expect(close).toHaveBeenCalledOnce());
       expect((await f.packages.createReadSession()).manifests[0].performanceResources?.roles).toEqual([{ name: '春日' }]);
     } else {
-      fireEvent.click(screen.getByRole('button', { name: '放弃修改并关闭' }));
+      fireEvent.click(screen.getByRole('button', { name: '不保存并关闭' }));
       expect(close).toHaveBeenCalledOnce();
       expect((await f.packages.readState()).packages).toEqual([]);
     }
@@ -579,34 +597,35 @@ describe('package editor and Inspector integration', () => {
     ) } }));
     const reads = vi.spyOn(files, 'readFile');
     render(<PerformanceWorkbench onClose={vi.fn()} />);
+    await createPackage('大动作包');
     await createRole('haru');
     f.open.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(f.projectRoot, f.source)] });
     fireEvent.click(screen.getByRole('button', { name: '选择模型…' }));
-    const list = await screen.findByRole('grid', { name: '模型候选资源' });
+    const list = await screen.findByRole('grid', { name: '待添加列表' });
     await waitFor(() => expect(list).toHaveAttribute('aria-rowcount', '7001'));
     expect(within(list).getAllByRole('row').length).toBeLessThan(100);
     fireEvent.keyDown(list, { key: 'End' });
     fireEvent.keyDown(list, { key: 'Enter' });
-    const description = await screen.findByRole('textbox', { name: 'haru/motion7000 的用途说明' });
+    const description = await screen.findByRole('textbox', { name: 'haru/motion7000 的说明' });
     const readCount = reads.mock.calls.length;
     fireEvent.change(description, { target: { value: '一个用途' } });
     fireEvent.change(description, { target: { value: '继续编辑用途' } });
     expect(reads.mock.calls).toHaveLength(readCount);
     expect(reads.mock.calls.some(([file]) => file.endsWith('wave.motion3.json'))).toBe(false);
     expect(f.discover).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('checkbox', { name: '全选待收录资源' }));
-    fireEvent.click(screen.getByRole('button', { name: '收录选中资源' }));
-    expect(within(screen.getByRole('grid', { name: '角色已收录资源' })).getAllByRole('row').length).toBeLessThan(100);
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选待添加项' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加到角色' }));
+    expect(within(screen.getByRole('grid', { name: '已添加列表' })).getAllByRole('row').length).toBeLessThan(100);
   }, 15000);
 
   it('previews a source motion on a separately selected actor through an external resource', async () => {
     const f = await fixture(); await groupedModel(f);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
-    await createRole('春日'); await chooseModel(f);
+    await createPackage('预览测试包'); await createRole('春日'); await chooseModel(f);
     fireEvent.click(screen.getByRole('button', { name: '预览 haru/wave' }));
     const originalFrame = await screen.findByTitle('动作预览模型');
     f.open.mockResolvedValueOnce({ canceled: false, filePaths: [path.join(f.projectRoot, 'target.model3.json')] });
-    chooseOption(screen.getByRole('combobox', { name: '预览演员' }), '选择其他模型…');
+    chooseOption(screen.getByRole('combobox', { name: '预览模型' }), '选择其他模型…');
     await waitFor(() => expect(originalFrame.isConnected).toBe(false));
     const frame = await screen.findByTitle('动作预览模型');
     if (!(frame instanceof HTMLIFrameElement) || !frame.contentWindow) throw new Error('Expected preview frame');
@@ -618,7 +637,7 @@ describe('package editor and Inspector integration', () => {
     }), '*'));
     expect((await f.packages.readState()).modelOwners).toEqual({});
     expect((await f.packages.readState()).packages).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: '收起效果预览' }));
+    fireEvent.click(screen.getByRole('button', { name: '收起预览' }));
     fireEvent.click(screen.getByRole('button', { name: '预览 haru/nod' }));
     const reopened = await screen.findByTitle('动作预览模型');
     if (!(reopened instanceof HTMLIFrameElement) || !reopened.contentWindow) throw new Error('Expected reopened preview frame');
@@ -628,7 +647,7 @@ describe('package editor and Inspector integration', () => {
       type: 'live2d-preview:play', modelUrl: expect.stringContaining('target.model3.json'),
     }), '*'));
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByRole('region', { name: '动作效果预览' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '效果预览' })).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Live2D 动作' })).toBeInTheDocument();
   });
   it('adds characters to an existing package and returns removed resources to the candidate list', async () => {
@@ -640,12 +659,12 @@ describe('package editor and Inspector integration', () => {
     await screen.findByRole('textbox', { name: '动作包名称' });
     fireEvent.click(screen.getByRole('button', { name: '添加角色' }));
     await createRole('新角色');
-    fireEvent.click(screen.getByRole('button', { name: '收录 cast/alice/wave' }));
-    expect(screen.queryByRole('button', { name: '收录 cast/alice/wave' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '移出 cast/alice/wave' }));
-    expect(screen.getByRole('button', { name: '收录 cast/alice/wave' })).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: '收录 cast/alice/wave' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'cast/alice/wave 的用途说明' }), { target: { value: 'New character wave' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加 cast/alice/wave' }));
+    expect(screen.queryByRole('button', { name: '添加 cast/alice/wave' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '移除 cast/alice/wave' }));
+    expect(screen.getByRole('button', { name: '添加 cast/alice/wave' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '添加 cast/alice/wave' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'cast/alice/wave 的说明' }), { target: { value: 'New character wave' } });
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
     const saved = (await f.packages.createReadSession()).manifests[0];

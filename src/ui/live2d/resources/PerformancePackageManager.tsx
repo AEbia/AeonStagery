@@ -45,43 +45,43 @@ export function PerformancePackageManager({ editor }: { editor: PerformancePacka
     <header><h2>动作包管理</h2><div>
       <button className="btn" type="button" disabled={disabled || !window.aeonStageryAPI?.templates?.importZip} onClick={() => void editor.run(async () => {
         const result = await window.aeonStageryAPI?.templates?.importZip();
-        if (!result) throw new Error('动作包导入服务不可用，请重新打开应用。');
+        if (!result) throw new Error('暂时无法导入 ZIP，请重启应用后再试。');
         if (!result.success) { if (result.canceled) return false; throw new Error(result.error || '导入失败，请检查 ZIP 文件。'); }
         await templates?.refresh();
         await packages!.adopt(result.package.installPath); editor.choose(result.package.id);
         return true;
       })}>导入 ZIP…</button>
       <button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(async () => {
-        const selected = await window.aeonStageryAPI?.dialog.showOpen({ title: '选择动作包目录', properties: ['openDirectory'] });
+        const selected = await window.aeonStageryAPI?.dialog.showOpen({ title: '选择动作包文件夹', properties: ['openDirectory'] });
         const root = selected?.filePaths?.[0]; if (selected?.canceled || !root) return false;
         const next = await packages!.adopt(root);
         const opened = next.packages.find(item => !adopted.some(previous => previous.id === item.id && previous.manifest === item.manifest));
         if (opened) editor.choose(opened.id);
         return true;
-      })}>打开动作包文件夹…</button>
+      })}>导入文件夹…</button>
       <button className="btn" type="button" disabled={busy} onClick={() => void editor.run(async () => { await templates?.refresh(); await packages?.refreshInstalledPackages(); })}>刷新</button>
     </div></header>
-    {dirty && <p>先保存编辑中的草稿，再导入、更新或调整动作包。</p>}
-    {session?.diagnostics.map(issue => <p key={`${issue.code}:${issue.key}`} role="status">「{issue.key}」升级未完成，继续使用当前版本。修复来源后点击刷新。</p>)}
-    <p>包按下面的顺序参与播放，同名资源优先使用排在前面的包。</p>
+    {dirty && <p>当前有未保存的修改，请先保存后再导入、更新或调整顺序。</p>}
+    {session?.diagnostics.map(issue => <p key={`${issue.code}:${issue.key}`} role="status">「{issue.key}」未能完成更新，目前仍在使用旧版本。修复来源后点「刷新」重试。</p>)}
+    <p>动作包按下面的顺序生效；有同名动作或表情时，优先使用排在前面的动作包。</p>
     <ol className="package-manager__list">{adopted.map((item, index) => {
       const manifest = session?.manifests.find(manifest => manifest.template.id === item.id);
       const update = installed.find(pkg => pkg.manifest.template.id === item.id && valid(pkg.manifest.template.version) && gt(pkg.manifest.template.version, item.version));
       return <li key={item.id}>
-        <div><strong>{manifest?.template.name ?? item.id}</strong><span>v{item.version} · {manifest?.performanceResources?.entries.length ?? 0} 项{item.edited ? ' · 已保留本地编辑' : ''}</span></div>
+        <div><strong>{manifest?.template.name ?? item.id}</strong><span>v{item.version} · {manifest?.performanceResources?.entries.length ?? 0} 项{item.edited ? ' · 已在本地修改' : ''}</span></div>
         <button className="btn" type="button" disabled={busy} onClick={() => editor.choose(item.id)}>编辑</button>
         {[-1, 1].map(direction => <button className="btn" type="button" key={direction} disabled={disabled || index + direction < 0 || index + direction >= adopted.length} aria-label={`${direction < 0 ? '上移' : '下移'} ${manifest?.template.name ?? item.id}`} onClick={() => void editor.run(async () => {
           const ids = adopted.map(item => item.id); [ids[index], ids[index + direction]] = [ids[index + direction], ids[index]];
           await packages!.setPackageOrder(ids);
         })}>{direction < 0 ? '上移' : '下移'}</button>)}
         {update && <button className="btn" type="button" disabled={disabled} onClick={() => {
-          if (window.confirm(`更新到 v${update.manifest.template.version}？当前编辑会保留在上一版本中。`)) void editor.run(() => packages!.adopt(update.source.packageRoot));
-        }}>更新至 v{update.manifest.template.version}</button>}
+          if (window.confirm(`确定更新到 v${update.manifest.template.version} 吗？你之前的本地修改会备份在上一版本里，随时可以恢复。`)) void editor.run(() => packages!.adopt(update.source.packageRoot));
+        }}>更新到 v{update.manifest.template.version}</button>}
         {item.previous && <button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(() => packages!.restorePackage(item.id))}>恢复上一版本</button>}
         <button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(async () => {
-          if (!editor.services?.fileAccess) throw new Error('文件服务不可用，请重新打开项目。');
+          if (!editor.services?.fileAccess) throw new Error('暂时无法读取项目文件，请重新打开项目。');
           const usages = await findProjectPerformanceUsages(project, app?.stores.document.getCurrentSceneDocumentView() ?? null, editor.services.fileAccess, item.id, manifest?.performanceResources?.entries ?? []);
-          if (usages.length) throw new Error(`请先替换场景中的引用：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
+          if (usages.length) throw new Error(`这个动作包还在场景里用着，请先换掉这些引用再移除：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
           await packages!.removePackage(item.id); editor.forget(item.id);
         })}>从项目移除</button>
       </li>;

@@ -333,7 +333,7 @@ function AppContent({ contextValue, sessionBindings }: {
               <button
                 className={`btn btn--secondary btn--sm top-bar__performance-trigger ${showPerformanceWorkbench ? 'btn--active' : ''}`}
                 onClick={() => setShowPerformanceWorkbench(true)}
-                title="Live2D 动作工作台：角色表演、动作模板与资源预览"
+                title="管理 Live2D 动作包：整理和预览角色的动作与表情"
                 aria-haspopup="dialog"
                 aria-expanded={showPerformanceWorkbench}
                 disabled={!initialized}

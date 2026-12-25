@@ -9,6 +9,7 @@ export interface TransferRow {
   readonly name: string;
   readonly sourceKey: string;
   readonly kind: PerformanceKind;
+  readonly assignedTo?: string;
   readonly preview?: PerformanceItem;
 }
 
@@ -68,13 +69,13 @@ export function PerformanceTransferList({ rows, side, selection, disabled, empty
   };
   return <>
     <div className="package-transfer__selection-bar">
-      <label><input type="checkbox" aria-label={side === 'source' ? '全选待收录资源' : '全选已收录资源'}
+      <label><input type="checkbox" aria-label={side === 'source' ? '全选待添加项' : '全选已添加项'}
         checked={selection.all} ref={element => { if (element) element.indeterminate = !!selection.selected.length && !selection.all; }}
         disabled={disabled || !rows.length} onChange={selection.toggleAll} />全选<span>{rows.length}</span></label>
       {!!selection.selected.length && <span>已选 {selection.selected.length} 项</span>}
     </div>
     <div ref={virtual.setElement} onScroll={virtual.onScroll} className="package-transfer__list" role="grid"
-      aria-label={side === 'source' ? '模型候选资源' : '角色已收录资源'} aria-rowcount={rows.length} aria-multiselectable="true" tabIndex={0}
+      aria-label={side === 'source' ? '待添加列表' : '已添加列表'} aria-rowcount={rows.length} aria-multiselectable="true" tabIndex={0}
       aria-activedescendant={selection.activeIndex >= 0 ? `${id}-${selection.activeIndex}` : undefined}
       onKeyDown={event => {
         if (event.target !== event.currentTarget || disabled || event.nativeEvent.isComposing) return;
@@ -107,14 +108,14 @@ export function PerformanceTransferList({ rows, side, selection, disabled, empty
                 onDragStart(event, ids);
               }} onDragEnd={onDragEnd}
               style={virtual.virtualized ? { position: 'absolute', top: virtual.offsets[index], left: 0, right: 0 } : undefined}>
-              <div role="gridcell" onClick={event => event.stopPropagation()}><input type="checkbox" aria-label={`选择${side === 'collected' ? '已收录 ' : ' '}${row.sourceKey}`}
+              <div role="gridcell" onClick={event => event.stopPropagation()}><input type="checkbox" aria-label={`选择${side === 'collected' ? '已添加 ' : ' '}${row.sourceKey}`}
                 checked={selectedIds.has(row.id)} disabled={disabled} onChange={() => selection.choose(row.id, true)} /></div>
-              <div role="gridcell" className="package-transfer__resource"><strong>{row.name}</strong><span title={row.sourceKey}>{row.kind === 'motion' ? '动作' : '表情'} · {row.sourceKey}</span></div>
+              <div role="gridcell" className="package-transfer__resource"><strong>{row.name}</strong><span title={row.sourceKey}>{row.kind === 'motion' ? '动作' : '表情'} · {row.sourceKey}{row.assignedTo ? ` · 已归入 ${row.assignedTo}` : ''}</span></div>
               <div role="gridcell" onClick={event => event.stopPropagation()}><button className="btn btn--icon" type="button"
-                aria-label={`预览${side === 'collected' ? '已收录 ' : ' '}${row.sourceKey}`} title="预览" disabled={disabled || !row.preview}
+                aria-label={`预览${side === 'collected' ? '已添加 ' : ' '}${row.sourceKey}`} title="预览" disabled={disabled || !row.preview}
                 onClick={() => { if (row.preview) onPreview(row.preview); }}><IconPlay width={15} height={15} aria-hidden="true" /></button></div>
               <div role="gridcell" onClick={event => event.stopPropagation()}><button className="btn btn--icon package-transfer__row-move" type="button"
-                aria-label={`${side === 'source' ? '收录' : '移出'} ${row.sourceKey}`} title={side === 'source' ? '收录' : '移出'} disabled={disabled} onClick={event => {
+                aria-label={`${side === 'source' ? '添加' : '移除'} ${row.sourceKey}`} title={side === 'source' ? '添加' : '移除'} disabled={disabled} onClick={event => {
                   event.currentTarget.closest<HTMLElement>('[role="grid"]')?.focus(); onMove([row.id]);
                 }}>
                 {side === 'source' ? <IconChevronRight width={17} height={17} aria-hidden="true" /> : <IconChevronLeft width={17} height={17} aria-hidden="true" />}

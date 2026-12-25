@@ -161,7 +161,7 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
     try {
       const result = await performanceCatalog.select(kind, item.key);
       if (request !== attempt.current) return;
-      if (!result.ok) { setError('此资源已不可用，请关闭后重新选择或在 Live2D 动作资源页查看。'); return; }
+      if (!result.ok) { setError(`这个${kind === 'motion' ? '动作' : '表情'}已不可用，请关闭后重选，或在顶部「Live2D 动作」里检查。`); return; }
       onChangeRef.current(result.kind === 'motion' ? result.value.key : result.value); close(); triggerRef.current?.focus();
     } catch (cause) { if (request === attempt.current) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (request === attempt.current) setPending(false); }
@@ -219,14 +219,14 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
           <div className="performance-picker__title-group">
             <strong
               className="performance-picker__title"
-              title={`活动模型：${model || '未配置'}（分组优先展示同名角色；实际调用按原模型资源、模型默认归属、动作包顺序解析）`}
+              title={`当前模型：${model || '未配置'}（同名角色排在最前；有重名时按模型自带、模型归属、动作包顺序生效）`}
             >
               {character?.name || charId || '角色'} · {kind === 'motion' ? '动作' : '表情'}
             </strong>
             {modelLabel && (
               <span
                 className="performance-picker__model"
-                title={`活动模型：${model || '未配置'}（分组优先展示同名角色；实际调用按原模型资源、模型默认归属、动作包顺序解析）`}
+                title={`当前模型：${model || '未配置'}（同名角色排在最前；有重名时按模型自带、模型归属、动作包顺序生效）`}
               >
                 {modelLabel}
               </span>
@@ -266,7 +266,7 @@ export function Live2DResourceSelect({ charId, character, modelPath, kind, perfo
         )}
         {error && <p className="performance-picker__alert" role="alert">{error}</p>}
         {performanceCatalog.snapshot?.status === 'failed' && (
-          <p className="performance-picker__alert" role="alert">模型读取失败，请在 Live2D 动作资源页检查文件路径。</p>
+          <p className="performance-picker__alert" role="alert">读取模型失败，请在顶部「Live2D 动作」里检查模型路径。</p>
         )}
       </div>,
       document.body,

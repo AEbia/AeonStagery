@@ -76,7 +76,7 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
     let pending = sources.get(model);
     if (!pending) {
       pending = reader.read(model).then(result => {
-        if (result.status !== 'ready') throw new Error('来源模型无法读取，请重新选择模型后保存。');
+        if (result.status !== 'ready') throw new Error('无法读取来源模型，请重新选择模型后再保存。');
         return new Map(result.entries.map(entry => [modelPerformanceSourceId(entry), entry]));
       });
       sources.set(model, pending);
@@ -121,17 +121,17 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
       if (selected.source.kind === 'package') {
         const entryId = selected.source.entryId;
         original = options.previous?.performanceResources?.entries.find(entry => entry.id === entryId);
-        if (!original || original.sourceKey !== selected.sourceKey || original.kind !== selected.kind) throw new Error('原动作包中的资源已变更，请重新打开动作包。');
+        if (!original || original.sourceKey !== selected.sourceKey || original.kind !== selected.kind) throw new Error('原动作包内容有变动，请重新打开动作包。');
         for (const file of original.files) {
           const actual = await store(file.file, original.kind, true);
-          if (actual.format !== file.format || JSON.stringify(actual.parameterIds) !== JSON.stringify(file.parameterIds) || actual.durationSeconds !== file.durationSeconds) throw new Error('资源文件内容已变更，请重新导入。');
+          if (actual.format !== file.format || JSON.stringify(actual.parameterIds) !== JSON.stringify(file.parameterIds) || actual.durationSeconds !== file.durationSeconds) throw new Error('动作或表情文件有变动，请重新导入。');
           variants.push({ ...file, file: actual.file });
         }
       } else {
         const source = (await readSource(selected.source.model)).get(selected.source.resourceId);
-        if (!source || source.identity.key !== selected.sourceKey || source.identity.kind !== selected.kind) throw new Error('模型中的资源已变更，请重新选择。');
+        if (!source || source.identity.key !== selected.sourceKey || source.identity.kind !== selected.kind) throw new Error('模型里的动作或表情有变动，请重新选择。');
         for (const declaration of source.declarations) {
-          if (!declaration.file) throw new Error('模型没有声明资源文件，请移除此项或修复模型声明。');
+          if (!declaration.file) throw new Error('模型里缺少这项对应的文件记录，请移除它或修复模型配置。');
           const file = await store(declaration.file.reference, selected.kind);
           variants.push({ ...file,
             ...(declaration.fadeInSeconds !== undefined ? { fadeInSeconds: declaration.fadeInSeconds } : {}),

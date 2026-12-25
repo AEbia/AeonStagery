@@ -37,33 +37,33 @@ export function PerformanceResourcePreview({ item, playbackId, actor, onActorCha
     void resolvePerformancePreview(selected, services, false, model !== selected.model).then(result => {
       if (!cancelled) setResolved({ identity, model, result });
     }, () => {
-      if (!cancelled) setFailure({ identity, message: '无法预览此动作，请检查资源文件或更换预览模型。' });
+      if (!cancelled) setFailure({ identity, message: `这个${selected.kind === 'motion' ? '动作' : '表情'}暂时无法预览，请检查文件或换一个预览模型。` });
     });
     return () => { cancelled = true; };
   }, [identity, model, services, retry]);
 
   const current = resolved?.identity === identity;
   const error = failure?.identity === identity ? failure.message : '';
-  return <section className="performance-preview" aria-label="动作效果预览">
+  return <section className="performance-preview" aria-label="效果预览">
     <header className="performance-preview__heading">
       <h2>效果预览</h2>
       <span>{item.kind === 'motion' ? '动作' : '表情'}</span>
     </header>
     <div className="performance-preview__model">
-      <label>预览演员<FormSelect aria-label="预览演员" value={model} placeholder="选择用于预览的模型"
+      <label>预览模型<FormSelect aria-label="预览模型" value={model} placeholder="选择用来预览的模型"
         options={[...modelOptions, ...(model && !modelOptions.some(option => option.value === model) ? [{ value: model, label: leafName(model) }] : []), { value: '__browse__', label: '选择其他模型…' }]}
         onChange={value => {
           setModelError('');
           if (value !== '__browse__') { onActorChange(value); return; }
           void window.aeonStageryAPI?.dialog.showOpen({ title: '选择 Live2D 预览模型', properties: ['openFile'], filters: [{ name: 'Live2D 模型', extensions: ['json', 'wmdl'] }] })
             .then(result => { const path = result.filePaths?.[0]; if (!result.canceled && path) onActorChange(path); })
-            .catch(() => setModelError('无法打开模型文件，请重新选择。'));
+            .catch(() => setModelError('打不开这个模型文件，请重新选择。'));
         }} /></label>
       {modelError && <p role="alert">{modelError}</p>}
     </div>
     <div className="performance-preview__canvas">
-      {!model ? <div className="performance-preview__empty">选择预览演员</div>
-        : error ? <div className="performance-preview__empty" role="alert"><p>{error}</p><button className="btn" type="button" onClick={() => setRetry(value => value + 1)}>重试预览</button></div>
+      {!model ? <div className="performance-preview__empty">请先选择预览模型</div>
+        : error ? <div className="performance-preview__empty" role="alert"><p>{error}</p><button className="btn" type="button" onClick={() => setRetry(value => value + 1)}>重试</button></div>
           : resolved && resolved.model === model ? <Live2DPreviewViewport key={model}
             modelPath={model} kind={item.kind} resourceKey={resolved.result.key} resource={resolved.result.resource}
             resourceName={item.name} playbackId={playbackId} open={current} onClose={onClose} />

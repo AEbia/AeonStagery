@@ -10,24 +10,34 @@
 .package-workspace__role-form { display: flex; align-items: flex-end; gap: 10px; width: 100%; }
 .package-workspace__role-form label { display: grid; flex: 1; gap: 8px; }
 .package-workspace__role-form .btn { min-height: 35px; flex-shrink: 0; }
-.package-workspace__auto-start { display: grid; justify-items: start; gap: 10px; width: 100%; margin-top: 14px; padding-top: 24px; border-top: 1px solid var(--border-subtle); }
-.package-workspace__auto-start code { font-family: var(--font-mono); }
-.package-workspace__package-bar { display: flex; flex-shrink: 0; align-items: center; gap: 16px; padding: 14px 24px 10px; }
+.package-workspace__role-form--stacked { flex-direction: column; align-items: stretch; gap: 8px; }
+.package-workspace__role-form-actions { display: flex; gap: 6px; }
+.package-workspace__role-form-actions > .btn { flex: 1; min-width: 0; }
+.package-workspace__package-bar { display: flex; flex-shrink: 0; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--border-subtle); }
 .package-workspace__package-bar > label { display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--text-secondary); }
 .package-workspace__package-bar input { width: 300px; }
 .package-workspace__summary { margin-left: auto; color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.package-workspace__roles { display: flex; flex-shrink: 0; align-items: center; gap: 8px; padding: 0 24px; border-bottom: 1px solid var(--border-subtle); }
-.package-workspace__roles > nav { display: flex; flex: 1; gap: 4px; min-width: 0; overflow-x: auto; }
-.package-workspace__roles nav .btn { flex-shrink: 0; gap: 8px; min-height: 42px; border-radius: 0; background: transparent; color: var(--text-secondary); }
-.package-workspace__roles nav .btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
-.package-workspace__roles nav [aria-pressed="true"] { color: var(--text-primary); box-shadow: inset 0 -2px var(--accent-primary); }
-.package-workspace__roles nav .btn > span { color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
-.package-workspace__roles > button { flex-shrink: 0; }
+.package-workspace__main { display: grid; flex: 1; grid-template-columns: 232px minmax(0, 1fr); min-width: 0; min-height: 0; }
+.package-workspace__roster { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--border-subtle); background: var(--bg-primary); }
+.package-workspace__roster-header { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border-subtle); }
+.package-workspace__roster-header > h3 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; }
+.package-workspace__roster-header > h3 > span { color: var(--text-secondary); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.package-workspace__roster > nav { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; overflow-y: auto; padding: 8px; }
+.package-workspace__role-item { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); text-align: left; }
+.package-workspace__role-item:hover { background: var(--bg-elevated); color: var(--text-primary); }
+.package-workspace__role-item[aria-pressed="true"] { background: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-primary)); color: var(--text-primary); box-shadow: inset 3px 0 var(--accent-primary); }
+.package-workspace__role-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.package-workspace__role-count { flex-shrink: 0; color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.package-workspace__roster-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border-subtle); }
+.package-workspace__roster-actions > button { flex: 1; min-width: 0; }
+.package-workspace__roster-hint { margin: 0; padding: 12px 14px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 .package-workspace__remove-role { color: var(--text-secondary); background: transparent; }
-.package-workspace__add-role { padding: 14px 24px; border-bottom: 1px solid var(--border-subtle); }
-.package-workspace__add-role > form { max-width: 560px; }
-.package-workspace__add-role { animation: package-role-enter 180ms cubic-bezier(0.16, 1, 0.3, 1); }
-.package-workspace__choose-source > h2 { font-size: 17px; }
+.package-workspace__add-role { flex-shrink: 0; padding: 12px 14px; border-bottom: 1px solid var(--border-subtle); animation: package-role-enter 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+.package-workspace__rename-role { flex-shrink: 0; padding: 12px 14px; border-top: 1px solid var(--border-subtle); animation: package-role-enter 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+.package-workspace__stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.package-workspace__empty-stage { display: flex; flex: 1; flex-direction: column; align-items: flex-start; justify-content: center; gap: 14px; width: min(520px, 100%); min-height: 320px; margin: auto; padding: 32px; box-sizing: border-box; }
+.package-workspace__empty-stage > h3 { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 600; }
+.package-workspace__empty-stage > p { margin: 0; max-width: 56ch; color: var(--text-secondary); line-height: 1.7; }
 .package-workspace__source { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .package-workspace__source .form-select { flex: 1; min-width: 140px; }
 .package-workspace__source > button { flex-shrink: 0; }
@@ -85,7 +95,12 @@
 .package-manager__installed { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 0; }
 
 @media (max-width: 1000px) {
-  .package-workspace__package-bar, .package-workspace__roles, .package-workspace__add-role { padding-left: 16px; padding-right: 16px; }
+  .package-workspace__package-bar { padding-left: 16px; padding-right: 16px; }
+  .package-workspace__main { grid-template-columns: minmax(0, 1fr); }
+  .package-workspace__roster { border-right: 0; border-bottom: 1px solid var(--border-subtle); }
+  .package-workspace__roster > nav { flex-direction: row; overflow-x: auto; overflow-y: hidden; }
+  .package-workspace__role-item { width: auto; }
+  .package-workspace__role-item[aria-pressed="true"] { box-shadow: inset 0 -2px var(--accent-primary); }
   .package-transfer { padding-left: 16px; padding-right: 16px; }
   .package-transfer__heading { min-height: 108px; align-content: center; }
   .package-workspace__source { flex-basis: 100%; }
@@ -97,10 +112,9 @@
   .package-workspace__summary { margin-left: 0; }
   .package-workspace__package-bar input { width: min(300px, 100%); }
   .package-workspace__package-bar > label { flex: 1; }
-  .package-workspace__roles { flex-wrap: wrap; padding-bottom: 8px; }
-  .package-workspace__roles > nav { flex-basis: 100%; }
   .package-workspace__welcome { min-height: 320px; padding: 28px 20px; }
   .package-workspace__welcome > h2 { font-size: 17px; }
+  .package-workspace__empty-stage { min-height: 240px; padding: 24px 16px; }
   .package-workspace__role-form { flex-wrap: wrap; }
   .package-transfer__filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .package-transfer__filters > input { grid-column: 1 / -1; }
@@ -116,8 +130,8 @@
   to { opacity: 1; transform: translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .package-workspace__add-role { animation: none; }
+  .package-workspace__add-role, .package-workspace__rename-role { animation: none; }
   .package-transfer__column, .package-transfer__row, .package-transfer__arrows .btn { transition: none; }
 }
-[data-perf="low"] .package-workspace__add-role { animation: none; }
+[data-perf="low"] :is(.package-workspace__add-role, .package-workspace__rename-role) { animation: none; }
 [data-perf="low"] :is(.package-transfer__column, .package-transfer__row, .package-transfer__arrows .btn) { transition: none; }

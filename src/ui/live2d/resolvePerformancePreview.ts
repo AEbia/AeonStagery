@@ -13,7 +13,7 @@ export async function resolvePerformancePreview(item: PerformanceItem, services:
   projectResources?: ProjectResourceService; resourceAuthoring?: ResourceAuthoringService;
 }, includeFileMetadata = true, forceExternal = false): Promise<{ key: string; resource?: Live2DPerformanceResource; metadata?: Live2DPerformanceFileMetadata }> {
   const files = services.fileAccess;
-  if (!files) throw new Error('文件服务不可用，请重新打开项目。');
+  if (!files) throw new Error('暂时无法读取文件，请重新打开项目。');
   const resolve = (reference: string) => resolveLocalModelReadPath(reference, files, services.projectResources);
   let reference: string;
   let path: string;
@@ -27,7 +27,7 @@ export async function resolvePerformancePreview(item: PerformanceItem, services:
     fadeIn = packageFile.fadeInSeconds; fadeOut = packageFile.fadeOutSeconds;
   } else if (item.external) {
     const candidate = item.external.declarations[0];
-    if (!candidate || !services.resourceAuthoring) throw new Error('找不到此独立文件，请刷新资源目录。');
+    if (!candidate || !services.resourceAuthoring) throw new Error('找不到这个文件，请刷新后再试。');
     reference = item.external.identity.reference;
     path = await services.resourceAuthoring.resolvePerformanceFile(candidate);
   } else if (item.declaration?.file) {

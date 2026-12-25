@@ -74,8 +74,8 @@ export function PerformanceBrowser({ items, onSelect, onPreview, onDetails, valu
                 type="button"
                 className="performance-browser__group-trigger"
                 data-active={choosingGroup || undefined}
-                aria-label={choosingGroup ? '返回资源' : `${activeGroup} · 切换角色 / 来源`}
-                title={choosingGroup ? '返回资源列表' : '切换角色或来源'}
+                aria-label={choosingGroup ? '返回列表' : `${activeGroup} · 切换角色 / 来源`}
+                title={choosingGroup ? '返回列表' : '切换角色或来源'}
                 onClick={() => { setChoosingGroup(!choosingGroup); setSearch(''); }}
               >
                 {choosingGroup ? (
@@ -254,7 +254,7 @@ export function PerformanceBrowser({ items, onSelect, onPreview, onDetails, valu
             })}
             {!visible.length && (
               <p className="performance-browser__empty">
-                {search ? '没有匹配的资源，换个关键词试试' : '暂无可用资源'}
+                {search ? '没找到匹配项，换个关键词试试' : '这里还没有可用项'}
               </p>
             )}
           </div>

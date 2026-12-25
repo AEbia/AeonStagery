@@ -99,7 +99,7 @@ export class PerformancePackageService {
     let saved: TemplatePackageManifest | undefined;
     await this.mutate(async (state, root) => {
       const adopted = state.packages.find(item => item.id === input.id);
-      if ((adopted?.manifest ?? undefined) !== input.baseManifest) throw new Error('动作包已被更新，请重新打开后编辑；当前草稿仍保留。');
+      if ((adopted?.manifest ?? undefined) !== input.baseManifest) throw new Error('这个动作包刚在别处更新过，请重新打开再改，当前草稿会先保留。');
       const previous = adopted ? parseTemplatePackageManifest(JSON.parse((await this.files.readFile(await this.projectPath(adopted.manifest, root))).data)) : undefined;
       const relative = `template/performance-packages/${packageId(input.id)}/${previous?.template.version ?? '1.0.0'}-${crypto.randomUUID()}`;
       const previousRoot = adopted ? await this.files.dirname(await this.projectPath(adopted.manifest, root)) : '';

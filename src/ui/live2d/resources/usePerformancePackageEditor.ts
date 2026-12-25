@@ -53,7 +53,7 @@ export function usePerformancePackageEditor() {
         }
         return updated;
       });
-    }, cause => { if (!cancelled) setError(`动作包读取失败：${cause instanceof Error ? cause.message : String(cause)}`); })
+    }, cause => { if (!cancelled) setError(`读取动作包失败：${cause instanceof Error ? cause.message : String(cause)}`); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [packages, project, packageRevision, templateRevision, refreshKey]);
@@ -118,15 +118,15 @@ export function usePerformancePackageEditor() {
         const renamed = (session?.manifests.find(item => item.template.id === savingId)?.performanceResources?.entries ?? [])
           .filter(entry => nextEntries.has(entry.id) && nextEntries.get(entry.id)?.owner !== entry.owner);
         if (renamed.length) {
-          if (!services?.fileAccess) throw new Error('文件服务不可用，请重新打开项目。');
+          if (!services?.fileAccess) throw new Error('暂时无法读取项目文件，请重新打开项目。');
           const usages = await findProjectPerformanceUsages(project, app?.stores.document.getCurrentSceneDocumentView() ?? null, services.fileAccess, savingId, renamed);
-          if (usages.length) throw new Error(`角色资源仍被场景引用，请先替换引用或撤销重命名：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
+          if (usages.length) throw new Error(`这个角色的动作还在场景里用着，请先换掉引用或撤销改名：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
         }
         await packages.savePackage(editor.value);
         const next = await packages.createReadSession();
         const manifest = next.manifests.find(item => item.template.id === editor.value.id);
         const adopted = next.state.packages.find(item => item.id === editor.value.id);
-        if (!manifest || !adopted) throw new Error('保存后的动作包无法读取，请刷新重试。');
+        if (!manifest || !adopted) throw new Error('动作包已保存但重新读取失败，请刷新重试。');
         const value = performancePackageDraft(manifest, adopted.manifest);
         setSession(next);
         setDrafts(previous => new Map(previous).set(value.id, freshPackageDraft(value)));
@@ -149,13 +149,13 @@ export function usePerformancePackageEditor() {
     if (modelOperation.current || operating.current) return;
     modelOperation.current = true; setModelLoading(true); setError('');
     try {
-      const selected = await window.aeonStageryAPI?.dialog.showOpen({ title: '选择提供动作和表情的 Live2D 模型', properties: ['openFile'], filters: [{ name: 'Live2D 模型', extensions: ['json', 'wmdl'] }] });
+      const selected = await window.aeonStageryAPI?.dialog.showOpen({ title: '选择 Live2D 模型', properties: ['openFile'], filters: [{ name: 'Live2D 模型', extensions: ['json', 'wmdl'] }] });
       const path = selected?.filePaths?.[0];
       if (selected?.canceled || !path) return;
-      if (!services?.fileAccess) throw new Error('文件服务不可用，请重新打开项目。');
+      if (!services?.fileAccess) throw new Error('暂时无法读取文件，请重新打开项目。');
       const result = await new Live2DPerformanceSourceReader(services.fileAccess,
         reference => resolveLocalModelReadPath(reference, services.fileAccess, services.projectResources)).read(path);
-      if (result.status !== 'ready') throw new Error('模型无法读取，请选择 model.json、model3.json 或 WMDL 模型。');
+      if (result.status !== 'ready') throw new Error('无法读取这个模型，请选择 model.json、model3.json 或 .wmdl 文件。');
       setModels(previous => new Map(previous).set(path, result));
       return { model: path, result };
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return undefined; }

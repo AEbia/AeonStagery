@@ -39,7 +39,7 @@ export function Live2DPreviewViewport({ modelPath, kind, resourceKey, resourceNa
     };
     void resolve().then((url) => { if (!cancelled) setModelUrl(url); }, (cause: unknown) => {
       if (cancelled) return;
-      setError(resourceName ? '模型文件无法读取，请检查模型路径。' : cause instanceof Error ? cause.message : '模型文件无法读取，请检查模型路径。');
+      setError(resourceName ? '读取不到模型文件，请检查路径是否正确。' : cause instanceof Error ? cause.message : '读取不到模型文件，请检查路径是否正确。');
       setStatus('error');
     });
     return () => { cancelled = true; };
@@ -53,8 +53,8 @@ export function Live2DPreviewViewport({ modelPath, kind, resourceKey, resourceNa
       if (message.type === 'live2d-preview:ready') { setReady(true); return; }
       if (message.type === 'live2d-preview:close') { onClose?.(); return; }
       if (message.requestId !== requestId.current) return;
-      if (message.type === 'live2d-preview:error') { setError(resourceName ? '此动作无法在当前模型上预览，请更换预览模型或重试。' : message.message); setStatus('error'); }
-      else { setStatus('playing'); setCompatibility(message.compatibility?.missingParameterIds.length ? resourceName ? '动作与模型不完全匹配，已播放可用部分。' : `模型缺少参数：${message.compatibility.missingParameterIds.join('、')}` : ''); }
+      if (message.type === 'live2d-preview:error') { setError(resourceName ? (kind === 'motion' ? '当前模型无法播放这个动作，请换个预览模型或重试。' : '当前模型无法应用这个表情，请换个预览模型或重试。') : message.message); setStatus('error'); }
+      else { setStatus('playing'); setCompatibility(message.compatibility?.missingParameterIds.length ? resourceName ? (kind === 'motion' ? '模型缺少部分参数，已播放兼容部分。' : '模型缺少部分参数，已应用兼容部分。') : `模型缺少参数：${message.compatibility.missingParameterIds.join('、')}` : ''); }
     };
     window.addEventListener('message', receive);
     return () => {

@@ -22,6 +22,8 @@ export function PerformancePackageWorkspace({ editor, onPreview }: {
   onPreview: (item: PerformanceItem) => void;
 }) {
   const { current: draft, busy, models, session } = editor;
+  const [entered, setEntered] = useState(() => Boolean(draft?.baseManifest || draft?.name.trim() || draft?.roles.length || editor.canRedo));
+  const [newPackageName, setNewPackageName] = useState('');
   const [roleChoice, setRoleChoice] = useState<string>();
   const [newRole, setNewRole] = useState('');
   const [addingRole, setAddingRole] = useState(false);
@@ -45,18 +47,41 @@ export function PerformancePackageWorkspace({ editor, onPreview }: {
     for (const entry of draft?.entries ?? []) counts.set(entry.owner ?? '', (counts.get(entry.owner ?? '') ?? 0) + 1);
     return counts;
   }, [draft?.entries]);
+  const otherOwners = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const currentOwner = role?.name ?? '';
+    for (const entry of draft?.entries ?? []) {
+      const owner = entry.owner ?? '';
+      if (owner === currentOwner) continue;
+      const key = JSON.stringify([entry.kind, entry.sourceKey]);
+      const label = owner || '通用';
+      const list = map.get(key);
+      if (!list) map.set(key, [label]);
+      else if (!list.includes(label)) list.push(label);
+    }
+    return map;
+  }, [draft?.entries, role?.name]);
   const candidates = sourceChoice === '__package__' ? savedCandidates : modelCandidates.get(sourceChoice) ?? [];
   const previewBySource = useMemo(() => new Map([...savedCandidates, ...[...modelCandidates.values()].flat()].map(item => [item.id, item.preview])), [savedCandidates, modelCandidates]);
   if (!draft) return null;
   const entries = draft.entries.filter(entry => (entry.owner ?? '') === role?.name);
   const setSource = (value: string, name = role?.name ?? '') => setSourceChoices(previous => new Map(previous).set(name, value));
+  const createPackage = (event: FormEvent) => {
+    event.preventDefault();
+    const name = newPackageName.trim();
+    if (!name) { editor.setError('请填写动作包名称。'); return; }
+    editor.update({ ...draft, name });
+    setNewPackageName('');
+    setEntered(true);
+  };
   const renameRole = (event: FormEvent) => {
     event.preventDefault();
     if (!role || renamingRole !== role.name) return;
     const name = roleRename.trim();
-    if (!validRole(name)) { editor.setError('请输入角色名；名称不能包含 @、: 或空的路径段。'); return; }
-    if (draft.roles.some(item => item.name !== role.name && item.name === name)) { editor.setError('动作包中已有同名角色，请使用其他名称。'); return; }
-    editor.update({ ...draft,
+    if (!validRole(name)) { editor.setError('角色名无效：不能留空，不能包含 @、:、\\，也不能有首尾或连续的 /。'); return; }
+    if (draft.roles.some(item => item.name !== role.name && item.name === name)) { editor.setError('已有同名角色，请换一个名字。'); return; }
+    editor.update({
+      ...draft,
       roles: draft.roles.map(item => item.name === role.name ? { ...item, name } : item),
       entries: draft.entries.map(entry => (entry.owner ?? '') === role.name ? { ...entry, owner: name } : entry),
     });
@@ -69,9 +94,9 @@ export function PerformancePackageWorkspace({ editor, onPreview }: {
   const addRole = (event: FormEvent) => {
     event.preventDefault();
     const name = newRole.trim();
-    if (!validRole(name)) { editor.setError('请输入角色名；名称不能包含 @、: 或空的路径段。'); return; }
-    if (draft.roles.some(item => item.name === name)) { editor.setError('动作包中已有同名角色，请使用其他名称。'); return; }
-    editor.update({ ...draft, name: draft.name || `${name}动作包`, roles: [...draft.roles, { name }] });
+    if (!validRole(name)) { editor.setError('角色名无效：不能留空，不能包含 @、:、\\，也不能有首尾或连续的 /。'); return; }
+    if (draft.roles.some(item => item.name === name)) { editor.setError('已有同名角色，请换一个名字。'); return; }
+    editor.update({ ...draft, roles: [...draft.roles, { name }] });
     setRoleChoice(name); setNewRole(''); setAddingRole(false);
   };
   const add = (items: readonly PackageResourceCandidate[]) => {
@@ -83,7 +108,7 @@ export function PerformancePackageWorkspace({ editor, onPreview }: {
     for (const item of items) {
       if (identities.has(item.id)) continue;
       const name = JSON.stringify([item.kind, item.name]);
-      if (names.has(name)) { editor.setError(`${roleName}已有同名${item.kind === 'motion' ? '动作' : '表情'}「${item.name}」。请单独挑选；本次批量选择未加入。`); return false; }
+      if (names.has(name)) { editor.setError(`「${roleName}」里已经有同名${item.kind === 'motion' ? '动作' : '表情'}「${item.name}」，请单独挑选，本次批量添加已取消。`); return false; }
       names.add(name); identities.add(item.id);
       const previous = removed.current.get(JSON.stringify([role.name, item.kind, item.sourceKey]));
       const id = previous && !entryIds.has(previous.id) ? previous.id : `resource.${crypto.randomUUID()}`;
@@ -101,21 +126,23 @@ export function PerformancePackageWorkspace({ editor, onPreview }: {
     editor.update({ ...draft, entries: draft.entries.filter(entry => !moving.has(entry.id)) });
   };
   const autoCreate = (items: readonly PackageResourceCandidate[]) => {
-    if (!items.length) { editor.setError('这个来源没有动作或表情，请选择其他模型。'); return; }
+    if (!items.length) { editor.setError('这个模型里没有可用的动作或表情，请换一个模型。'); return; }
     const roles = new Map<string, PerformancePackageRole>(draft.roles.map(item => [item.name, item]));
     const entryIds = new Set(draft.entries.map(entry => entry.id));
     const identities = new Set(draft.entries.map(entry => JSON.stringify([entry.owner, entry.kind, entry.sourceKey])));
     const names = new Set(draft.entries.map(entry => JSON.stringify([entry.owner, entry.kind, leafName(entry.sourceKey)])));
     const additions: PerformancePackageDraftEntry[] = [];
+    const createdOwners = new Set<string>();
     let first = '';
     for (const item of items) {
       const owner = automaticRoleName(item.sourceKey);
-      if (!validRole(owner)) { editor.setError(`前缀「${owner}」不能作为角色名，请手动创建角色并选择资源。`); return; }
+      if (!validRole(owner)) { editor.setError(`目录名「${owner}」不能用作角色名，请手动建角色再挑选动作。`); return; }
       first ||= owner;
+      createdOwners.add(owner);
       const identity = JSON.stringify([owner, item.kind, item.sourceKey]);
       if (identities.has(identity)) continue;
       const name = JSON.stringify([owner, item.kind, item.name]);
-      if (names.has(name)) { editor.setError(`${owner}/ 下有同名资源「${item.name}」，请手动选择要收录的动作；本次自动创建未修改动作包。`); return; }
+      if (names.has(name)) { editor.setError(`「${owner}/」下有重名的${item.kind === 'motion' ? '动作' : '表情'}「${item.name}」，请手动挑选，本次未作改动。`); return; }
       roles.set(owner, roles.get(owner) ?? { name: owner });
       identities.add(identity); names.add(name);
       const previous = removed.current.get(identity);
@@ -124,79 +151,98 @@ export function PerformancePackageWorkspace({ editor, onPreview }: {
       additions.push({ id, kind: item.kind, sourceKey: item.sourceKey, owner, description: previous?.description ?? item.description, source: item.source });
     }
     editor.update({ ...draft, name: draft.name || 'Live2D 动作包', roles: [...roles.values()], entries: [...draft.entries, ...additions] });
-    setRoleChoice(first);
-  };
-  const chooseModel = async (automatic = false) => {
-    const selected = await editor.pickModel();
-    if (!selected) return;
-    if (automatic) {
-      autoCreate(selected.result.entries.map(entry => modelResourceCandidate(selected.model, entry)));
-      // Each automatically created character starts on this chosen source.
+    if (sourceChoice && sourceChoice !== '__package__') {
       setSourceChoices(previous => {
         const next = new Map(previous);
-        for (const resource of selected.result.entries) next.set(automaticRoleName(resource.identity.key), selected.model);
+        for (const owner of createdOwners) next.set(owner, sourceChoice);
         return next;
       });
-    } else setSource(selected.model);
+    }
+    setRoleChoice(first);
   };
-  const roleForm = <form className="package-workspace__role-form" onSubmit={addRole}>
-    <label>角色名称<input value={newRole} placeholder="输入角色名称" autoFocus={addingRole} disabled={busy} onChange={event => setNewRole(event.target.value)} /></label>
-    <button className="btn btn--primary" type="submit" disabled={busy || !newRole.trim()}>创建角色</button>
-    {addingRole && <button className="btn" type="button" disabled={busy} onClick={() => { setAddingRole(false); setNewRole(''); }}>取消</button>}
+  const chooseModel = async () => {
+    const selected = await editor.pickModel();
+    if (!selected) return;
+    setSource(selected.model);
+  };
+  const showRoleForm = !draft.roles.length || addingRole;
+  const roleForm = <form className="package-workspace__role-form package-workspace__role-form--stacked" onSubmit={addRole} onKeyDown={event => {
+    if (event.key === 'Escape' && addingRole) { event.preventDefault(); event.stopPropagation(); setAddingRole(false); setNewRole(''); }
+  }}>
+    <label>角色名<input value={newRole} placeholder="输入角色名" autoFocus={showRoleForm} disabled={busy} onChange={event => setNewRole(event.target.value)} /></label>
+    <div className="package-workspace__role-form-actions">
+      <button className="btn btn--primary" type="submit" disabled={busy || !newRole.trim()}>创建角色</button>
+      {addingRole && draft.roles.length > 0 && <button className="btn" type="button" disabled={busy} onClick={() => { setAddingRole(false); setNewRole(''); }}>取消</button>}
+    </div>
   </form>;
   const sourceControl = <div className="package-workspace__source">
-    <FormSelect aria-label="来源模型" value={sourceChoice} disabled={busy}
-      options={[...(draft.baseManifest ? [{ value: '__package__', label: '动作包内已有资源' }] : []), ...[...models.keys()].map(value => ({ value, label: leafName(value), title: value }))]}
+    <FormSelect aria-label="动作来源" value={sourceChoice} disabled={busy}
+      options={[...(draft.baseManifest ? [{ value: '__package__', label: '当前动作包内' }] : []), ...[...models.keys()].map(value => ({ value, label: leafName(value), title: value }))]}
       onChange={value => setSource(value)} />
     <button className="btn" type="button" disabled={busy} onClick={() => void chooseModel()}>{editor.modelLoading ? '读取中…' : '更换模型…'}</button>
-    <button className="btn" type="button" disabled={busy || !candidates.length} onClick={() => autoCreate(candidates)}>按前缀建角色</button>
+    <button className="btn" type="button" disabled={busy || !candidates.length} onClick={() => autoCreate(candidates)}>按目录建角色</button>
   </div>;
+  const showWelcome = !entered && !draft.baseManifest && !draft.name.trim() && !draft.roles.length;
   return <div className="package-workspace">
-    {!draft.roles.length ? <section className="package-workspace__welcome">
-      <h2>{session?.state.packages.length ? '创建一个新的动作包' : '创建你的第一个动作包'}</h2>
-      <p>先创建角色，再从模型中收录动作和表情。同一 Live2D 版本的模型可以共用这些资源。</p>
-      {roleForm}
-      <div className="package-workspace__auto-start"><strong>从模型自动创建</strong><p>按动作名的倒数第二段创建角色。例如 <code>mygo/anon/smile01</code> 收录到「anon」，无前缀的资源收录到「通用」。</p>
-        <button className="btn" type="button" disabled={busy} onClick={() => void chooseModel(true)}>选择模型并自动创建角色</button>
-      </div>
+    {showWelcome ? <section className="package-workspace__welcome">
+      <h2>{session?.state.packages.length ? '新建动作包' : '创建第一个动作包'}</h2>
+
+      <form className="package-workspace__role-form" onSubmit={createPackage}>
+        <label>动作包名称<input value={newPackageName} placeholder="例如：MyGO 角色动作包" autoFocus disabled={busy} onChange={event => setNewPackageName(event.target.value)} /></label>
+        <button className="btn btn--primary" type="submit" disabled={busy || !newPackageName.trim()}>创建动作包</button>
+      </form>
     </section> : <>
       <div className="package-workspace__package-bar">
         <label>动作包名称<input aria-label="动作包名称" value={draft.name} placeholder="给动作包起个名字" disabled={busy} onChange={event => editor.update({ ...draft, name: event.target.value }, 'package-name')} /></label>
-        <span className="package-workspace__summary">{draft.roles.length} 个角色 · {draft.entries.length} 项资源</span>
+        <span className="package-workspace__summary">{draft.roles.length} 个角色 · 共 {draft.entries.length} 项</span>
       </div>
-      <div className="package-workspace__roles">
-        <nav aria-label="动作包角色">{draft.roles.map(item => <button className="btn" type="button" key={item.name} aria-label={item.name || '通用'} aria-pressed={item.name === role?.name} disabled={busy} onClick={() => { setRoleChoice(item.name); setRenamingRole(undefined); }}>{item.name || '通用'}<span aria-hidden="true">{roleCounts.get(item.name) ?? 0}</span></button>)}</nav>
-        <button className="btn" type="button" aria-expanded={addingRole} disabled={busy} onClick={() => { setAddingRole(value => !value); setRenamingRole(undefined); }}><IconPlus width={14} height={14} aria-hidden="true" />添加角色</button>
-        <button className="btn" type="button" disabled={busy || !role} aria-expanded={renamingRole !== undefined && renamingRole === role?.name} onClick={() => { if (role) { setRoleRename(role.name); setRenamingRole(role.name); setAddingRole(false); } }}>重命名角色</button>
-        <button className="btn package-workspace__remove-role" type="button" disabled={busy} onClick={() => {
-          if (!role) return;
-          if (entries.length && !window.confirm(`从动作包中移除「${roleName}」及其 ${entries.length} 项资源？保存后生效。`)) return;
-          editor.update({ ...draft, roles: draft.roles.filter(item => item.name !== role.name), entries: draft.entries.filter(entry => (entry.owner ?? '') !== role.name) });
-        }}>移除角色</button>
+      <div className="package-workspace__main">
+        <aside className="package-workspace__roster" aria-label="包内角色">
+          <div className="package-workspace__roster-header">
+            <h3>包内角色<span>{draft.roles.length}</span></h3>
+            {draft.roles.length > 0 && <button className="btn" type="button" aria-expanded={addingRole} disabled={busy} onClick={() => { setAddingRole(value => !value); setRenamingRole(undefined); }}><IconPlus width={14} height={14} aria-hidden="true" />添加角色</button>}
+          </div>
+          {showRoleForm && <div className="package-workspace__add-role">{roleForm}</div>}
+          {draft.roles.length > 0 ? <>
+            <nav aria-label="动作包角色">{draft.roles.map(item => <button className="btn package-workspace__role-item" type="button" key={item.name} aria-label={item.name || '通用'} aria-pressed={item.name === role?.name} disabled={busy} onClick={() => { setRoleChoice(item.name); setRenamingRole(undefined); }}><span className="package-workspace__role-name">{item.name || '通用'}</span><span className="package-workspace__role-count" aria-hidden="true">{roleCounts.get(item.name) ?? 0}</span></button>)}</nav>
+            {renamingRole !== undefined && renamingRole === role?.name && <div className="package-workspace__rename-role">
+              <form className="package-workspace__role-form package-workspace__role-form--stacked" onSubmit={renameRole} onKeyDown={event => {
+                if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setRenamingRole(undefined); }
+              }}>
+                <label>新角色名<input autoFocus value={roleRename} disabled={busy} onChange={event => setRoleRename(event.target.value)} /></label>
+                <div className="package-workspace__role-form-actions">
+                  <button className="btn btn--primary" type="submit" disabled={busy || !roleRename.trim()}>确定</button>
+                  <button className="btn" type="button" disabled={busy} onClick={() => setRenamingRole(undefined)}>取消</button>
+                </div>
+              </form>
+            </div>}
+            <div className="package-workspace__roster-actions">
+              <button className="btn" type="button" disabled={busy || !role} aria-expanded={renamingRole !== undefined && renamingRole === role?.name} onClick={() => { if (role) { setRoleRename(role.name); setRenamingRole(role.name); setAddingRole(false); } }}>重命名角色</button>
+              <button className="btn package-workspace__remove-role" type="button" disabled={busy || !role} onClick={() => {
+                if (!role) return;
+                if (entries.length && !window.confirm(`确定移除角色「${roleName}」以及里面的 ${entries.length} 个动作/表情吗？保存后生效。`)) return;
+                editor.update({ ...draft, roles: draft.roles.filter(item => item.name !== role.name), entries: draft.entries.filter(entry => (entry.owner ?? '') !== role.name) });
+              }}>移除角色</button>
+            </div>
+          </> : <p className="package-workspace__roster-hint">在上方添加动作包中的角色。同一个动作包可以容纳多个角色。</p>}
+        </aside>
+        <div className="package-workspace__stage">
+          {!role ? <section className="package-workspace__empty-stage">
+            <h3>先在左侧添加角色</h3>
+            <p>一个动作包可以包含多个角色。添加角色后，再从模型里为每个角色挑选动作和表情。</p>
+          </section> : !sourceChoice ? <section className="package-workspace__empty-stage">
+            <h3>为「{roleName}」选择来源模型</h3>
+            <p>选好模型后，就能把里面的动作和表情收录到「{roleName}」下。同一 Live2D 版本的模型共用这个动作包，你也可以随时在左侧继续添加其他角色。</p>
+            <button className="btn btn--primary" type="button" disabled={busy} onClick={() => void chooseModel()}>{editor.modelLoading ? '正在读取模型…' : '选择模型…'}</button>
+          </section> : <>
+            {sourceChoice !== '__package__' && models.get(sourceChoice)?.diagnostics.length ? <p className="package-workspace__diagnostics" role="status">这个模型有 {models.get(sourceChoice)!.diagnostics.length} 处动作记录无法读取，保存时会再检查你选中的文件。</p> : null}
+            <PerformancePackageTransfer key={`${role.name}:${sourceChoice}`} candidates={candidates} entries={entries} roleName={roleName} otherOwners={otherOwners} sourceControl={sourceControl} disabled={busy}
+              onAdd={add} onRemove={remove}
+              onDescription={(id, description) => editor.update({ ...draft, entries: draft.entries.map(entry => entry.id === id ? { ...entry, description } : entry) }, `description:${id}`)}
+              onPreview={onPreview} resolvePreview={entry => previewBySource.get(packageSelectionIdentity(entry.source))} />
+          </>}
+        </div>
       </div>
-      {addingRole && <div className="package-workspace__add-role">{roleForm}</div>}
-      {renamingRole !== undefined && renamingRole === role?.name && <div className="package-workspace__add-role">
-        <form className="package-workspace__role-form" onSubmit={renameRole} onKeyDown={event => {
-          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setRenamingRole(undefined); }
-        }}>
-          <label>新的角色名称<input autoFocus value={roleRename} disabled={busy} onChange={event => setRoleRename(event.target.value)} /></label>
-          <button className="btn btn--primary" type="submit" disabled={busy || !roleRename.trim()}>应用名称</button>
-          <button className="btn" type="button" disabled={busy} onClick={() => setRenamingRole(undefined)}>取消</button>
-        </form>
-      </div>}
-      {role && <>
-        {!sourceChoice ? <section className="package-workspace__welcome package-workspace__choose-source">
-          <h2>为「{roleName}」选择模型</h2>
-          <p>模型中的动作和表情可在相同 Live2D 版本的不同模型间使用，目标模型需包含所用参数。</p>
-          <button className="btn btn--primary" type="button" disabled={busy} onClick={() => void chooseModel()}>{editor.modelLoading ? '正在读取模型…' : '选择模型…'}</button>
-        </section> : <>
-        {sourceChoice !== '__package__' && models.get(sourceChoice)?.diagnostics.length ? <p className="package-workspace__diagnostics" role="status">有 {models.get(sourceChoice)!.diagnostics.length} 条模型声明无法读取，保存时会检查所选文件。</p> : null}
-        <PerformancePackageTransfer key={`${role.name}:${sourceChoice}`} candidates={candidates} entries={entries} roleName={roleName} sourceControl={sourceControl} disabled={busy}
-          onAdd={add} onRemove={remove}
-          onDescription={(id, description) => editor.update({ ...draft, entries: draft.entries.map(entry => entry.id === id ? { ...entry, description } : entry) }, `description:${id}`)}
-          onPreview={onPreview} resolvePreview={entry => previewBySource.get(packageSelectionIdentity(entry.source))} />
-        </>}
-      </>}
     </>}
   </div>;
 }
