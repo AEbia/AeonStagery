@@ -78,11 +78,6 @@
 .live2d-resource-select {
   min-width: 0;
 }
-.selected-action-inspector .live2d-resource-select > .inspector-row {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-  margin-bottom: 0;
-}
 
 .inspector-lifecycle-commands {
   display: flex;

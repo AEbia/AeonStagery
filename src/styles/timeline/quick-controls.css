@@ -59,13 +59,32 @@
   max-width: 100%;
 }
 
-.timeline-item__performance-resource .searchable-select {
+.timeline-item__performance-resource .searchable-select,
+.timeline-item__performance-resource .live2d-resource-select {
+  display: grid;
   grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
   margin-bottom: 0;
 }
 
 .timeline-item__performance-resource .inspector-label {
   font-size: 11px;
+}
+
+.timeline-item__performance-resource .performance-picker__trigger {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+}
+
+.timeline-item__performance-resource .performance-picker__clear {
+  width: 24px;
+  height: 24px;
 }
 
 /* Path inputs start at width: 0, so their field must reserve usable space. */

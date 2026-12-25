@@ -32,13 +32,20 @@ export function PerformancePreviewHost({ item, playbackId, anchorRef, overlayRef
   const current = resolved?.item === item && resolved.playbackId === playbackId;
   const metadata = current ? resolved.data.metadata : undefined;
   const details = open && <div className="performance-file-info" role={error ? 'alert' : 'status'}>
-      <strong>{item.name}</strong>
-      {error ? <p>{error}</p> : !current ? <p>正在读取文件信息…</p> : metadata && <>
-        <p>{metadata.durationSeconds !== undefined ? `${metadata.durationSeconds.toFixed(2)} 秒 · ` : ''}{metadata.parameterIds.length} 个参数</p>
-        <p>淡入 {metadata.fadeInSeconds === undefined ? '默认' : `${metadata.fadeInSeconds} 秒`} · 淡出 {metadata.fadeOutSeconds === undefined ? '默认' : `${metadata.fadeOutSeconds} 秒`}</p>
-        <details><summary>参数与路径</summary><p>{metadata.parameterIds.join('、') || '没有参数'}</p><p>{metadata.source.reference}</p></details>
+      <div className="performance-file-info__header">
+        <strong className="performance-file-info__name" title={item.name}>{item.name}</strong>
+        <button className="performance-picker__ghost-btn" type="button" onClick={onClose}>关闭{play ? '预览' : '信息'}</button>
+      </div>
+      {error ? <p className="performance-file-info__error">{error}</p> : !current ? <p className="performance-file-info__meta">正在读取文件信息…</p> : metadata && <>
+        <p className="performance-file-info__meta">
+          {metadata.durationSeconds !== undefined ? `${metadata.durationSeconds.toFixed(2)} 秒 · ` : ''}{metadata.parameterIds.length} 个参数 · 淡入 {metadata.fadeInSeconds === undefined ? '默认' : `${metadata.fadeInSeconds} 秒`} · 淡出 {metadata.fadeOutSeconds === undefined ? '默认' : `${metadata.fadeOutSeconds} 秒`}
+        </p>
+        <details className="performance-file-info__details">
+          <summary>参数与路径</summary>
+          <p>{metadata.parameterIds.join('、') || '没有参数'}</p>
+          <p className="performance-file-info__path">{metadata.source.reference}</p>
+        </details>
       </>}
-      <button className="btn" type="button" onClick={onClose}>关闭{play ? '预览' : '信息'}</button>
     </div>;
   return <>
     {detailsInOverlay ? overlayRef.current && createPortal(details, overlayRef.current) : details}
