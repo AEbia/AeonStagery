@@ -24,6 +24,33 @@ export interface Snapshot {
   models: Map<string, ModelSnapshot>;
 }
 
+export function snapshotBelongsToLifecycle(
+  snapshotTime: number,
+  modelSnapshot: ModelSnapshot | undefined,
+  targetTime: number,
+  lifecycleStartTime?: number,
+): boolean {
+  // A snapshot at the exact addCharacter timestamp may have been captured by
+  // the previous lifecycle just before the entrance callback ran. Treat the
+  // boundary as belonging to the new model only after it has advanced beyond
+  // that timestamp; otherwise the old pose becomes the first fade-in source.
+  if (typeof lifecycleStartTime === 'number' && snapshotTime <= lifecycleStartTime + 1e-6) {
+    return false;
+  }
+
+  const motionStartTime = modelSnapshot?.motion?.startTime;
+  if (typeof motionStartTime === 'number' && Number.isFinite(motionStartTime)) {
+    // A stale snapshot can carry a future motion even when its store timestamp
+    // is before the seek target (for example after editing and seeking back).
+    if (motionStartTime > targetTime + 1e-6) return false;
+    if (typeof lifecycleStartTime === 'number' && motionStartTime < lifecycleStartTime - 1e-6) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 function hasAnyNonZero(values: ArrayLike<number> | null | undefined): boolean {
   if (!values) return false;
   for (let i = 0; i < values.length; i++) {

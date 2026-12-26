@@ -3,6 +3,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import * as PIXI from 'pixi.js';
 import { SCENE_SCHEMA_VERSION, type PreparedCompiledScene } from '../api/types/semantic-scene';
 import { BakeEngine } from '../engine/BakeEngine';
+import type { RuntimeTimelineScene } from '../engine/RuntimeTimelineScene';
 import * as runtimeAdapter from '../engine/Live2DRuntimeAdapter';
 import * as runtimeResolver from '../engine/Live2DRuntimeResolver';
 import { captureModelSnapshot } from '../engine/Live2DConfig';
@@ -807,5 +808,100 @@ describe('BakeEngine runtime routing', () => {
     );
 
     expect(entry.injectedParams).toEqual({ PARAM_MOUTH_OPEN_Y: 0, ParamMouthOpenY: 0 });
+  });
+
+  it('prepares the shared motion on each actual model and restarts expressions across consecutive entrances', async () => {
+    const paths = ['figure/casual.model3.json', 'figure/stage.model3.json'];
+    const controls = mockControls();
+    vi.spyOn(runtimeResolver, 'resolveLive2DRuntimeDescriptor').mockReturnValue({
+      runtimeFamily: 'cubism3-plus', adapterId: 'untitled-pixi-live2d-engine-cubism', supported: true,
+    });
+    vi.spyOn(runtimeAdapter, 'getLive2DRuntimeAdapter').mockReturnValue(mockAdapter({
+      id: 'untitled-pixi-live2d-engine-cubism',
+      createModel: async (url) => Object.assign(new PIXI.Container(), {
+        label: url, anchor: new PIXI.ObservablePoint({ _onUpdate: () => {} }),
+      }),
+      createTestControls: () => controls,
+    }));
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ FileReferences: { Moc: 'rana.moc3' } }) })));
+    const base = createBasePreparedScene(paths[0]);
+    const scene: PreparedCompiledScene = {
+      ...base,
+      durationSeconds: 4,
+      actions: [paths[0], paths[1], paths[1], paths[1]].flatMap((model, index): PreparedCompiledScene['actions'] => {
+        const time = index + 1;
+        const source = { statementId: 'entry-' + index, outputKey: 'primary' };
+        if (index === 3) {
+          return [{ id: 'last-add', source, time, action: 'addCharacter',
+            params: { id: 'rana', model: { source: model, runtimeUri: model } } }];
+        }
+        return [
+          { id: 'motion-' + index, source, time, action: 'playMotion' as const,
+            params: { id: 'rana', motion: { kind: 'resource', key: 'wave' } } },
+          { id: 'add-' + index, source, time, action: 'addCharacter' as const,
+            params: { id: 'rana', model: { source: model, runtimeUri: model } } },
+          { id: 'expression-' + index, source, time, action: 'setExpression' as const,
+            params: { id: 'rana', expression: 'smile' } },
+        ];
+      }),
+    };
+    const engine = new BakeEngine(createApp());
+    try {
+      const result = await engine.bakePreparedRange(scene, new Map(), 1, 0, 4, 0.25, undefined, true);
+      expect(result.motionReport?.uniqueNativeKeys).toBe(2);
+      for (const path of paths) {
+        expect(controls.preloadMotion).toHaveBeenCalledWith(expect.objectContaining({ label: expect.stringContaining(path) }), 'wave');
+      }
+      expect(vi.mocked(controls.setExpressionForSeek!).mock.calls.map(([, key]) => key))
+        .toEqual(['smile', 'smile', 'smile', null]);
+
+      // An incremental bake must not resume a pose from the previous entrance
+      // just because the current model and motion key have the same names.
+      const previous = {
+        params: new Float32Array([0.8]), opacities: new Float32Array([1]),
+        motion: { key: 'wave', startTime: 2 },
+      };
+      await engine.bakePreparedRange(scene, new Map(), 2, 3.5, 4, 0.25,
+        { time: 3.25, models: new Map([['rana', previous]]) }, true);
+      expect(controls.applySnapshot).not.toHaveBeenCalledWith(expect.anything(), previous);
+    } finally {
+      engine.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('only prepares motions for their on-stage model, including same-time entrance cues', () => {
+    const engine = new BakeEngine(createApp());
+    const scanAssets = Reflect.get(engine, 'scanAssets') as (
+      script: RuntimeTimelineScene,
+      modelSources: ReadonlyMap<string, string>,
+    ) => { requiredMotions: Map<string, Set<string>> };
+
+    const script: RuntimeTimelineScene = {
+      sceneId: 'bake-scan-swap',
+      meta: {
+        title: 'Bake scan swap',
+        characters: [{ id: 'anon', name: 'Anon', model: 'figure/anon/meta.json' }],
+      },
+      timeline: [
+        { _id: 'm0', action: 'playMotion', time: 0, params: { id: 'anon', motion: { kind: 'resource', key: 'anon/pre-first' } } },
+        { _id: 'a1', action: 'addCharacter', time: 1, params: { id: 'anon', model: 'figure/anon/casual.json', enter: 'none' } },
+        { _id: 'r1', action: 'removeCharacter', time: 2, params: { id: 'anon', exit: 'fadeOut', duration: 0.5 } },
+        { _id: 'm1', action: 'playMotion', time: 2.2, params: { id: 'anon', motion: { kind: 'resource', key: 'anon/during-exit' } } },
+        { _id: 'm2', action: 'playMotion', time: 2.6, params: { id: 'anon', motion: { kind: 'resource', key: 'anon/pre-second' } } },
+        { _id: 'm3', action: 'playMotion', time: 3, params: { id: 'anon', motion: { kind: 'resource', key: 'anon/second' } } },
+        { _id: 'a2', action: 'addCharacter', time: 3, params: { id: 'anon', model: 'figure/anon/stage.json', enter: 'none' } },
+      ],
+    };
+
+    const { requiredMotions } = scanAssets.call(engine, script, new Map());
+
+    expect(requiredMotions.get('figure/anon/meta.json')).toBeUndefined();
+    expect(Array.from(requiredMotions.get('figure/anon/casual.json') ?? [])).toEqual([
+      'anon/during-exit',
+    ]);
+    expect(Array.from(requiredMotions.get('figure/anon/stage.json') ?? [])).toEqual([
+      'anon/second',
+    ]);
   });
 });
