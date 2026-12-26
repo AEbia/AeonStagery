@@ -2,7 +2,7 @@ import type { IFileAccess } from '../io/IFileAccess';
 import { parseTemplatePackageManifest, type TemplatePackageManifest } from '../template-package/TemplatePackageManifest';
 import { Live2DPerformanceSourceReader } from './Live2DPerformanceSourceReader';
 import type { Live2DPerformanceSource } from './Live2DPerformanceSources';
-import { inspectPackageFile, performanceFileDigest } from './PerformancePackageFiles';
+import { performanceFileDigest, preparePackageFile } from './PerformancePackageFiles';
 import { packageId, packageString, parsePerformancePackageRoles, type PerformanceKind, type PerformancePackageEntry, type PerformancePackageFile, type PerformancePackageRole } from './PerformancePackage';
 
 export interface PerformancePackageDraftEntry {
@@ -91,16 +91,16 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
     if (!pending) {
       pending = (async () => {
         const path = await (existing ? options.resolveExisting(reference) : options.resolveForRead(reference));
-        const bytes = files.readBinaryFile ? new Uint8Array((await files.readBinaryFile(path)).data)
+        const rawBytes = files.readBinaryFile ? new Uint8Array((await files.readBinaryFile(path)).data)
           : new TextEncoder().encode((await files.readFile(path)).data);
-        const metadata = inspectPackageFile(new TextDecoder().decode(bytes), kind, reference);
+        const { metadata, bytes, text } = preparePackageFile(rawBytes, kind, reference);
         const suffix = { 'cubism2-motion': 'mtn', 'cubism3-motion': 'motion3.json', 'cubism2-expression': 'exp.json', 'cubism3-expression': 'exp3.json' }[metadata.format];
         const file = `resources/${await performanceFileDigest(bytes)}.${suffix}`;
         if (!blobs.has(file)) {
           const destination = await files.join(options.destination, file);
           await files.ensureDir(await files.dirname(destination));
           if (files.writeBinaryFile) await files.writeBinaryFile(destination, bytes.slice().buffer);
-          else await files.writeFile(destination, new TextDecoder().decode(bytes));
+          else await files.writeFile(destination, text);
           blobs.add(file);
         }
         return { file, format: metadata.format, parameterIds: metadata.parameterIds,

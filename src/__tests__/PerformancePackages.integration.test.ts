@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import { settingsManager } from '../ui/SettingsStore';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -757,5 +759,132 @@ describe('atomic package authoring', () => {
     await f.service.savePackage({ ...edit, name: 'New revision' });
     await expect(f.service.savePackage({ ...edit, name: 'Stale revision' })).rejects.toThrow();
     expect((await f.service.createReadSession()).manifests[0].template.name).toBe('New revision');
+  });
+
+  it('normalizes Unity numeric Cubism 3 expression blends on save and still rejects invalid blend values', async () => {
+    const f = await fixture();
+    const unityExpression = JSON.stringify({
+      Type: 'Live2D Expression',
+      FadeInTime: 0.5,
+      FadeOutTime: 1,
+      Parameters: [
+        { Id: 'ParamAngleX', Value: 5, Blend: 0 },
+        { Id: 'ParamEyeLSmile', Value: 1, Blend: 1 },
+        { Id: 'ParamEyeLOpen', Value: 0, Blend: 2 },
+      ],
+    });
+    const invalidExpression = JSON.stringify({
+      Type: 'Live2D Expression',
+      Parameters: [{ Id: 'ParamEyeLOpen', Value: 0, Blend: 3 }],
+    });
+    const model = path.join(f.source, 'unity.model3.json');
+    await fs.writeFile(path.join(f.source, 'unity.exp3.json'), unityExpression);
+    await fs.writeFile(path.join(f.source, 'invalid.exp3.json'), invalidExpression);
+    await fs.writeFile(model, JSON.stringify({
+      Version: 3,
+      FileReferences: {
+        Moc: 'model.moc3',
+        Textures: [],
+        Expressions: [
+          { Name: 'mygo/anon/exp_smile03', File: 'unity.exp3.json' },
+          { Name: 'mygo/anon/exp_invalid', File: 'invalid.exp3.json' },
+        ],
+      },
+    }));
+    const entries = (await new Live2DPerformanceSourceReader(nodeFiles, f.resolve).read(model)).entries;
+    const validSource = entries.find(entry => entry.identity.key === 'mygo/anon/exp_smile03')!;
+    const invalidSource = entries.find(entry => entry.identity.key === 'mygo/anon/exp_invalid')!;
+
+    const saved = await f.service.savePackage({
+      id: 'unity-exp',
+      name: 'Unity expressions',
+      roles: [{ name: 'anon' }],
+      entries: [{
+        id: 'smile03',
+        kind: 'expression',
+        sourceKey: validSource.identity.key,
+        owner: 'anon',
+        source: { kind: 'model', model, resourceId: modelPerformanceSourceId(validSource) },
+      }],
+    });
+    const state = await f.service.readState();
+    const packageRoot = path.dirname(path.join(f.project, state.packages[0].manifest));
+    const storedText = await fs.readFile(path.join(packageRoot, saved.performanceResources!.entries[0].files[0].file), 'utf8');
+    expect(JSON.parse(storedText).Parameters.map((item: { Blend: unknown }) => item.Blend)).toEqual(['Overwrite', 'Add', 'Multiply']);
+
+    const session = await f.service.createReadSession();
+    const reopened = await f.service.savePackage(performancePackageDraft(session.manifests[0], session.state.packages[0].manifest));
+    expect(reopened.performanceResources).toEqual(saved.performanceResources);
+
+    const fromFiles = await f.service.createFromFiles({
+      destination: path.join(f.root, 'from-files'),
+      id: 'unity-files',
+      name: 'Unity files',
+      resources: [{ kind: 'expression', reference: path.join(f.source, 'unity.exp3.json') }],
+    });
+    const fromFilesText = await fs.readFile(path.join(f.root, 'from-files', fromFiles.manifest.performanceResources!.entries[0].files[0].file), 'utf8');
+    expect(JSON.parse(fromFilesText).Parameters.map((item: { Blend: unknown }) => item.Blend)).toEqual(['Overwrite', 'Add', 'Multiply']);
+
+    const legacyRoot = path.join(f.root, 'legacy-unity');
+    const oldHash = createHash('sha256').update(unityExpression).digest('hex');
+    const oldFile = `resources/${oldHash}.exp3.json`;
+    await fs.mkdir(path.join(legacyRoot, 'resources'), { recursive: true });
+    await fs.writeFile(path.join(legacyRoot, oldFile), unityExpression);
+    await fs.writeFile(path.join(legacyRoot, 'manifest.v2.json'), JSON.stringify({
+      manifestSchemaVersion: 2,
+      template: { id: 'legacy-unity', name: 'Legacy Unity', version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+      assets: { index: [{ id: oldFile, path: oldFile }] },
+      performanceResources: {
+        schemaVersion: 1,
+        entries: [{
+          id: 'expression:legacy',
+          kind: 'expression',
+          name: 'smile03',
+          sourceKey: 'mygo/anon/exp_smile03',
+          files: [{ file: oldFile, format: 'cubism3-expression', parameterIds: ['ParamAngleX', 'ParamEyeLSmile', 'ParamEyeLOpen'], fadeInSeconds: 0.5, fadeOutSeconds: 1 }],
+        }],
+      },
+    }));
+    const adoptedState = await f.service.adopt(legacyRoot);
+    const adoptedManifestPath = adoptedState.packages.find(pkg => pkg.id === 'legacy-unity')!.manifest;
+    const adoptedManifest = JSON.parse(await fs.readFile(path.join(f.project, adoptedManifestPath), 'utf8'));
+    const adoptedFile = adoptedManifest.performanceResources.entries[0].files[0].file as string;
+    const adoptedBytes = await fs.readFile(path.join(f.project, path.dirname(adoptedManifestPath), adoptedFile));
+    const expectedHash = createHash('sha256').update(adoptedBytes).digest('hex');
+    expect(adoptedFile).toBe(`resources/${expectedHash}.exp3.json`);
+    expect(adoptedFile).not.toBe(oldFile);
+    expect(adoptedManifest.assets.index.map((asset: { path: string }) => asset.path)).toEqual([adoptedFile]);
+    expect(JSON.parse(adoptedBytes.toString('utf8')).Parameters.map((item: { Blend: unknown }) => item.Blend)).toEqual(['Overwrite', 'Add', 'Multiply']);
+
+    await expect(f.service.savePackage({
+      id: 'unity-invalid',
+      name: 'Invalid expression',
+      roles: [{ name: 'anon' }],
+      entries: [{
+        id: 'broken',
+        kind: 'expression',
+        sourceKey: invalidSource.identity.key,
+        owner: 'anon',
+        source: { kind: 'model', model, resourceId: modelPerformanceSourceId(invalidSource) },
+      }],
+    })).rejects.toThrow('Invalid expression blend');
+
+    settingsManager.set('autoConvertUnityExpressionBlend', false);
+    try {
+      await expect(f.service.savePackage({
+        id: 'unity-disabled',
+        name: 'Disabled expression',
+        roles: [{ name: 'anon' }],
+        entries: [{
+          id: 'unity-off',
+          kind: 'expression',
+          sourceKey: validSource.identity.key,
+          owner: 'anon',
+          source: { kind: 'model', model, resourceId: modelPerformanceSourceId(validSource) },
+        }],
+      })).rejects.toThrow('Invalid expression blend');
+    } finally {
+      settingsManager.set('autoConvertUnityExpressionBlend', true);
+    }
   });
 });

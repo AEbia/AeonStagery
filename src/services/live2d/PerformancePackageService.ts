@@ -1,6 +1,6 @@
 import { parseRolePerformances, roleBindingKey, type RolePerformanceBinding, type RolePerformance } from './RolePerformance';
 import { writeAuthoredPerformancePackage, type PerformancePackageDraft } from './PerformancePackageAuthoring';
-import { inspectPackageFile, performanceFileDigest as digest } from './PerformancePackageFiles';
+import { performanceFileDigest as digest, preparePackageFile, type PreparedPackageFile } from './PerformancePackageFiles';
 import { writePerformancePackageArchive } from './PerformancePackageArchive';
 import { gt, valid } from 'semver';
 import type { IFileAccess } from '../io/IFileAccess';
@@ -172,15 +172,15 @@ export class PerformancePackageService {
           continue;
         }
         try {
-          const metadata = inspectPackageFile(new TextDecoder().decode(bytes), resource.identity.kind, reference);
+          const { metadata, bytes: preparedBytes, text: preparedText } = preparePackageFile(bytes, resource.identity.kind, reference);
           const suffix = { 'cubism2-motion': 'mtn', 'cubism3-motion': 'motion3.json', 'cubism2-expression': 'exp.json', 'cubism3-expression': 'exp3.json' }[metadata.format];
-          const hash = await digest(bytes);
+          const hash = await digest(preparedBytes);
           const file = `resources/${hash}.${suffix}`;
           if (!blobs.has(file)) {
             const destination = await this.files.join(input.destination, file);
             await this.files.ensureDir(await this.files.dirname(destination));
-            if (this.files.writeBinaryFile) await this.files.writeBinaryFile(destination, bytes.slice().buffer);
-            else await this.files.writeFile(destination, new TextDecoder().decode(bytes));
+            if (this.files.writeBinaryFile) await this.files.writeBinaryFile(destination, preparedBytes.slice().buffer);
+            else await this.files.writeFile(destination, preparedText);
             blobs.add(file);
           }
           variants.push({ file, format: metadata.format, parameterIds: metadata.parameterIds,
@@ -219,12 +219,12 @@ export class PerformancePackageService {
     for (const resource of input.resources) {
       try {
         const content = (await this.files.readFile(await this.options.resolveForRead(resource.reference))).data;
-        const metadata = inspectPackageFile(content, resource.kind, resource.reference);
+        const { metadata, bytes: preparedBytes, text: preparedText } = preparePackageFile(content, resource.kind, resource.reference);
         const suffix = { 'cubism2-motion': 'mtn', 'cubism3-motion': 'motion3.json', 'cubism2-expression': 'exp.json', 'cubism3-expression': 'exp3.json' }[metadata.format];
-        const file = `resources/${await digest(new TextEncoder().encode(content))}.${suffix}`;
+        const file = `resources/${await digest(preparedBytes)}.${suffix}`;
         const destination = await this.files.join(input.destination, file);
         await this.files.ensureDir(await this.files.dirname(destination));
-        await this.files.writeFile(destination, content); files.add(file);
+        await this.files.writeFile(destination, preparedText); files.add(file);
         const name = resource.reference.split('/').at(-1)!.replace(/\.(?:motion3|exp3|exp)\.json$|\.mtn$/i, '');
         entries.push({ id: `${resource.kind}:${resource.reference}`, kind: resource.kind, name, sourceKey: resource.reference,
           ...(input.owner ? { owner: input.owner } : {}), description: resource.description,
@@ -555,21 +555,53 @@ export class PerformancePackageService {
     const generation = crypto.randomUUID();
     const destination = `template/performance-packages/${id}/${version}-${generation}`;
     const copied = new Set<string>();
-    const inspected = new Map<string, ReturnType<typeof inspectPackageFile>>();
-    for (const entry of manifest.performanceResources.entries) for (const file of entry.files) {
-      const source = await this.contained(root, file.file);
-      const target = await this.projectPath(`${destination}/${file.file}`, projectRoot);
-      const metadataKey = JSON.stringify([file.file, entry.kind]);
-      let actual = inspected.get(metadataKey);
-      if (!actual) {
-        actual = inspectPackageFile((await this.files.readFile(source)).data, entry.kind, file.file);
-        inspected.set(metadataKey, actual);
+    const inspected = new Map<string, { readonly prepared: PreparedPackageFile; readonly file: string }>();
+    const renamedPaths = new Set<string>();
+    const addedPaths = new Set<string>();
+    const entries: PerformancePackageEntry[] = [];
+    for (const entry of manifest.performanceResources.entries) {
+      const files: PerformancePackageFile[] = [];
+      for (const file of entry.files) {
+        const source = await this.contained(root, file.file);
+        const metadataKey = JSON.stringify([file.file, entry.kind]);
+        let cached = inspected.get(metadataKey);
+        if (!cached) {
+          const prepared = preparePackageFile((await this.files.readFile(source)).data, entry.kind, file.file);
+          const suffix = { 'cubism2-motion': 'mtn', 'cubism3-motion': 'motion3.json', 'cubism2-expression': 'exp.json', 'cubism3-expression': 'exp3.json' }[prepared.metadata.format];
+          const nextFile = prepared.normalized ? `resources/${await digest(prepared.bytes)}.${suffix}` : file.file;
+          cached = { prepared, file: nextFile };
+          inspected.set(metadataKey, cached);
+        }
+        const { prepared, file: nextFile } = cached;
+        const actual = prepared.metadata;
+        if (actual.format !== file.format || JSON.stringify(actual.parameterIds) !== JSON.stringify(file.parameterIds) || actual.durationSeconds !== file.durationSeconds) throw new Error(`Performance metadata disagrees with file: ${file.file}`);
+        if (nextFile !== file.file) {
+          renamedPaths.add(file.file);
+          addedPaths.add(nextFile);
+        }
+        files.push(nextFile === file.file ? file : { ...file, file: nextFile });
+        if (copied.has(nextFile)) continue;
+        const target = await this.projectPath(`${destination}/${nextFile}`, projectRoot);
+        await this.files.ensureDir(await this.files.dirname(target));
+        if (prepared.normalized) await this.files.writeFile(target, prepared.text);
+        else await this.files.copyFile(source, target);
+        copied.add(nextFile);
       }
-      if (actual.format !== file.format || JSON.stringify(actual.parameterIds) !== JSON.stringify(file.parameterIds) || actual.durationSeconds !== file.durationSeconds) throw new Error(`Performance metadata disagrees with file: ${file.file}`);
-      if (copied.has(file.file)) continue;
-      await this.files.ensureDir(await this.files.dirname(target));
-      await this.files.copyFile(source, target);
-      copied.add(file.file);
+      entries.push(files.every((file, index) => file === entry.files[index]) ? entry : { ...entry, files });
+    }
+    if (renamedPaths.size > 0) {
+      manifest.performanceResources = { ...manifest.performanceResources, entries };
+      const existingPaths = new Set<string>();
+      const retainedAssets = (manifest.assets?.index ?? []).filter(asset => {
+        if (renamedPaths.has(asset.path)) return false;
+        existingPaths.add(asset.path);
+        return true;
+      });
+      const appendedAssets = [...addedPaths]
+        .filter(path => !existingPaths.has(path))
+        .sort()
+        .map(path => ({ id: path, path }));
+      manifest.assets = { ...manifest.assets, index: [...retainedAssets, ...appendedAssets] };
     }
     const manifestPath = `${destination}/manifest.v2.json`;
     await this.atomicJson(await this.projectPath(manifestPath, projectRoot), manifest);
