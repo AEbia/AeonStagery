@@ -1,7 +1,7 @@
 /** Shared by settings navigation and UI deep links; contains no service state. */
 export const SETTINGS_CATEGORIES = [
   { id: 'general', group: '编辑器', label: '常规', icon: 'settings', description: '主题、自动保存和工作区布局', scope: '本机偏好 · 修改后即时保存', keywords: '外观 浅色 深色 性能 布局' },
-  { id: 'engine', group: '编辑器', label: '播放与性能', icon: 'activity', description: '预览与播放行为', scope: '本机播放设置 · 修改后即时保存', keywords: '引擎 渲染 预烘焙 缓存' },
+  { id: 'engine', group: '编辑器', label: '播放与性能', icon: 'activity', description: '预览与播放行为', scope: '本机播放设置 · 修改后即时保存', keywords: '引擎 渲染 预烘焙 缓存 live2d 表情 混合 兼容 unity' },
   { id: 'audio', group: '编辑器', label: '音频', icon: 'volume', description: '主音量和背景音乐', scope: '本机监听设置 · 修改后即时保存', keywords: '混音 bgm 背景音乐' },
   { id: 'dialogue', group: '编辑器', label: '对白', icon: 'dialogue', description: '默认样式、字号、文字速度、时长和入场动画', scope: '默认样式保存在项目；文字与动画偏好保存在本机 · 修改后即时保存', keywords: '对话 字幕 文本框 粉色 名牌 打字机 节奏 字体 大小 换行' },
   { id: 'shortcuts', group: '编辑器', label: '快捷键', icon: 'settings', description: '键盘操作与快捷键绑定', scope: '本机快捷键 · 修改后即时保存', keywords: '键盘 按键 热键' },

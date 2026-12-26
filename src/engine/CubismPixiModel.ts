@@ -4,6 +4,7 @@ import { captureModelSnapshot, type ModelSnapshot } from './Live2DConfig';
 import type { Live2DModelCreateOptions, Live2DSeekRestoreInput, Live2DSeekRestoreResult } from './runtime/Live2DRuntimeContracts';
 import type { Live2DPerformanceMetadata, PerformanceCompatibility, PreparedAssetRef } from './runtime/Live2DRuntimeContracts';
 import { createBlinkControlState, evaluateBlinkMultiplier } from './live2d/blinkController';
+import { normalizeCubism3ExpressionBuffer } from './live2d/cubism3ExpressionBlend';
 import { manageRuntimeFocusAnimations } from './live2d/runtime/RuntimeFocus';
 import { installLive2DRenderPreparation } from './live2d/runtime/Live2DRenderPreparation';
 import { loadCubismModelDisplayInfo } from './runtime/CubismModelAnchors';
@@ -142,6 +143,26 @@ function compatibilityForExternal(
   };
 }
 
+const wrappedExpressionManagers = new WeakSet<object>();
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
+function installExpressionBlendNormalization(expressionManager: any): void {
+  if (!expressionManager || typeof expressionManager.createExpression !== 'function') return;
+  if (wrappedExpressionManagers.has(expressionManager)) return;
+  const originalCreateExpression = expressionManager.createExpression.bind(expressionManager);
+  expressionManager.createExpression = (data: unknown, definition?: unknown) => {
+    if (data instanceof ArrayBuffer) {
+      return originalCreateExpression(normalizeCubism3ExpressionBuffer(data), definition);
+    }
+    if (ArrayBuffer.isView(data)) {
+      const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      return originalCreateExpression(normalizeCubism3ExpressionBuffer(view.slice().buffer), definition);
+    }
+    return originalCreateExpression(data, definition);
+  };
+  wrappedExpressionManagers.add(expressionManager);
+}
+
 /** Adapt the native model to the engine's existing controls, without a second
  * canvas, texture upload, SDK checkout, or external shader directory.
  */
@@ -153,6 +174,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   const core = internal.coreModel;
   const manager = internal.motionManager;
   let expressionManager = manager.expressionManager;
+  installExpressionBlendNormalization(expressionManager);
   let disposed = false;
   let expressionEpoch = 0;
   let expressionKey: string | null = null;
@@ -324,6 +346,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
       const factory: unknown = Reflect.get(engine, 'CubismExpressionManager');
       if (typeof factory !== 'function') return incompatible('Cubism expression manager is unavailable.');
       expressionManager = Reflect.construct(factory, [manager.settings]);
+      installExpressionBlendNormalization(expressionManager);
       manager.expressionManager = expressionManager;
     }
     let bytes: ArrayBuffer;
@@ -349,7 +372,8 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
         const engine = await loadExternalEngine();
         const framework = engine.Live2DCubismFramework;
         const factory = kind === 'motion' ? framework?.CubismMotion : framework?.CubismExpressionMotion;
-        value = factory?.create?.(bytes, bytes.byteLength);
+        const factoryBytes = kind === 'expression' ? normalizeCubism3ExpressionBuffer(bytes) : bytes;
+        value = factory?.create?.(factoryBytes, factoryBytes.byteLength);
       }
       if (!value) return incompatible(`Failed to parse external ${kind} "${runtimeKey}": Cubism ${kind} factory is unavailable.`);
       if (metadata?.fadeIn !== undefined) value.setFadeInTime?.(metadata.fadeIn);

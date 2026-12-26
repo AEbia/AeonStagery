@@ -379,28 +379,43 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
 
 
             {activeTab === 'engine' && (
-              <Section title="预烘焙与回放">
-                <SettingItem
-                  title="启用预烘焙"
-                  description="在后台空闲时提前计算并缓存 Live2D 动作变形关键帧快照，减少长剧本播放卡顿。"
-                  control={<Toggle label="启用预烘焙" active={settings.preBakeEnabled} onChange={(value) => setSetting('preBakeEnabled', value)} />}
-                />
-                <SettingItem
-                  title="烘焙精度"
-                  description="预烘焙采样的切片步长（秒）。数值越小采样越密、运动过渡越细腻，但会占用更多内存与后台 CPU。"
-                  control={<Slider label="烘焙精度" min={0.05} max={1} step={0.05} value={settings.bakePrecision} onChange={(value: number) => setSetting('bakePrecision', value)} suffix="s" />}
-                />
-                <SettingItem
-                  title="预烘焙防抖"
-                  description="连续拖拽或调整关键帧后等待该时长再启动后台烘焙，避免频繁重复计算浪费 CPU 算力。"
-                  control={<Slider label="预烘焙防抖" min={100} max={2000} step={50} value={settings.preBakeDebounce} onChange={(value: number) => setSetting('preBakeDebounce', value)} suffix="ms" />}
-                />
-                <SettingItem
-                  title="快照上限"
-                  description="关键帧快照的最大步数缓存限制。"
-                  control={<Slider label="快照上限" min={100} max={20000} step={200} value={settings.snapshotMaxCount} onChange={(value: number) => setSetting('snapshotMaxCount', value)} />}
-                />
-              </Section>
+              <div className="settings-dialog__stack settings-dialog__stack--loose">
+                <Section title="预烘焙与回放">
+                  <SettingItem
+                    title="启用预烘焙"
+                    description="在后台空闲时提前计算并缓存 Live2D 动作变形关键帧快照，减少长剧本播放卡顿。"
+                    control={<Toggle label="启用预烘焙" active={settings.preBakeEnabled} onChange={(value) => setSetting('preBakeEnabled', value)} />}
+                  />
+                  <SettingItem
+                    title="烘焙精度"
+                    description="预烘焙采样的切片步长（秒）。数值越小采样越密、运动过渡越细腻，但会占用更多内存与后台 CPU。"
+                    control={<Slider label="烘焙精度" min={0.05} max={1} step={0.05} value={settings.bakePrecision} onChange={(value: number) => setSetting('bakePrecision', value)} suffix="s" />}
+                  />
+                  <SettingItem
+                    title="预烘焙防抖"
+                    description="连续拖拽或调整关键帧后等待该时长再启动后台烘焙，避免频繁重复计算浪费 CPU 算力。"
+                    control={<Slider label="预烘焙防抖" min={100} max={2000} step={50} value={settings.preBakeDebounce} onChange={(value: number) => setSetting('preBakeDebounce', value)} suffix="ms" />}
+                  />
+                  <SettingItem
+                    title="快照上限"
+                    description="关键帧快照的最大步数缓存限制。"
+                    control={<Slider label="快照上限" min={100} max={20000} step={200} value={settings.snapshotMaxCount} onChange={(value: number) => setSetting('snapshotMaxCount', value)} />}
+                  />
+                </Section>
+                <Section title="Live2D 兼容" last>
+                  <SettingItem
+                    title="自动兼容数字表情混合模式"
+                    description="加载或收录 Cubism 3 表情文件时，将非标准数字混合模式（0/1/2）自动转换为标准写法。"
+                    control={
+                      <Toggle
+                        label="自动兼容数字表情混合模式"
+                        active={settings.autoConvertUnityExpressionBlend}
+                        onChange={(value) => setSetting('autoConvertUnityExpressionBlend', value)}
+                      />
+                    }
+                  />
+                </Section>
+              </div>
             )}
 
             {activeTab === 'ai' && (

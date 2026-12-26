@@ -6,6 +6,7 @@ export function createCubismModelFixture(
   ids = ['ParamEyeLOpen', 'ParamEyeROpen', 'ParamBreath', 'ParamMouthOpenY', 'ParamAngleX'],
   eyeBlinkParameters: string[] = [],
   suppliedExpressionManager?: object,
+  suppliedEngine?: Parameters<typeof installCubismPixiModelRuntime>[1],
 ) {
   const values = new Float32Array(ids.map((id) => id.includes('Eye') && id.includes('Open') ? 1 : 0));
   let saved = values.slice();
@@ -85,6 +86,6 @@ export function createCubismModelFixture(
     update(dt: number) { this.deltaTime += dt; this.elapsedTime += dt; },
     destroy: vi.fn(),
   };
-  installCubismPixiModelRuntime(model);
+  installCubismPixiModelRuntime(model, suppliedEngine);
   return { model, internal, core, values, motionManager, expressionManager, drawn: () => drawn, saved: () => saved };
 }
