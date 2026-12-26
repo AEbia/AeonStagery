@@ -177,6 +177,27 @@ describe('character entrance and custom motion at the same time', () => {
     await expectCharacterNotPerformingCustomMotion(manager, controls);
   });
 
+  it('discards pending resource motion on seek before the model is ready', async () => {
+    const { manager } = await createHarness();
+    manager.playMotion('char1', 'old-pose', 3, 0, 10);
+    manager.clearAllPendingMotions();
+    const entry = await enterCharacter(manager);
+    expect(entry._pendingPlayMotion).toBeUndefined();
+  });
+
+  it.each(['playback', 'seek'])('mounts the latest %s entrance while the same resource is warming up for a previous one', async (kind) => {
+    const { manager, controls } = await createHarness();
+    let finishWarmup!: () => void;
+    vi.mocked(controls.flushIdleState).mockReturnValueOnce(new Promise<void>(resolve => { finishWarmup = resolve; }));
+    const model = 'figure/char1/model.model.json';
+    const first = manager.addCharacter('char1', model, {}, () => false);
+    await vi.waitFor(() => expect(controls.flushIdleState).toHaveBeenCalledOnce());
+    const next = manager.addCharacter('char1', model, { position: [0.8, 0.9] }, kind === 'playback' ? () => true : undefined);
+    finishWarmup();
+    await Promise.all([first, next]);
+    expect(manager.getCharacterInfo('char1')?.config.position).toEqual([0.8, 0.9]);
+  });
+
   it('drops a buffered custom motion when the scene is cleared', async () => {
     const { manager, controls } = await createHarness();
 

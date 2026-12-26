@@ -30,7 +30,7 @@ import { Live2DModelResources, Live2DModelLoadError } from './Live2DModelResourc
 import { WmdlConfigRegistry } from './WmdlConfigRegistry';
 import { cubism2Live2DAdapter, getLive2DRuntimeAdapter } from './Live2DRuntimeAdapter';
 import type { Live2DSeekExpressionState } from './Live2DRuntimeAdapter';
-import type { RuntimeTimelineScene } from './RuntimeTimelineScene';
+import type { ResolvedRimLightState } from './RuntimeSceneState';
 import type { CharacterMotionOutput } from '../api/types/semantic-scene';
 import type { CustomMotionHandoffPose } from './live2d/customMotionRuntime';
 import { motionCurveCache } from './live2d/motionCurveCache';
@@ -203,9 +203,14 @@ class Live2DManager {
    *                      e.g., "figure/tomori/casual-2023/model.json"
    * @param config Optional positioning/animation config
    */
-  async addCharacter(id: string, modelJsonPath: string, config: CharacterConfig = {}): Promise<void> {
+  async addCharacter(
+    id: string,
+    modelJsonPath: string,
+    config: CharacterConfig = {},
+    applyPlaybackState?: () => boolean,
+  ): Promise<void> {
     try {
-      await this.stageRuntime.addCharacter(id, modelJsonPath, config);
+      await this.stageRuntime.addCharacter(id, modelJsonPath, config, applyPlaybackState);
     } catch (err) {
       console.error(`[Live2D] Failed to load model "${modelJsonPath}":`, err);
       if (err instanceof Live2DModelLoadError) {
@@ -636,7 +641,17 @@ class Live2DManager {
   ): void {
     const entry = this.stageRuntime.getCharacter(id);
     if (!entry?.model) {
-      this.stageRuntime.bufferIntent(id, { kind: 'lookAt', request: { focusX, focusY, duration, options } });
+      const sceneTime = this._scriptEngine?.getCurrentTime?.();
+      this.stageRuntime.bufferIntent(id, {
+        kind: 'lookAt',
+        request: {
+          focusX,
+          focusY,
+          duration,
+          options,
+          ...(typeof sceneTime === 'number' && Number.isFinite(sceneTime) ? { startTime: sceneTime } : {}),
+        },
+      });
       return;
     }
 
@@ -757,9 +772,8 @@ class Live2DManager {
     this.rimLights.resetRimLight(id, duration, baseline, sceneTime);
   }
 
-  /** Reconcile rim lights at an absolute scene time for seek/scrubbing. */
-  reconcileRimLights(time: number, scene: RuntimeTimelineScene): void {
-    this.rimLights.reconcileRimLights(time, scene);
+  reconcileRimLights(rimStates: ReadonlyMap<string, ResolvedRimLightState>, mode: 'seek' | 'playback' = 'seek'): void {
+    this.rimLights.reconcileRimLights(rimStates, mode);
   }
 
   getMotionDuration(id: string, motionKey: string): number {

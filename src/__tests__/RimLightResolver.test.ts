@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveRimLightStateAtTime } from '../engine/RimLightResolver';
+import { computeSceneStateAtTime } from '../engine/RuntimeSceneState';
 import type { RuntimeTimelineAction, RuntimeTimelineScene } from '../engine/RuntimeTimelineScene';
+
+function rimLightsAt(runtimeScene: RuntimeTimelineScene, time: number) {
+  return computeSceneStateAtTime(runtimeScene, time).rimLights;
+}
 
 let actionSequence = 0;
 function action(overrides: Partial<RuntimeTimelineAction>): RuntimeTimelineAction {
@@ -41,7 +45,7 @@ function scene(timeline: readonly RuntimeTimelineAction[]): RuntimeTimelineScene
   };
 }
 
-describe('RimLightResolver', () => {
+describe('RuntimeSceneState rim-light reconstruction', () => {
   it('does not restore an old cue when the character re-enters without a new rim cue', () => {
     const runtimeScene: RuntimeTimelineScene = {
       sceneId: 'rim-reentry',
@@ -54,10 +58,10 @@ describe('RimLightResolver', () => {
       ],
     };
 
-    expect(resolveRimLightStateAtTime(runtimeScene, 0.5).get('rana')?.alpha).toBe(1);
-    expect(resolveRimLightStateAtTime(runtimeScene, 1.25).get('rana')?.alpha).toBe(1);
-    expect(resolveRimLightStateAtTime(runtimeScene, 1.5).has('rana')).toBe(false);
-    expect(resolveRimLightStateAtTime(runtimeScene, 2.25).has('rana')).toBe(false);
+    expect(rimLightsAt(runtimeScene, 0.5).get('rana')?.alpha).toBe(1);
+    expect(rimLightsAt(runtimeScene, 1.25).get('rana')?.alpha).toBe(1);
+    expect(rimLightsAt(runtimeScene, 1.5).has('rana')).toBe(false);
+    expect(rimLightsAt(runtimeScene, 2.25).has('rana')).toBe(false);
   });
 
   it('restores the visual baseline instead of the previous lifetime cue on re-entry', () => {
@@ -67,7 +71,7 @@ describe('RimLightResolver', () => {
       action({ action: 'addCharacter', time: 2, params: { id: 'rana' } }),
     ]);
 
-    expect(resolveRimLightStateAtTime(runtimeScene, 2.25).get('rana')).toMatchObject({
+    expect(rimLightsAt(runtimeScene, 2.25).get('rana')).toMatchObject({
       alpha: 0.25,
       color: '#223344',
       source: 'baseline',
@@ -83,18 +87,62 @@ describe('RimLightResolver', () => {
       ...(cueFirst ? [cue, enter] : [enter, cue]),
     ]);
 
-    expect(resolveRimLightStateAtTime(runtimeScene, 2.25).get('rana')?.alpha).toBeCloseTo(0.284375);
+    expect(rimLightsAt(runtimeScene, 2.25).get('rana')?.alpha).toBeCloseTo(0.284375);
+  });
+
+  it('preserves a pre-entrance rim cue authored before the character first enters', () => {
+    const runtimeScene: RuntimeTimelineScene = {
+      sceneId: 'rim-pre-entrance',
+      meta: { title: 'Rim pre-entrance' },
+      timeline: [
+        action({ time: 0, params: { id: 'rana', intensity: 0.8, thickness: 6, angle: 45, softness: 2, duration: 0 } }),
+        action({ action: 'addCharacter', time: 1, params: { id: 'rana', model: 'rana.model.json', enter: 'fadeIn', duration: 0.6 } }),
+      ],
+    };
+
+    expect(rimLightsAt(runtimeScene, 2.37).get('rana')).toMatchObject({
+      alpha: 0.8,
+      source: 'set',
+    });
+  });
+
+  it('preserves a rim cue queued after a completed exit for the next entrance, while dropping cues before the exit', () => {
+    const runtimeScene: RuntimeTimelineScene = {
+      sceneId: 'rim-between-lifetimes',
+      meta: { title: 'Rim between lifetimes' },
+      timeline: [
+        action({ action: 'addCharacter', time: 0, params: { id: 'rana' } }),
+        action({ time: 1, params: { id: 'rana', color: '#ff0000', intensity: 1, duration: 0 } }),
+        action({ action: 'removeCharacter', time: 1, params: { id: 'rana', exit: 'none' } }),
+        action({ time: 1.5, params: { id: 'rana', color: '#00ff00', intensity: 0.7, duration: 0 } }),
+        action({ action: 'addCharacter', time: 2, params: { id: 'rana' } }),
+      ],
+    };
+
+    expect(rimLightsAt(runtimeScene, 2.5).get('rana')).toMatchObject({
+      color: '#00ff00',
+      alpha: 0.7,
+      source: 'set',
+    });
+
+    // Without the post-exit cue, the pre-exit cue at t=1 (authored before removeCharacter@1) must not leak.
+    const noPostExitCue: RuntimeTimelineScene = {
+      ...runtimeScene,
+      timeline: runtimeScene.timeline.filter((entry) => entry.time !== 1.5),
+    };
+    expect(rimLightsAt(noPostExitCue, 2.5).has('rana')).toBe(false);
   });
 
   it('does not restore an old latched cue after a modulation in the new lifetime', () => {
     const runtimeScene = scene([
+      action({ action: 'addCharacter', time: 0, params: { id: 'rana' } }),
       action({ time: 0, params: { id: 'rana', intensity: 1 } }),
       action({ action: 'addCharacter', time: 2, params: { id: 'rana' } }),
       action({ time: 2, params: { id: 'rana', mode: 'modulate', intensity: 0.8, duration: 1 } }),
     ]);
 
-    expect(resolveRimLightStateAtTime(runtimeScene, 2.5).get('rana')?.alpha).toBe(0.8);
-    expect(resolveRimLightStateAtTime(runtimeScene, 3).get('rana')).toMatchObject({ alpha: 0.25, source: 'baseline' });
+    expect(rimLightsAt(runtimeScene, 2.5).get('rana')?.alpha).toBe(0.8);
+    expect(rimLightsAt(runtimeScene, 3).get('rana')).toMatchObject({ alpha: 0.25, source: 'baseline' });
   });
 
   it.each([
@@ -109,14 +157,14 @@ describe('RimLightResolver', () => {
       action({ action: 'removeCharacter', time: 1, params: { id: 'rana', ...exitParams } }),
     ]);
 
-    expect(resolveRimLightStateAtTime(runtimeScene, end - 0.01).get('rana')?.alpha).toBe(1);
-    expect(resolveRimLightStateAtTime(runtimeScene, end).get('rana')).toMatchObject({ alpha: 0.25, source: 'baseline' });
+    expect(rimLightsAt(runtimeScene, end - 0.01).get('rana')?.alpha).toBe(1);
+    expect(rimLightsAt(runtimeScene, end).get('rana')).toMatchObject({ alpha: 0.25, source: 'baseline' });
     // Seeking back must reconstruct the previous lifetime independently.
-    expect(resolveRimLightStateAtTime(runtimeScene, 0.5).get('rana')?.alpha).toBe(1);
+    expect(rimLightsAt(runtimeScene, 0.5).get('rana')?.alpha).toBe(1);
   });
 
   it('uses the visual target baseline before the first cue', () => {
-    expect(resolveRimLightStateAtTime(scene([]), 0).get('rana')).toMatchObject({
+    expect(rimLightsAt(scene([]), 0).get('rana')).toMatchObject({
       color: '#223344',
       intensity: 0.25,
       alpha: 0.25,
@@ -125,7 +173,7 @@ describe('RimLightResolver', () => {
   });
 
   it('latches a set cue from its start time', () => {
-    const state = resolveRimLightStateAtTime(scene([
+    const state = rimLightsAt(scene([
       action({
         _id: 'rim_1',
         time: 2,
@@ -155,7 +203,7 @@ describe('RimLightResolver', () => {
   });
 
   it('restores the in-progress set transition when seeking', () => {
-    const state = resolveRimLightStateAtTime(scene([
+    const state = rimLightsAt(scene([
       action({
         time: 2,
         params: {
@@ -176,7 +224,7 @@ describe('RimLightResolver', () => {
   });
 
   it('uses the playback easing curve for an in-progress set transition', () => {
-    const state = resolveRimLightStateAtTime(scene([
+    const state = rimLightsAt(scene([
       action({
         time: 2,
         params: {
@@ -192,18 +240,38 @@ describe('RimLightResolver', () => {
     expect(state?.alpha).toBeCloseTo(0.284375, 5);
   });
 
+  it('fades from the strength at the interruption when an entrance cuts a set transition with a reset', () => {
+    const runtimeScene = scene([
+      action({ time: 0, params: { id: 'rana', intensity: 1, duration: 2 } }),
+      action({ action: 'addCharacter', time: 1, params: { id: 'rana' } }),
+      action({ time: 1, params: { id: 'rana', mode: 'reset', duration: 1 } }),
+    ]);
+    expect(rimLightsAt(runtimeScene, 1).get('rana')?.alpha).toBeCloseTo(0.625);
+    expect(rimLightsAt(runtimeScene, 1.5).get('rana')?.alpha).toBeCloseTo(0.4375);
+  });
+
+  it('resumes an underlying transition when a short modulation expires before entrance', () => {
+    const runtimeScene = scene([
+      action({ time: 0, params: { id: 'rana', intensity: 1, duration: 2 } }),
+      action({ time: 0.25, params: { id: 'rana', mode: 'modulate', intensity: 0.1, duration: 0.5 } }),
+      action({ action: 'addCharacter', time: 1, params: { id: 'rana' } }),
+    ]);
+    expect(rimLightsAt(runtimeScene, 0.5).get('rana')?.alpha).toBeCloseTo(0.1);
+    expect(rimLightsAt(runtimeScene, 1).get('rana')?.alpha).toBeCloseTo(0.625);
+  });
+
   it('applies modulation only inside its finite interval', () => {
     const runtimeScene = scene([
       action({ time: 1, params: { id: 'rana', mode: 'set', color: '#ff0000', intensity: 0.5 } }),
       action({ time: 2, params: { id: 'rana', mode: 'modulate', color: '#00ff00', intensity: 0.9, duration: 2 } }),
     ]);
 
-    expect(resolveRimLightStateAtTime(runtimeScene, 3).get('rana')).toMatchObject({
+    expect(rimLightsAt(runtimeScene, 3).get('rana')).toMatchObject({
       color: '#00ff00',
       alpha: 0.9,
       source: 'modulate',
     });
-    expect(resolveRimLightStateAtTime(runtimeScene, 4).get('rana')).toMatchObject({
+    expect(rimLightsAt(runtimeScene, 4).get('rana')).toMatchObject({
       color: '#ff0000',
       alpha: 0.5,
       source: 'set',
@@ -211,7 +279,7 @@ describe('RimLightResolver', () => {
   });
 
   it('restores the visual baseline after reset', () => {
-    const states = resolveRimLightStateAtTime(scene([
+    const states = rimLightsAt(scene([
       action({ time: 0, params: { id: 'rana', mode: 'set', color: '#ffffff', intensity: 1 } }),
       action({ time: 2, params: { id: 'rana', mode: 'reset' } }),
     ]), 3);
@@ -224,7 +292,7 @@ describe('RimLightResolver', () => {
   });
 
   it('restores the in-progress reset transition when seeking', () => {
-    const state = resolveRimLightStateAtTime(scene([
+    const state = rimLightsAt(scene([
       action({
         time: 0,
         params: { id: 'rana', mode: 'set', color: '#ffffff', intensity: 1 },
@@ -241,8 +309,24 @@ describe('RimLightResolver', () => {
     });
   });
 
+  it('clears an off-stage in-progress reset transition when removeCharacter runs', () => {
+    const states = rimLightsAt(scene([
+      action({ action: 'addCharacter', time: 0, params: { id: 'rana' } }),
+      action({ action: 'removeCharacter', time: 0.5, params: { id: 'rana', exit: 'none' } }),
+      action({ time: 1, params: { id: 'rana', mode: 'set', color: '#ffffff', intensity: 1, duration: 0 } }),
+      action({ time: 2, params: { id: 'rana', mode: 'reset', duration: 2 } }),
+      action({ action: 'removeCharacter', time: 2.5, params: { id: 'rana', exit: 'none' } }),
+    ]), 3);
+
+    expect(states.get('rana')).toMatchObject({
+      color: '#223344',
+      alpha: 0.25,
+      source: 'baseline',
+    });
+  });
+
   it('uses author order at the same time and accepts unsorted timelines', () => {
-    const states = resolveRimLightStateAtTime(scene([
+    const states = rimLightsAt(scene([
       action({ time: 4, params: { id: 'rana', mode: 'set', color: '#0000ff', intensity: 1 } }),
       action({ time: 1, params: { id: 'rana', mode: 'set', color: '#ff0000', intensity: 1 } }),
       action({ time: 4, params: { id: 'rana', mode: 'set', color: '#00ff00', intensity: 0.5 } }),

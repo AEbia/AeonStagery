@@ -167,6 +167,7 @@ export class Live2DMotionController {
 
   /** 清除角色的待执行动作，防止 GSAP seek 残留的 skipHardReset=false 指令污染快照状态 */
   clearPendingMotion(id: string): void {
+    this.pendingMotions.delete(id);
     const entry = this.characters.get(id);
     if (entry) {
       entry._pendingPlayMotion = undefined;
@@ -177,6 +178,7 @@ export class Live2DMotionController {
 
   /** 清除所有角色的待执行动作并推进 epoch，Seek 前必须调用以防止旧指令污染快照恢复 */
   clearAllPendingMotions(): void {
+    this.pendingMotions.clear();
     for (const entry of this.characters.values()) {
       entry._pendingPlayMotion = undefined;
       entry.motionEpoch++; // invalidate in-flight background _executePlayMotion tasks

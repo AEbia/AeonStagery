@@ -5,8 +5,7 @@ import type { CharacterEntry } from './Live2DConfig';
 import type { RimLightStyleState } from '../api/types/visual';
 import type { PendingRimLightCommand } from './Live2DStageRuntime';
 import { RimLightFilter } from './RimLightFilter';
-import { resolveRimLightStateAtTime, type ResolvedRimLightState } from './RimLightResolver';
-import type { RuntimeTimelineScene } from './RuntimeTimelineScene';
+import type { ResolvedRimLightState } from './RuntimeSceneState';
 
 type RimLightOptions = Omit<RimLightStyleState, 'color'> & {
   color: string | number;
@@ -206,18 +205,27 @@ export class Live2DRimLightController {
     });
   }
 
-  /**
-   * Reconcile character rim lights for absolute seek/scrubbing compatibility.
-   */
-  reconcileRimLights(time: number, scene: RuntimeTimelineScene): void {
-    this.pendingRimLightCommands.clear();
-    this.pendingRimLightStates.clear();
-    for (const id of this.characters.keys()) {
-      this.clearRimLight(id);
+  /** A seek also cancels manual tweens. Playback only writes changed channels. */
+  reconcileRimLights(rimStates: ReadonlyMap<string, ResolvedRimLightState>, mode: 'seek' | 'playback'): void {
+    if (mode === 'seek') {
+      this.pendingRimLightCommands.clear();
+      this.pendingRimLightStates.clear();
+      for (const id of this.characters.keys()) this.clearRimLight(id);
+    } else {
+      for (const id of this.pendingRimLightStates.keys()) {
+        if (rimStates.has(id)) continue;
+        this.pendingRimLightCommands.delete(id);
+        this.pendingRimLightStates.delete(id);
+        this.clearRimLight(id);
+      }
     }
 
-    const rimStates = resolveRimLightStateAtTime(scene, time);
     for (const [id, state] of rimStates) {
+      const previous = this.pendingRimLightStates.get(id);
+      if (previous && previous.alpha === state.alpha && previous.color === state.color
+        && previous.angle === state.angle && previous.thickness === state.thickness
+        && previous.softness === state.softness) continue;
+      this.pendingRimLightCommands.delete(id);
       this.pendingRimLightStates.set(id, state);
       this.applyResolvedRimLightState(id, state);
     }

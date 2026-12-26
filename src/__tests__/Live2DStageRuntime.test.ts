@@ -361,4 +361,78 @@ describe('Live2DStageRuntime', () => {
     expect(live2DStageState(stage).pendingMotions.size).toBe(0);
     expect(live2DStageState(stage).motionMutex.size).toBe(0);
   });
+
+  it('advances motion and lookAt from their absolute times while the model loads', async () => {
+    const resources = new Live2DModelResources(() => '');
+    const container = new Container();
+    const model = Object.assign(container, {
+      anchor: new ObservablePoint({ _onUpdate: () => {} }),
+      getLocalBounds: () => new Bounds(0, 0, 1000, 1000),
+    });
+    vi.spyOn(resources, 'loadCharacter').mockImplementation(async (_id, _path, ready) => {
+      await Promise.resolve();
+      await ready({ model, modelUrl: 'hero.model.json', runtime, isCurrent: () => true, release: () => {} });
+    });
+    const renderer = {} as Parameters<NonNullable<Container['onRender']>>[0];
+    const app = vi.spyOn(stageManager, 'getApp').mockReturnValue({
+      ticker: { add: () => {} }, renderer,
+    } as unknown as ReturnType<typeof stageManager.getApp>);
+    const layer = vi.spyOn(stageManager, 'getLayer').mockReturnValue(new Container());
+    const applyIntent = vi.fn();
+    let currentTime = 0.2;
+
+    try {
+      const stage = new Live2DStageRuntime({
+        dispatchMotion,
+        describeInvalidModelState: () => null,
+        repairCorruptedModel: vi.fn().mockResolvedValue(undefined),
+        maybeInstallCustomMotionStage: () => {},
+        resolveCustomMotionSceneTime: () => currentTime,
+        getScriptEngine: () => ({ getCurrentTime: () => currentTime }),
+        getCamera: () => null,
+        isExportMode: () => false,
+        applyIntent,
+      }, resources);
+
+      const loading = stage.addCharacter('hero', 'hero.model.json');
+      currentTime = 0.7;
+      stage.bufferIntent('hero', {
+        kind: 'lookAt',
+        request: { focusX: 0.5, focusY: -0.25, duration: 0.8, startTime: 0.7 },
+      });
+      live2DStageState(stage).pendingMotions.set('hero', [{
+        key: 'hero/wave',
+        priority: 3,
+        offset: 0,
+        sceneTime: 0.2,
+        skipHardReset: false,
+        reqEpoch: 0,
+      }]);
+
+      currentTime = 1.2;
+      await loading;
+
+      expect(applyIntent).toHaveBeenCalledWith('hero', {
+        kind: 'lookAt',
+        request: {
+          focusX: 0.5,
+          focusY: -0.25,
+          duration: 0.8,
+          startTime: 0.7,
+          options: { elapsed: expect.closeTo(0.5, 6) },
+        },
+      });
+      expect(applyIntent).toHaveBeenCalledWith('hero', {
+        kind: 'motion',
+        request: expect.objectContaining({
+          key: 'hero/wave',
+          offset: expect.closeTo(1.0, 6),
+          sceneTime: 1.2,
+        }),
+      });
+    } finally {
+      app.mockRestore();
+      layer.mockRestore();
+    }
+  });
 });
