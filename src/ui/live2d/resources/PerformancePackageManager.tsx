@@ -27,7 +27,7 @@ export async function exportPerformancePackage(editor: PerformancePackageEditor)
   return true;
 }
 
-export function PerformancePackageManager({ editor }: { editor: PerformancePackageEditor }) {
+export function PerformancePackageManager({ editor, onClose }: { editor: PerformancePackageEditor; onClose?: () => void }) {
   const app = useOptionalApp();
   const { packages, session, templates, busy, project, dirty } = editor;
   const adopted = session?.state.packages ?? [];
@@ -41,6 +41,7 @@ export function PerformancePackageManager({ editor }: { editor: PerformancePacka
     return [...result.values()];
   }, [templates, session]);
   const disabled = busy || !project || !packages || dirty;
+  const availableInstalled = installed.filter(item => !adopted.some(pkg => pkg.id === item.manifest.template.id));
   return <section className="package-manager" aria-label="动作包管理">
     <header><h2>动作包管理</h2><div>
       <button className="btn" type="button" disabled={disabled || !window.aeonStageryAPI?.templates?.importZip} onClick={() => void editor.run(async () => {
@@ -49,6 +50,7 @@ export function PerformancePackageManager({ editor }: { editor: PerformancePacka
         if (!result.success) { if (result.canceled) return false; throw new Error(result.error || '导入失败，请检查 ZIP 文件。'); }
         await templates?.refresh();
         await packages!.adopt(result.package.installPath); editor.choose(result.package.id);
+        onClose?.();
         return true;
       })}>导入 ZIP…</button>
       <button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(async () => {
@@ -56,26 +58,26 @@ export function PerformancePackageManager({ editor }: { editor: PerformancePacka
         const root = selected?.filePaths?.[0]; if (selected?.canceled || !root) return false;
         const next = await packages!.adopt(root);
         const opened = next.packages.find(item => !adopted.some(previous => previous.id === item.id && previous.manifest === item.manifest));
-        if (opened) editor.choose(opened.id);
+        if (opened) { editor.choose(opened.id); onClose?.(); }
         return true;
       })}>导入文件夹…</button>
       <button className="btn" type="button" disabled={busy} onClick={() => void editor.run(async () => { await templates?.refresh(); await packages?.refreshInstalledPackages(); })}>刷新</button>
     </div></header>
     {dirty && <p>当前有未保存的修改，请先保存后再导入、更新或调整顺序。</p>}
     {session?.diagnostics.map(issue => <p key={`${issue.code}:${issue.key}`} role="status">「{issue.key}」未能完成更新，目前仍在使用旧版本。修复来源后点「刷新」重试。</p>)}
-    <p>动作包按下面的顺序生效；有同名动作或表情时，优先使用排在前面的动作包。</p>
-    <ol className="package-manager__list">{adopted.map((item, index) => {
+    {adopted.length > 1 && <p>动作包按列表顺序生效；存在同名动作或表情时，优先使用排在前面的动作包。</p>}
+    {adopted.length > 0 ? <ol className="package-manager__list">{adopted.map((item, index) => {
       const manifest = session?.manifests.find(manifest => manifest.template.id === item.id);
       const update = installed.find(pkg => pkg.manifest.template.id === item.id && valid(pkg.manifest.template.version) && gt(pkg.manifest.template.version, item.version));
       return <li key={item.id}>
         <div><strong>{manifest?.template.name ?? item.id}</strong><span>v{item.version} · {manifest?.performanceResources?.entries.length ?? 0} 项{item.edited ? ' · 已在本地修改' : ''}</span></div>
-        <button className="btn" type="button" disabled={busy} onClick={() => editor.choose(item.id)}>编辑</button>
-        {[-1, 1].map(direction => <button className="btn" type="button" key={direction} disabled={disabled || index + direction < 0 || index + direction >= adopted.length} aria-label={`${direction < 0 ? '上移' : '下移'} ${manifest?.template.name ?? item.id}`} onClick={() => void editor.run(async () => {
+        <button className="btn" type="button" disabled={busy} onClick={() => { editor.choose(item.id); onClose?.(); }}>编辑</button>
+        {adopted.length > 1 && [-1, 1].map(direction => <button className="btn" type="button" key={direction} disabled={disabled || index + direction < 0 || index + direction >= adopted.length} aria-label={`${direction < 0 ? '上移' : '下移'} ${manifest?.template.name ?? item.id}`} onClick={() => void editor.run(async () => {
           const ids = adopted.map(item => item.id); [ids[index], ids[index + direction]] = [ids[index + direction], ids[index]];
           await packages!.setPackageOrder(ids);
         })}>{direction < 0 ? '上移' : '下移'}</button>)}
         {update && <button className="btn" type="button" disabled={disabled} onClick={() => {
-          if (window.confirm(`确定更新到 v${update.manifest.template.version} 吗？你之前的本地修改会备份在上一版本里，随时可以恢复。`)) void editor.run(() => packages!.adopt(update.source.packageRoot));
+          if (window.confirm(`确定更新到 v${update.manifest.template.version} 吗？之前的本地修改会备份在上一版本里，随时可以恢复。`)) void editor.run(() => packages!.adopt(update.source.packageRoot));
         }}>更新到 v{update.manifest.template.version}</button>}
         {item.previous && <button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(() => packages!.restorePackage(item.id))}>恢复上一版本</button>}
         <button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(async () => {
@@ -85,9 +87,9 @@ export function PerformancePackageManager({ editor }: { editor: PerformancePacka
           await packages!.removePackage(item.id); editor.forget(item.id);
         })}>从项目移除</button>
       </li>;
-    })}</ol>
-    {installed.filter(item => !adopted.some(pkg => pkg.id === item.manifest.template.id)).map(item => <div className="package-manager__installed" key={item.manifest.template.id}>
-      <span>本机动作包 · {item.manifest.template.name}</span><button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(async () => { await packages!.adopt(item.source.packageRoot); editor.choose(item.manifest.template.id); })}>加入并编辑</button>
+    })}</ol> : <p className="package-manager__empty">当前项目尚未加入动作包，可导入 ZIP 或文件夹。</p>}
+    {availableInstalled.map(item => <div className="package-manager__installed" key={item.manifest.template.id}>
+      <span>本机动作包 · {item.manifest.template.name}</span><button className="btn" type="button" disabled={disabled} onClick={() => void editor.run(async () => { await packages!.adopt(item.source.packageRoot); editor.choose(item.manifest.template.id); onClose?.(); })}>加入并编辑</button>
     </div>)}
   </section>;
 }

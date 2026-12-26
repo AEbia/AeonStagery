@@ -68,12 +68,12 @@ export function PerformanceTransferList({ rows, side, selection, disabled, empty
     event.currentTarget.closest<HTMLElement>('[role="grid"]')?.focus();
   };
   return <>
-    <div className="package-transfer__selection-bar">
+    {rows.length > 0 && <div className="package-transfer__selection-bar">
       <label><input type="checkbox" aria-label={side === 'source' ? '全选待添加项' : '全选已添加项'}
         checked={selection.all} ref={element => { if (element) element.indeterminate = !!selection.selected.length && !selection.all; }}
-        disabled={disabled || !rows.length} onChange={selection.toggleAll} />全选<span>{rows.length}</span></label>
+        disabled={disabled} onChange={selection.toggleAll} />全选</label>
       {!!selection.selected.length && <span>已选 {selection.selected.length} 项</span>}
-    </div>
+    </div>}
     <div ref={virtual.setElement} onScroll={virtual.onScroll} className="package-transfer__list" role="grid"
       aria-label={side === 'source' ? '待添加列表' : '已添加列表'} aria-rowcount={rows.length} aria-multiselectable="true" tabIndex={0}
       aria-activedescendant={selection.activeIndex >= 0 ? `${id}-${selection.activeIndex}` : undefined}

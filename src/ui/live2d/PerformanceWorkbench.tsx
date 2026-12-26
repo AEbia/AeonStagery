@@ -45,6 +45,14 @@ export function PerformanceWorkbench({ onClose, projectName }: { onClose: () => 
     if (result) setPreview(null);
     return result;
   };
+  const projectLabel = projectName ?? editor.project?.metadata.name;
+  const isWelcomeDraft = !!editor.current && !editor.current.baseManifest && !editor.current.name.trim()
+    && !editor.current.roles.length && !editor.canUndo && !editor.canRedo;
+  const showPackageSelector = !isWelcomeDraft || editor.packageOptions.length > 1;
+  const showEditingTools = !isWelcomeDraft;
+  const exportTitle = !editor.current?.baseManifest
+    ? '保存动作包后可导出 ZIP'
+    : editor.dirty ? '保存修改后可导出 ZIP' : '导出当前动作包为 ZIP';
   return <div className="performance-workbench-overlay">
     <div ref={dialog} className="performance-workbench" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} tabIndex={-1}
       onKeyDown={event => {
@@ -62,26 +70,31 @@ export function PerformanceWorkbench({ onClose, projectName }: { onClose: () => 
       }}>
       <header className="performance-workbench__header">
         <div className="performance-workbench__identity"><IconActivity width={21} height={21} aria-hidden="true" /><h1 id={`${id}-title`}>Live2D 动作</h1></div>
-        <span className="performance-workbench__project">{projectName ?? editor.project?.metadata.name ?? '未打开项目'}</span>
+        {projectLabel && <span className="performance-workbench__project">{projectLabel}</span>}
         <button className="btn btn--icon" type="button" aria-label="关闭 Live2D 动作面板" disabled={editor.busy} onClick={close}><IconX width={19} height={19} aria-hidden="true" /></button>
       </header>
       <div className="performance-workbench__toolbar">
-        <label>当前动作包<FormSelect aria-label="当前动作包" value={editor.choice} disabled={editor.busy || editor.loading} options={editor.packageOptions} placeholder="选择或新建动作包" onChange={value => { editor.choose(value); setPreview(null); }} /></label>
-        <button ref={firstControl} className="btn" type="button" disabled={editor.busy || editor.loading} onClick={() => { editor.create(); setPreview(null); }}>新建动作包</button>
-        <button className="btn" type="button" disabled={editor.busy || !editor.current?.baseManifest || editor.dirty} onClick={() => void editor.run(() => exportPerformancePackage(editor))}>导出 ZIP</button>
-        <div className="performance-workbench__history" role="group" aria-label="撤销与重做">
-          <button className="btn btn--icon" type="button" aria-label="撤销" title="撤销（Ctrl / ⌘ Z）" aria-keyshortcuts="Control+Z Meta+Z" disabled={editor.busy || !editor.canUndo} onClick={editor.undo}><IconUndo width={16} height={16} aria-hidden="true" /></button>
-          <button className="btn btn--icon" type="button" aria-label="重做" title="重做（Ctrl / ⌘ Shift Z）" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" disabled={editor.busy || !editor.canRedo} onClick={editor.redo}><IconRedo width={16} height={16} aria-hidden="true" /></button>
-        </div>
-        <button className="btn performance-workbench__manage" type="button" aria-expanded={manager} aria-controls={`${id}-manager`} disabled={editor.busy} onClick={() => setManager(value => !value)}>{manager ? '收起管理' : '导入与管理'}</button>
+        {showPackageSelector && <label>当前动作包<FormSelect aria-label="当前动作包" value={editor.choice} disabled={editor.busy || editor.loading} options={editor.packageOptions} placeholder="选择或新建动作包" onChange={value => { editor.choose(value); setPreview(null); setManager(false); }} /></label>}
+        {showEditingTools && <>
+          <button ref={firstControl} className="btn" type="button" disabled={editor.busy || editor.loading} onClick={() => { editor.create(); setPreview(null); setManager(false); }}>新建动作包</button>
+          <button className="btn" type="button" title={exportTitle} disabled={editor.busy || !editor.current?.baseManifest || editor.dirty} onClick={() => void editor.run(() => exportPerformancePackage(editor))}>导出 ZIP</button>
+          <div className="performance-workbench__history" role="group" aria-label="撤销与重做">
+            <button className="btn btn--icon" type="button" aria-label="撤销" title="撤销（Ctrl / ⌘ Z）" aria-keyshortcuts="Control+Z Meta+Z" disabled={editor.busy || !editor.canUndo} onClick={editor.undo}><IconUndo width={16} height={16} aria-hidden="true" /></button>
+            <button className="btn btn--icon" type="button" aria-label="重做" title="重做（Ctrl / ⌘ Shift Z）" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" disabled={editor.busy || !editor.canRedo} onClick={editor.redo}><IconRedo width={16} height={16} aria-hidden="true" /></button>
+          </div>
+        </>}
+        <button ref={showEditingTools ? undefined : firstControl} className="btn performance-workbench__manage" type="button" aria-expanded={manager} aria-controls={`${id}-manager`} disabled={editor.busy} onClick={() => { editor.setError(''); setManager(value => !value); }}>{manager ? '收起管理' : '导入与管理'}</button>
       </div>
       <div className="performance-workbench__body">
-        <div id={`${id}-manager`} hidden={!manager}>{manager && <PerformancePackageManager editor={editor} />}</div>
+        <div id={`${id}-manager`} hidden={!manager}>{manager && <PerformancePackageManager editor={editor} onClose={() => setManager(false)} />}</div>
         {!editor.packages ? <div className="performance-workbench__notice" role="alert">暂时无法使用动作包功能，请重新打开项目。</div>
           : editor.loading && !editor.current ? <div className="performance-workbench__loading" role="status" aria-label="正在加载动作包"><span /><span /><span /></div>
             : <>
-              {!editor.project && <p className="performance-workbench__notice">打开项目后就能保存动作包。</p>}
-              <PerformancePackageWorkspace key={editor.current?.id} editor={editor} onPreview={item => setPreview(previous => ({ item, playbackId: (previous?.playbackId ?? 0) + 1 }))} />
+              {!editor.project && <p className="performance-workbench__notice">打开项目后即可保存动作包。</p>}
+              <PerformancePackageWorkspace key={editor.current?.id} editor={editor}
+                modelOptions={modelOptions} previewActor={previewActor} onPreviewActorChange={setPreviewActor}
+                onPreview={item => setPreview(previous => ({ item, playbackId: (previous?.playbackId ?? 0) + 1 }))}
+                onDismissPreview={() => setPreview(null)} />
             </>}
       </div>
       {preview && <div className="performance-workbench__preview-drawer">

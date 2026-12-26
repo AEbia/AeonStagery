@@ -9,7 +9,27 @@ import { PerformanceTransferList, useTransferSelection } from './PerformanceTran
 const TRANSFER_TYPE = 'application/x-aeon-performance-transfer';
 type Side = 'source' | 'collected';
 
-export function PerformancePackageTransfer({ candidates, entries, roleName, otherOwners, sourceControl, disabled, onAdd, onRemove, onDescription, onPreview, resolvePreview }: {
+function collectedCountLabel(entries: readonly PerformancePackageDraftEntry[]): string {
+  const motions = entries.filter(entry => entry.kind === 'motion').length;
+  const expressions = entries.length - motions;
+  if (motions && expressions) return `${motions} 个动作 · ${expressions} 个表情`;
+  if (motions) return `${motions} 个动作`;
+  if (expressions) return `${expressions} 个表情`;
+  return '尚未添加';
+}
+
+export function PerformancePackageTransfer({
+  candidates,
+  entries,
+  roleName,
+  otherOwners,
+  sourceControl,
+  disabled,
+  onAdd,
+  onRemove,
+  onPreview,
+  resolvePreview,
+}: {
   candidates: readonly PackageResourceCandidate[];
   entries: readonly PerformancePackageDraftEntry[];
   roleName: string;
@@ -18,7 +38,6 @@ export function PerformancePackageTransfer({ candidates, entries, roleName, othe
   disabled: boolean;
   onAdd: (items: readonly PackageResourceCandidate[]) => boolean;
   onRemove: (ids: readonly string[]) => void;
-  onDescription: (id: string, description: string) => void;
   onPreview: (item: PerformanceItem) => void;
   resolvePreview: (entry: PerformancePackageDraftEntry) => PerformanceItem | undefined;
 }) {
@@ -27,8 +46,6 @@ export function PerformancePackageTransfer({ candidates, entries, roleName, othe
   const [collectedSearch, setCollectedSearch] = useState('');
   const [kind, setKind] = useState('all');
   const [collectedKind, setCollectedKind] = useState('all');
-  const [descriptionFilter, setDescriptionFilter] = useState('all');
-  const [editingDescription, setEditingDescription] = useState<string>();
   const [prefix, setPrefix] = useState('');
   const [dropTarget, setDropTarget] = useState<Side>();
   const drag = useRef<{ side: Side; ids: readonly string[] } | null>(null);
@@ -57,17 +74,12 @@ export function PerformancePackageTransfer({ candidates, entries, roleName, othe
     const assignedTo = owners.length === 1 ? owners[0] : `${owners[0]} 等 ${owners.length} 个角色`;
     return { ...item, assignedTo };
   }), [available, otherOwners]);
-  const sourceFiltered = !!search || kind !== 'all' || !!effectivePrefix;
-  const collectedFiltered = !!collectedSearch || collectedKind !== 'all' || descriptionFilter !== 'all';
-  const missingDescriptions = entries.filter(entry => !entry.description?.trim()).length;
-  const collected = entries.filter(entry => entry.id === editingDescription || (
-    (collectedKind === 'all' || entry.kind === collectedKind)
-    && (descriptionFilter === 'all' || !entry.description?.trim())
-    && matchesSearch(entry, collectedSearch)));
+  const sourceFiltered = !!search.trim() || kind !== 'all' || !!effectivePrefix;
+  const collectedFiltered = !!collectedSearch.trim() || collectedKind !== 'all';
+  const collected = entries.filter(entry => (collectedKind === 'all' || entry.kind === collectedKind) && matchesSearch(entry, collectedSearch));
   const sourceSelection = useTransferSelection(sourceRows);
   const collectedRows = collected.map(entry => ({ ...entry, name: leafName(entry.sourceKey), preview: resolvePreview(entry) }));
   const collectedSelection = useTransferSelection(collectedRows, collectedRows.at(-1)?.id);
-  const described = collected.find(entry => entry.id === collectedSelection.active) ?? collected.at(-1);
   const move = (side: Side, ids: readonly string[]) => {
     if (disabled) return;
     const moving = new Set(ids);
@@ -98,43 +110,94 @@ export function PerformancePackageTransfer({ candidates, entries, roleName, othe
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData(TRANSFER_TYPE, id);
   };
-  return <div className="package-transfer">
-    <div className="package-transfer__panes">
-      <section className="package-transfer__column" aria-labelledby={`${id}-source`} {...dropProps('source')}>
-        <header className="package-transfer__heading"><h3 id={`${id}-source`}>待添加</h3>{sourceControl}</header>
-        <div className="package-transfer__filters">
-          <input type="search" aria-label="搜索待添加项" placeholder="搜名称或说明" value={search} disabled={disabled} onChange={event => setSearch(event.target.value)} />
-          <FormSelect aria-label="筛选类型" value={kind} disabled={disabled} options={[{ value: 'all', label: '全部类型' }, { value: 'motion', label: '动作' }, { value: 'expression', label: '表情' }]} onChange={setKind} />
-          <FormSelect aria-label="按目录筛选" value={effectivePrefix} disabled={disabled} options={[{ value: '', label: '全部目录' }, ...prefixes.map(value => ({ value, label: value }))]} onChange={setPrefix} />
-          <div className="package-transfer__filter-summary"><span>显示 {available.length} / {unassigned.length} 项</span><button className="btn" type="button" aria-label="清空左侧筛选" disabled={disabled || !sourceFiltered} onClick={() => { setSearch(''); setKind('all'); setPrefix(''); }}>清空筛选</button></div>
+  return (
+    <div className="package-transfer">
+      <div className="package-transfer__panes">
+        <section className="package-transfer__column" aria-labelledby={`${id}-source`} {...dropProps('source')}>
+          <header className="package-transfer__heading">
+            <h3 id={`${id}-source`}>待添加</h3>
+            {unassigned.length > 0 && <span>{unassigned.length} 项可选</span>}
+            {sourceControl}
+          </header>
+          <div className="package-transfer__filters">
+            <input type="search" aria-label="搜索待添加项" placeholder="搜名称或说明" value={search} disabled={disabled} onChange={event => setSearch(event.target.value)} />
+            <FormSelect aria-label="筛选类型" value={kind} disabled={disabled} options={[{ value: 'all', label: '全部类型' }, { value: 'motion', label: '动作' }, { value: 'expression', label: '表情' }]} onChange={setKind} />
+            {prefixes.length > 0 && (
+              <FormSelect aria-label="按目录筛选" value={effectivePrefix} disabled={disabled} options={[{ value: '', label: '全部目录' }, ...prefixes.map(value => ({ value, label: value }))]} onChange={setPrefix} />
+            )}
+            {sourceFiltered && (
+              <div className="package-transfer__filter-summary">
+                <span>显示 {available.length} / {unassigned.length} 项</span>
+                <button className="btn" type="button" aria-label="清空左侧筛选" disabled={disabled} onClick={() => { setSearch(''); setKind('all'); setPrefix(''); }}>清空筛选</button>
+              </div>
+            )}
+          </div>
+          <PerformanceTransferList
+            rows={sourceRows}
+            side="source"
+            selection={sourceSelection}
+            disabled={disabled}
+            empty={!candidates.length ? '这个来源里没有可用的动作或表情' : !unassigned.length ? '这里的动作和表情已经全部添加' : '没有匹配项，清空筛选后再看'}
+            onMove={ids => move('source', ids)}
+            onPreview={onPreview}
+            onDragStart={(event, ids) => startDrag('source', event, ids)}
+            onDragEnd={endDrag}
+          />
+        </section>
+        <div className="package-transfer__arrows" role="group" aria-label="添加或移除">
+          <button
+            className="btn"
+            type="button"
+            aria-label="添加到角色"
+            title="添加到当前角色"
+            disabled={disabled || !sourceSelection.selected.length}
+            onClick={() => move('source', sourceSelection.selected.map(row => row.id))}
+          >
+            <IconChevronRight width={20} height={20} aria-hidden="true" />
+            {!!sourceSelection.selected.length && <span className="package-transfer__move-count" aria-hidden="true">{sourceSelection.selected.length}</span>}
+          </button>
+          <button
+            className="btn"
+            type="button"
+            aria-label="从角色移除"
+            title="从当前角色移除"
+            disabled={disabled || !collectedSelection.selected.length}
+            onClick={() => move('collected', collectedSelection.selected.map(row => row.id))}
+          >
+            <IconChevronLeft width={20} height={20} aria-hidden="true" />
+            {!!collectedSelection.selected.length && <span className="package-transfer__move-count" aria-hidden="true">{collectedSelection.selected.length}</span>}
+          </button>
         </div>
-        <PerformanceTransferList rows={sourceRows} side="source" selection={sourceSelection} disabled={disabled}
-          empty={!candidates.length ? '这个模型里没有可用的动作或表情' : !unassigned.length ? '这里的动作和表情已经全部添加' : '没有匹配项，清空筛选后再看看'}
-          onMove={ids => move('source', ids)} onPreview={onPreview} onDragStart={(event, ids) => startDrag('source', event, ids)} onDragEnd={endDrag} />
-      </section>
-      <div className="package-transfer__arrows" role="group" aria-label="添加或移除">
-        <button className="btn" type="button" aria-label="添加到角色" title="添加到当前角色" disabled={disabled || !sourceSelection.selected.length}
-          onClick={() => move('source', sourceSelection.selected.map(row => row.id))}><IconChevronRight width={20} height={20} aria-hidden="true" />{!!sourceSelection.selected.length && <span className="package-transfer__move-count" aria-hidden="true">{sourceSelection.selected.length}</span>}</button>
-        <button className="btn" type="button" aria-label="从角色移除" title="从当前角色移除" disabled={disabled || !collectedSelection.selected.length}
-          onClick={() => move('collected', collectedSelection.selected.map(row => row.id))}><IconChevronLeft width={20} height={20} aria-hidden="true" />{!!collectedSelection.selected.length && <span className="package-transfer__move-count" aria-hidden="true">{collectedSelection.selected.length}</span>}</button>
+        <section className="package-transfer__column package-transfer__column--selected" aria-labelledby={`${id}-selected`} {...dropProps('collected')}>
+          <header className="package-transfer__heading">
+            <h3 id={`${id}-selected`}>{roleName}已收录</h3>
+            <span>{collectedCountLabel(entries)}</span>
+          </header>
+          {entries.length > 0 && (
+            <div className="package-transfer__filters package-transfer__filters--compact">
+              <input type="search" aria-label="搜索已添加项" placeholder="搜名称或说明" value={collectedSearch} disabled={disabled} onChange={event => setCollectedSearch(event.target.value)} />
+              <FormSelect aria-label="筛选已添加类型" value={collectedKind} disabled={disabled} options={[{ value: 'all', label: '全部类型' }, { value: 'motion', label: '动作' }, { value: 'expression', label: '表情' }]} onChange={setCollectedKind} />
+              {collectedFiltered && (
+                <div className="package-transfer__filter-summary">
+                  <span>显示 {collected.length} / {entries.length} 项</span>
+                  <button className="btn" type="button" aria-label="清空右侧筛选" disabled={disabled} onClick={() => { setCollectedSearch(''); setCollectedKind('all'); }}>清空筛选</button>
+                </div>
+              )}
+            </div>
+          )}
+          <PerformanceTransferList
+            rows={collectedRows}
+            side="collected"
+            selection={collectedSelection}
+            disabled={disabled}
+            empty={entries.length ? '没有匹配项，清空筛选后查看全部' : '从左侧勾选或直接拖入动作与表情'}
+            onMove={ids => move('collected', ids)}
+            onPreview={onPreview}
+            onDragStart={(event, ids) => startDrag('collected', event, ids)}
+            onDragEnd={endDrag}
+          />
+        </section>
       </div>
-      <section className="package-transfer__column package-transfer__column--selected" aria-labelledby={`${id}-selected`} {...dropProps('collected')}>
-        <header className="package-transfer__heading"><h3 id={`${id}-selected`}>{roleName}的动作和表情</h3><span>{entries.filter(entry => entry.kind === 'motion').length} 个动作 · {entries.filter(entry => entry.kind === 'expression').length} 个表情</span></header>
-        <div className="package-transfer__filters">
-          <input type="search" aria-label="搜索已添加项" placeholder="搜名称或说明" value={collectedSearch} disabled={disabled} onChange={event => setCollectedSearch(event.target.value)} />
-          <FormSelect aria-label="筛选已添加类型" value={collectedKind} disabled={disabled} options={[{ value: 'all', label: '全部类型' }, { value: 'motion', label: '动作' }, { value: 'expression', label: '表情' }]} onChange={setCollectedKind} />
-          <FormSelect aria-label="按说明筛选" value={descriptionFilter} disabled={disabled} options={[{ value: 'all', label: '全部' }, { value: 'missing', label: `未写说明（${missingDescriptions}）` }]} onChange={setDescriptionFilter} />
-          <div className="package-transfer__filter-summary"><span>显示 {collected.length} / {entries.length} 项</span><button className="btn" type="button" aria-label="清空右侧筛选" disabled={disabled || !collectedFiltered} onClick={() => { setCollectedSearch(''); setCollectedKind('all'); setDescriptionFilter('all'); }}>清空筛选</button></div>
-        </div>
-        <PerformanceTransferList rows={collectedRows} side="collected" selection={collectedSelection} disabled={disabled} empty={entries.length ? '没有匹配项，清空筛选后查看全部' : '从左边挑选动作或表情，也可以直接拖进来'}
-          onMove={ids => move('collected', ids)} onPreview={onPreview} onDragStart={(event, ids) => startDrag('collected', event, ids)} onDragEnd={endDrag} />
-        {described && <div className="package-transfer__description">
-          <label htmlFor={`${id}-description`}>{described.kind === 'motion' ? '动作说明' : '表情说明'}<span title={described.sourceKey}>{described.sourceKey}</span></label>
-          <textarea id={`${id}-description`} aria-label={`${described.sourceKey} 的说明`} rows={2} placeholder={described.kind === 'motion' ? '写一句用途说明，比如「开心挥手打招呼」' : '写一句用途说明，比如「惊讶睁大眼睛」'} value={described.description ?? ''} disabled={disabled}
-            onFocus={() => setEditingDescription(described.id)} onBlur={() => setEditingDescription(undefined)}
-            onChange={event => onDescription(described.id, event.target.value)} />
-        </div>}
-      </section>
     </div>
-  </div>;
+  );
 }
