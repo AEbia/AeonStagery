@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeSceneStateAtTime } from '../engine/RuntimeSceneState';
+import type { RuntimeTimelineScene } from '../engine/RuntimeTimelineScene';
 import { evaluateCharacterEase } from '../engine/CharacterAnimationContract';
 
 describe('RuntimeSceneState graphic layer reconstruction', () => {
@@ -309,5 +310,307 @@ describe('RuntimeSceneState graphic layer reconstruction', () => {
 
     const final = computeSceneStateAtTime(followScene, 3).characters.get('self')!.lookAt!;
     expect(final.focus[0]).toBeCloseTo(0.6, 6);
+  });
+
+  it('applies same-timestamp character actions authored before addCharacter while preserving author order', () => {
+    const scene: RuntimeTimelineScene = {
+      sceneId: 'same-time-character-order',
+      meta: { title: 'Same-time character order', characters: [] },
+      timeline: [
+        {
+          _id: 'act-1',
+          action: 'playMotion',
+          time: 1,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/thinking01' } },
+        },
+        {
+          _id: 'act-2',
+          action: 'setExpression',
+          time: 1,
+          params: { id: 'anon', expression: 'happy' },
+        },
+        {
+          _id: 'act-3',
+          action: 'characterBlink',
+          time: 1,
+          params: { id: 'anon', enabled: false },
+        },
+        {
+          _id: 'act-4',
+          action: 'characterLookAt',
+          time: 1,
+          params: { id: 'anon', point: [0.5, -0.25], enabled: true, duration: 0 },
+        },
+        {
+          _id: 'act-5',
+          action: 'addCharacter',
+          time: 1,
+          params: { id: 'anon', model: 'figure/anon/model.json', enter: 'none', position: [0.5, 1] },
+        },
+        {
+          _id: 'act-6',
+          action: 'playMotion',
+          time: 4.9,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/gacha_e235_01' } },
+        },
+      ],
+    };
+
+    const at237 = computeSceneStateAtTime(scene, 2.37).characters.get('anon')!;
+    expect(at237.motion?.output).toEqual({ kind: 'resource', key: 'anon/thinking01' });
+    expect(at237.expression?.key).toBe('happy');
+    expect(at237.blink?.enabled).toBe(false);
+    expect(at237.lookAt?.focus).toEqual([0.5, -0.25]);
+
+    // When two motions share the entrance timestamp (one before, one after addCharacter),
+    // the later authored motion still wins.
+    const overrideScene: RuntimeTimelineScene = {
+      ...scene,
+      timeline: [
+        ...scene.timeline.slice(0, 5),
+        {
+          _id: 'act-override',
+          action: 'playMotion',
+          time: 1,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/override' } },
+        },
+      ],
+    };
+    expect(computeSceneStateAtTime(overrideScene, 2).characters.get('anon')?.motion?.output)
+      .toEqual({ kind: 'resource', key: 'anon/override' });
+  });
+
+  it('does not leak a same-timestamp pre-add motion past a second addCharacter at the same timestamp', () => {
+    const duplicateAddScene: RuntimeTimelineScene = {
+      sceneId: 'same-time-duplicate-add',
+      meta: { title: 'Same-time duplicate add', characters: [] },
+      timeline: [
+        {
+          _id: 'act-1',
+          action: 'playMotion',
+          time: 1,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/first' } },
+        },
+        {
+          _id: 'act-2',
+          action: 'addCharacter',
+          time: 1,
+          params: { id: 'anon', model: 'figure/anon/casual.json', enter: 'none' },
+        },
+        {
+          _id: 'act-3',
+          action: 'addCharacter',
+          time: 1,
+          params: { id: 'anon', model: 'figure/anon/stage.json', enter: 'none' },
+        },
+      ],
+    };
+
+    const entered = computeSceneStateAtTime(duplicateAddScene, 2).characters.get('anon')!;
+    expect(entered.model).toBe('figure/anon/stage.json');
+    expect(entered.motion).toBeNull();
+  });
+
+  it('keeps same-timestamp removeCharacter ahead of addCharacter during a model swap', () => {
+    const swapScene: RuntimeTimelineScene = {
+      sceneId: 'same-time-model-swap',
+      meta: { title: 'Same-time model swap', characters: [] },
+      timeline: [
+        {
+          _id: 'act-1',
+          action: 'addCharacter',
+          time: 0,
+          params: { id: 'anon', model: 'figure/anon/casual.json', enter: 'none' },
+        },
+        {
+          _id: 'act-2',
+          action: 'removeCharacter',
+          time: 5,
+          params: { id: 'anon', exit: 'none' },
+        },
+        {
+          _id: 'act-3',
+          action: 'playMotion',
+          time: 5,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/wave' } },
+        },
+        {
+          _id: 'act-4',
+          action: 'addCharacter',
+          time: 5,
+          params: { id: 'anon', model: 'figure/anon/stage.json', enter: 'none' },
+        },
+      ],
+    };
+
+    const swapped = computeSceneStateAtTime(swapScene, 6).characters.get('anon')!;
+    expect(swapped.model).toBe('figure/anon/stage.json');
+    expect(swapped.motion?.output).toEqual({ kind: 'resource', key: 'anon/wave' });
+  });
+
+  it('keeps outgoing same-timestamp cues ahead of removeCharacter so they do not leak into a replacement', () => {
+    const swapScene: RuntimeTimelineScene = {
+      sceneId: 'same-time-outgoing-cue',
+      meta: { title: 'Same-time outgoing cue', characters: [] },
+      timeline: [
+        {
+          _id: 'act-1',
+          action: 'addCharacter',
+          time: 0,
+          params: { id: 'anon', model: 'figure/anon/casual.json', enter: 'none' },
+        },
+        {
+          _id: 'act-2',
+          action: 'playMotion',
+          time: 5,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/outgoing' } },
+        },
+        {
+          _id: 'act-3',
+          action: 'setCharacterRimLight',
+          time: 5,
+          params: { id: 'anon', color: '#ff0000', intensity: 1, duration: 0 },
+        },
+        {
+          _id: 'act-4',
+          action: 'removeCharacter',
+          time: 5,
+          params: { id: 'anon', exit: 'none' },
+        },
+        {
+          _id: 'act-5',
+          action: 'addCharacter',
+          time: 5,
+          params: { id: 'anon', model: 'figure/anon/stage.json', enter: 'none' },
+        },
+      ],
+    };
+
+    const afterSwap = computeSceneStateAtTime(swapScene, 6);
+    expect(afterSwap.characters.get('anon')?.model).toBe('figure/anon/stage.json');
+    expect(afterSwap.characters.get('anon')?.motion).toBeNull();
+    expect(afterSwap.rimLights.has('anon')).toBe(false);
+  });
+
+  it('ignores off-stage performance before each entrance but retains early rim light', () => {
+    const preEntranceScene: RuntimeTimelineScene = {
+      sceneId: 'pre-entrance-character-state',
+      meta: { title: 'Pre-entrance character state', characters: [] },
+      timeline: [
+        {
+          _id: 'act-1',
+          action: 'playMotion',
+          time: 0,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/thinking01' } },
+        },
+        {
+          _id: 'act-2',
+          action: 'setExpression',
+          time: 0.2,
+          params: { id: 'anon', expression: 'happy' },
+        },
+        {
+          _id: 'act-3',
+          action: 'characterBlink',
+          time: 0.3,
+          params: { id: 'anon', enabled: false, interval: 2 },
+        },
+        {
+          _id: 'act-4',
+          action: 'characterLookAt',
+          time: 0.4,
+          params: { id: 'anon', point: [0.5, -0.25], enabled: true, duration: 0 },
+        },
+        {
+          _id: 'act-5',
+          action: 'setCharacterRimLight',
+          time: 0.5,
+          params: { id: 'anon', color: '#ffaa00', intensity: 0.8, duration: 0 },
+        },
+        {
+          _id: 'act-6',
+          action: 'addCharacter',
+          time: 1,
+          params: { id: 'anon', model: 'figure/anon/model.json', enter: 'none', position: [0.5, 1] },
+        },
+        {
+          _id: 'act-7',
+          action: 'removeCharacter',
+          time: 2,
+          params: { id: 'anon', exit: 'fadeOut', duration: 0.5 },
+        },
+        { _id: 'gap-blink', action: 'characterBlink', time: 2.5, params: { id: 'anon', enabled: false } },
+        { _id: 'gap-look', action: 'characterLookAt', time: 2.5, params: { id: 'anon', point: [1, 0] } },
+        {
+          _id: 'act-8',
+          action: 'playMotion',
+          time: 2.6,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/reentry' } },
+        },
+        {
+          _id: 'act-9',
+          action: 'setExpression',
+          time: 2.7,
+          params: { id: 'anon', expression: 'surprised' },
+        },
+        {
+          _id: 'act-10',
+          action: 'addCharacter',
+          time: 3,
+          params: { id: 'anon', model: 'figure/anon/model.json', enter: 'none', position: [0.5, 1] },
+        },
+      ],
+    };
+
+    const beforeEntrance = computeSceneStateAtTime(preEntranceScene, 0.75);
+    expect(beforeEntrance.characters.has('anon')).toBe(false);
+    expect(beforeEntrance.rimLights.get('anon')).toMatchObject({ color: '#ffaa00', alpha: 0.8 });
+
+    const firstLifetime = computeSceneStateAtTime(preEntranceScene, 1.5);
+    const anon1 = firstLifetime.characters.get('anon')!;
+    expect(anon1).toMatchObject({ motion: null, expression: null, blink: null, lookAt: null });
+    expect(firstLifetime.rimLights.get('anon')).toMatchObject({ color: '#ffaa00', alpha: 0.8 });
+
+    const secondLifetime = computeSceneStateAtTime(preEntranceScene, 3.5);
+    const anon2 = secondLifetime.characters.get('anon')!;
+    expect(anon2).toMatchObject({ motion: null, expression: null, blink: null, lookAt: null });
+    expect(secondLifetime.rimLights.has('anon')).toBe(false);
+  });
+
+  it('drops an early rim light when an off-stage removal cancels it', () => {
+    const cancelledPreEntrance: RuntimeTimelineScene = {
+      sceneId: 'cancelled-pre-entrance',
+      meta: { title: 'Cancelled pre-entrance', characters: [] },
+      timeline: [
+        {
+          _id: 'act-1',
+          action: 'playMotion',
+          time: 0,
+          params: { id: 'anon', motion: { kind: 'resource', key: 'anon/cancelled' } },
+        },
+        {
+          _id: 'act-2',
+          action: 'setCharacterRimLight',
+          time: 0,
+          params: { id: 'anon', color: '#ff0000', intensity: 1, duration: 0 },
+        },
+        {
+          _id: 'act-3',
+          action: 'removeCharacter',
+          time: 0.5,
+          params: { id: 'anon', exit: 'none' },
+        },
+        {
+          _id: 'act-4',
+          action: 'addCharacter',
+          time: 1,
+          params: { id: 'anon', model: 'figure/anon/model.json', enter: 'none' },
+        },
+      ],
+    };
+
+    const entered = computeSceneStateAtTime(cancelledPreEntrance, 1.5);
+    expect(entered.characters.get('anon')?.motion).toBeNull();
+    expect(entered.rimLights.has('anon')).toBe(false);
   });
 });

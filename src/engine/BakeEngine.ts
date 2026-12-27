@@ -12,12 +12,13 @@ import { STAGE_WIDTH, STAGE_HEIGHT } from './StageDimensions';
 import * as PIXI from 'pixi.js';
 import { ModelSnapshot } from './Live2DConfig';
 import { computeSceneStateAtTime } from './RuntimeSceneState';
+import { orderRuntimeTimelineActions } from './RuntimeTimelineOrder';
 import type { RuntimeTimelineScene } from './RuntimeTimelineScene';
 import type { PreparedAssetRef, PreparedCompiledScene, PreparedRuntimeValue } from '../api/types/semantic-scene';
 import { resolveVec2 } from './utils/math';
 import { eventBus } from '../api/events';
 import { settingsManager } from '../ui/SettingsStore';
-import type { Snapshot } from './SnapshotStore';
+import { snapshotBelongsToLifecycle, type Snapshot } from './SnapshotStore';
 import { WmdlConfigRegistry } from './WmdlConfigRegistry';
 import { Live2DModelResources, Live2DModelLoadError, type LoadedLive2DModel } from './Live2DModelResources';
 import {
@@ -186,12 +187,16 @@ export class BakeEngine {
     // Load all models in parallel
     const loadPromises: Promise<void>[] = [];
 
-    // Correct way: map CharID -> ModelPath
+    // Load the model that owns the seed, or the first entrance. Later
+    // replacements must prepare their own motion groups when they load.
+    const seedCharacters = seedSnapshot && rangeStart > 0
+      ? computeSceneStateAtTime(script, seedSnapshot.time).characters
+      : undefined;
     const charModelMap = new Map<string, string>();
-    for (const action of script.timeline) {
-      if (action.action === 'addCharacter' && action.params?.id && action.params?.model) {
-        charModelMap.set(action.params.id, action.params.model);
-      }
+    for (const action of orderRuntimeTimelineActions(script.timeline)) {
+      if (action.action !== 'addCharacter') continue;
+      const { id, model } = action.params;
+      if (id && model && !charModelMap.has(id)) charModelMap.set(id, seedCharacters?.get(id)?.model ?? model);
     }
     if (script.meta.characters) {
       for (const char of script.meta.characters) {
@@ -257,10 +262,19 @@ export class BakeEngine {
       });
       if (result.status === 'cancelled') return { snapshotHistory: [] };
     }
+    const seeds = new Map<string, ModelSnapshot>();
+    if (seedSnapshot && seedCharacters) {
+      for (const [id, modelSnap] of seedSnapshot.models) {
+        const state = seedCharacters.get(id);
+        if (state && snapshotBelongsToLifecycle(seedSnapshot.time, modelSnap, seedSnapshot.time, state.lifecycleStartTime)) {
+          seeds.set(id, modelSnap);
+        }
+      }
+    }
     const motionRuntime = await this.createBakeMotionRuntime(
       requiredMotions,
       script.meta?.fps ?? 60,
-      seedSnapshot && rangeStart > 0 ? seedSnapshot.time : undefined,
+      id => seeds.has(id) ? seedSnapshot?.time : undefined,
       isCurrent,
     );
     if (!isCurrent()) return { snapshotHistory: [], motionReport: motionRuntime.report() };
@@ -274,10 +288,10 @@ export class BakeEngine {
     // ── Seed Snapshot Restoration ──
     // If a seed snapshot is available, restore model states from it at rangeStart
     // instead of simulating from 0s. This is the key performance optimization.
-    const seededCharacters = new Set<string>();
-    if (seedSnapshot && rangeStart > 0) {
+    const lastEntrances = new Map<string, number>();
+    if (seedSnapshot && seeds.size > 0) {
       const restoreOperations: Live2DBakeFrameOperation[] = [];
-      for (const [id, modelSnap] of seedSnapshot.models) {
+      for (const [id, modelSnap] of seeds) {
         const entry = this.models.get(id);
         if (!entry || !this.isEntryCurrent(entry, isCurrent)) continue;
         restoreOperations.push({
@@ -294,14 +308,15 @@ export class BakeEngine {
         isCurrent,
       });
       if (restored.status !== 'submitted' || !isCurrent()) return { snapshotHistory: [] };
-      for (const [id, modelSnap] of seedSnapshot.models) {
+      for (const [id, modelSnap] of seeds) {
         const entry = this.models.get(id);
-        if (!entry || !this.isEntryCurrent(entry, isCurrent)) continue;
+        const seeded = seedCharacters?.get(id);
+        if (!entry || !seeded || !this.isEntryCurrent(entry, isCurrent)) continue;
         // Restore motion state
         if (modelSnap.motion) {
           entry.motionStartTime = modelSnap.motion.startTime;
         }
-        seededCharacters.add(id);
+        lastEntrances.set(id, seeded.lifecycleStartTime);
       }
       console.log(`[BakeEngine] Restored seed snapshot at ${seedSnapshot.time.toFixed(3)}s for range start ${rangeStart.toFixed(3)}s`);
     }
@@ -316,10 +331,6 @@ export class BakeEngine {
     eventBus.emit(silent ? 'pb-daemon:start' : 'bake:start', { sceneId: script.sceneId, title: script.meta.title });
 
     const effectiveEnd = rangeEnd;
-    // Seeded characters are already on stage at rangeStart. Treating them as a
-    // first addCharacter appearance would idle-reset the seed pose and restart
-    // any in-flight Live2D fade-in from T-pose (ADR-0029 handoff).
-    let lastCharacters = new Set<string>(seededCharacters);
     let lastYieldTime = performance.now();
 
     try {
@@ -334,20 +345,27 @@ export class BakeEngine {
             let entry = this.models.get(id);
             const targetResolvedPath = state.model ? resolvedModelPaths.get(state.model) : undefined;
 
-            if (entry && targetResolvedPath && entry.modelPath !== targetResolvedPath) {
-              motionRuntime.releaseCharacter(id, entry.injectedParams);
-              this.removeModel(id);
+            if (targetResolvedPath && entry?.modelPath !== targetResolvedPath) {
+              if (entry) motionRuntime.releaseCharacter(id, entry.injectedParams);
+              lastEntrances.delete(id);
               await this.loadModel(id, targetResolvedPath, modelSources.get(state.model!) ?? state.model!, isCurrent);
-            } else if (!entry && targetResolvedPath) {
-              await this.loadModel(id, targetResolvedPath, modelSources.get(state.model!) ?? state.model!, isCurrent);
+              if (!isCurrent()) break;
+              entry = this.models.get(id);
+              if (entry) await motionRuntime.prepare(this.motionRequestsFor(entry, requiredMotions));
             }
 
             if (!isCurrent()) break;
-            entry = this.models.get(id);
             if (entry) {
-              // 核心修复：如果这个角色是刚被 addCharacter 的（无论是第一次出现，还是 remove 后重新出现）
-              // 必须强制清空它可能残留的任何动作状态，恢复为 Idle。
-              if (!lastCharacters.has(id)) {
+              // A replacement can share both id and model with its predecessor,
+              // with no off-stage frame between two consecutive samples.
+              if (lastEntrances.get(id) !== state.lifecycleStartTime) {
+                if (lastEntrances.has(id)) {
+                  motionRuntime.resetCharacter(id, entry.injectedParams);
+                  entry.runtimeHandle.parameters.restoreIdleBaseline(entry.idleSnapshot);
+                  entry.motionStartTime = undefined;
+                  entry.expressionKey = undefined;
+                }
+                lastEntrances.set(id, state.lifecycleStartTime);
                 resetForPlaybackIds.add(id);
               }
 
@@ -379,9 +397,6 @@ export class BakeEngine {
               if (state.opacity !== undefined) entry.displayObject.alpha = state.opacity;
             }
           }
-
-          // 绝不在此处 removeModel！避免角色被短暂 removeCharacter 后再 addCharacter 导致模型反复加载/释放引发内存泄漏。
-          lastCharacters = new Set(characters.keys());
 
           if (!isCurrent()) break;
 
@@ -528,57 +543,42 @@ export class BakeEngine {
   }
 
   private scanAssets(script: RuntimeTimelineScene, modelSources: ReadonlyMap<string, string>) {
-    const requiredMotions = new Map<string, Set<string>>(); // ModelPath -> Set of motion keys
-
-    // Track the active model path for each character ID as we scan the timeline
-    const activeModelMap = new Map<string, string>();
-
-    // Initial state from scene meta
-    if (script.meta.characters) {
-      for (const char of script.meta.characters) {
-        if (char.model) {
-          activeModelMap.set(char.id, modelSources.get(char.model) ?? char.model);
-        }
-      }
-    }
-
-    for (const action of script.timeline) {
-      if (action.action === 'addCharacter' && action.params?.id && action.params?.model) {
-        activeModelMap.set(action.params.id, modelSources.get(action.params.model) ?? action.params.model);
-      }
-      if (action.action === 'playMotion' && action.params?.id && action.params.motion) {
-        const motionKey = resolveMotionKey(action.params.motion);
-        if (!motionKey) continue;
-        const activeModel = activeModelMap.get(action.params.id);
-        if (activeModel) {
-          if (!requiredMotions.has(activeModel)) requiredMotions.set(activeModel, new Set());
-          requiredMotions.get(activeModel)!.add(motionKey);
-        }
+    const requiredMotions = new Map<string, Set<string>>();
+    const models = new Map<string, string>();
+    // The runtime order excludes off-stage performances. Every remaining
+    // motion belongs to the most recent entrance, never to a metadata default.
+    for (const action of orderRuntimeTimelineActions(script.timeline)) {
+      const { id, model, motion } = action.params;
+      if (!id) continue;
+      if (action.action === 'addCharacter') {
+        if (model) models.set(id, modelSources.get(model) ?? model);
+        else models.delete(id);
+      } else if (action.action === 'playMotion') {
+        const path = models.get(id);
+        const key = resolveMotionKey(motion);
+        if (!path || !key) continue;
+        const keys = requiredMotions.get(path) ?? new Set<string>();
+        keys.add(key);
+        requiredMotions.set(path, keys);
       }
     }
     return { requiredMotions };
   }
 
+  private motionRequestsFor(entry: BakeModel, requiredMotions: ReadonlyMap<string, Set<string>>): BakeMotionPlanRequest[] {
+    const keys = requiredMotions.get(entry.modelKey) ?? requiredMotions.get(entry.modelPath);
+    return Array.from(keys ?? [], motionKey => ({
+      charId: entry.id, adapterId: entry.adapterId, modelRuntimePath: entry.modelPath, motionKey,
+    }));
+  }
+
   private async createBakeMotionRuntime(
     requiredMotions: Map<string, Set<string>>,
     fps: number,
-    seedSceneTime: number | undefined,
+    getSeedSceneTime: (charId: string) => number | undefined,
     isCurrent: () => boolean,
   ): Promise<BakeMotionRuntime> {
-    const requests: BakeMotionPlanRequest[] = [];
-    for (const [id, entry] of this.models) {
-      const motionKeys = requiredMotions.get(entry.modelKey)
-        ?? requiredMotions.get(entry.modelPath);
-      if (!motionKeys) continue;
-      for (const motionKey of motionKeys) {
-        requests.push({
-          charId: id,
-          adapterId: entry.adapterId,
-          modelRuntimePath: entry.modelPath,
-          motionKey,
-        });
-      }
-    }
+    const requests = [...this.models.values()].flatMap(entry => this.motionRequestsFor(entry, requiredMotions));
 
     const host: BakeMotionRuntimeHost = {
       fps,
@@ -595,7 +595,7 @@ export class BakeEngine {
         if (!entry || !this.isEntryCurrent(entry, isCurrent)) return {};
         return this.getBakeParameterBaseValues(entry, parameterIds, excludeParameterIds);
       },
-      getSeedSceneTime: () => seedSceneTime,
+      getSeedSceneTime,
       installCustomMotionStage: (charId, input) => {
         const entry = this.models.get(charId);
         if (!entry || !this.isEntryCurrent(entry, isCurrent)) return null;
@@ -735,8 +735,8 @@ export class BakeEngine {
    *   intent as its state source and returns a start request for the complete
    *   runtime frame batch.
    *
-   * The cache is only consulted by `BakeMotionRuntime.prepare()` before the
-   * loop; this method never reads the cache or writes `_pendingPlayMotion`.
+   * The cache is consulted by `BakeMotionRuntime.prepare()` when binding a
+   * model. Per-frame evaluation uses the prepared motion plan.
    */
   private applyBakeMotionState(
     entry: BakeModel,

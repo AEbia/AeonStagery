@@ -53,8 +53,21 @@ export function scheduleAddCharacter(ctx: SchedulerContext, action: RuntimeActio
   const at = (fn: () => void | Promise<void>) => { tl.to({}, { duration: 0.001, onStart: () => { fn(); } }, t); };
 
   at(async () => {
-    const nextModelPath = resolvePathAsync ? await resolvePathAsync(modelPath) : resolvePath(modelPath);
-    const currentEntry = live2DManager.getCharacterInfo(params.id);
+    if (ctx.isReconstructing() || ctx.isCharacterTimeRestored?.(t)) return;
+    const getFrame = ctx.getPlaybackState;
+    const seekVersion = ctx.getSeekVersion?.();
+    // Retire the outgoing model before yielding. Same-tick cues and snapshots
+    // must never see it, even if the incoming resource has the same path.
+    if (getFrame && live2DManager.hasCharacter(params.id)) live2DManager.removeCharacter(params.id);
+    let nextModelPath: string;
+    try {
+      nextModelPath = resolvePathAsync ? await resolvePathAsync(modelPath) : resolvePath(modelPath);
+    } catch (error) {
+      logger.warn(`Character "${params.id}" model "${model}" could not be resolved; leaving it off stage: ${String(error)}`);
+      return;
+    }
+    if (ctx.getSeekVersion?.() !== seekVersion || (getFrame && getFrame()?.characters.get(params.id)?.config !== params)) return;
+    const currentEntry = !getFrame && live2DManager.getCharacterInfo(params.id);
     if (currentEntry) {
       if (currentEntry.modelPath !== nextModelPath) {
         live2DManager.removeCharacter(params.id);
@@ -68,9 +81,11 @@ export function scheduleAddCharacter(ctx: SchedulerContext, action: RuntimeActio
     await live2DManager.addCharacter(params.id, nextModelPath, {
       position: params.position, scale: params.scale, rotation: params.rotation,
       opacity: initialOpacity, flipX: params.flipX, zIndex: params.zIndex,
-    });
+    }, getFrame && (() => ctx.getSeekVersion?.() === seekVersion && applyEntranceState(ctx, params)));
 
-    if (proxy) live2DManager.applyProxyTransform(params.id, proxy);
+    if (proxy && !getFrame) {
+      live2DManager.applyProxyTransform(params.id, proxy);
+    }
   });
 
   if (hasEntrance) {
@@ -80,4 +95,37 @@ export function scheduleAddCharacter(ctx: SchedulerContext, action: RuntimeActio
     const entranceTl = animationDirector.characterEnter(params.id, preset, dur, params.enterEase, proxy, targetOpacity);
     tl.add(entranceTl, t);
   }
+}
+
+/** Bind only the performance active when this entrance finishes loading. */
+function applyEntranceState(
+  ctx: SchedulerContext,
+  params: RuntimeActionContract<'addCharacter'>['params'],
+): boolean {
+  const frame = ctx.getPlaybackState?.();
+  const state = frame?.characters.get(params.id);
+  if (!frame || state?.config !== params) return false;
+  const now = ctx.tl.time();
+  const { motion, expression, blink, lookAt } = state;
+  if (motion?.output.kind === 'custom') {
+    live2DManager.playCustomMotion(params.id, motion.output, motion.time);
+  } else if (motion?.output.kind === 'resource') {
+    live2DManager.playMotion(params.id, motion.output.key, motion.priority, Math.max(0, now - motion.time), now);
+  }
+  if (expression) {
+    void live2DManager.setExpressionForSeek(params.id, expression.key ?? null,
+      Math.max(0, now - expression.time), expression.previousKey);
+  }
+  if (blink) {
+    live2DManager.setBlink(params.id, blink.enabled, blink.intervalMs, now, blink.startTime, blink.intervalRangeMs ?? 0);
+  }
+  if (typeof lookAt?.target === 'string' && lookAt.target.trim()) {
+    live2DManager.lookAt(params.id, ...lookAt.focus, 0);
+  } else if (lookAt) {
+    live2DManager.lookAt(params.id, ...lookAt.toFocus, lookAt.duration, {
+      fromX: lookAt.fromFocus[0], fromY: lookAt.fromFocus[1], elapsed: Math.max(0, now - lookAt.startTime),
+    });
+  }
+  live2DManager.reconcileRimLights(frame.rimLights, 'playback');
+  return true;
 }

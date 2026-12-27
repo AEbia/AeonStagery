@@ -1,6 +1,6 @@
 import { STAGE_WIDTH, STAGE_HEIGHT } from '../StageDimensions';
 import type { CharacterInfo } from '../../api/types/character';
-import type { SnapshotStore } from '../SnapshotStore';
+import { snapshotBelongsToLifecycle, type SnapshotStore } from '../SnapshotStore';
 import type { ProxyRegistry } from './ProxyRegistry';
 import type { CharacterMotionOutput } from '../../api/types/semantic-scene';
 import type { ModelSnapshot } from '../Live2DConfig';
@@ -69,33 +69,6 @@ function resolveSeekExpression(expression: DesiredCharState['expression'], scene
       ? Math.max(0, sceneTime - startTime)
       : Number.POSITIVE_INFINITY,
   };
-}
-
-function snapshotBelongsToLifecycle(
-  snapshotTime: number,
-  modelSnapshot: ModelSnapshot | undefined,
-  targetTime: number,
-  lifecycleStartTime?: number,
-): boolean {
-  // A snapshot at the exact addCharacter timestamp may have been captured by
-  // the previous lifecycle just before the entrance callback ran. Treat the
-  // boundary as belonging to the new model only after it has advanced beyond
-  // that timestamp; otherwise the old pose becomes the first fade-in source.
-  if (typeof lifecycleStartTime === 'number' && snapshotTime <= lifecycleStartTime + 1e-6) {
-    return false;
-  }
-
-  const motionStartTime = modelSnapshot?.motion?.startTime;
-  if (typeof motionStartTime === 'number' && Number.isFinite(motionStartTime)) {
-    // A stale snapshot can carry a future motion even when its store timestamp
-    // is before the seek target (for example after editing and seeking back).
-    if (motionStartTime > targetTime + 1e-6) return false;
-    if (typeof lifecycleStartTime === 'number' && motionStartTime < lifecycleStartTime - 1e-6) {
-      return false;
-    }
-  }
-
-  return true;
 }
 
 interface Live2DMuscle {
@@ -350,8 +323,11 @@ export class CharacterSynchronizer {
           ? state.lookAt.focus as readonly [number, number]
           : resolveLookAtFocus(state.lookAt, this.live2D.getPoint?.bind(this.live2D), id)
         : [0, 0] as const;
+      const candidate = snap?.models.get(id);
       nativeSeekInputs.set(id, {
-        snapshot: snap?.models.get(id) ?? null,
+        snapshot: snap && candidate && snapshotBelongsToLifecycle(snap.time, candidate, time, state.lifecycleStartTime)
+          ? candidate
+          : null,
         handoffSnapshot: nativeMotionHandoffSnapshots.get(id) ?? null,
         targetSceneTime: time,
         focus,
@@ -373,11 +349,12 @@ export class CharacterSynchronizer {
       for (const [id, modelSnap] of snap.models) {
         if (nativeSeekInputs.has(id)) continue;
         const state = desiredChars.get(id);
+        if (!state) continue;
         const belongsToCurrentLifecycle = snapshotBelongsToLifecycle(
           snap.time,
           modelSnap,
           time,
-          state?.lifecycleStartTime,
+          state.lifecycleStartTime,
         );
         if (belongsToCurrentLifecycle && this.live2D.hasCharacter(id)) {
           this.live2D.applySnapshot(id, modelSnap);

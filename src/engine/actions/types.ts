@@ -2,6 +2,7 @@
  * Shared types for action scheduler handlers.
  */
 import type { RuntimeTimelineAction } from '../RuntimeTimelineScene';
+import type { computeSceneStateAtTime } from '../RuntimeSceneState';
 import type { RuntimeActionType } from '../../api/types/semantic-scene';
 import type { SceneMeta } from '../../api/types/scene-common';
 import type { RimLightStyleState } from '../../api/types/visual';
@@ -21,6 +22,11 @@ export interface SchedulerContext {
   environmentStateDriven?: boolean;
   /** Formal camera values come from scene-time evaluation, not GSAP writes. */
   cameraStateDriven?: boolean;
+  /** Resolve the current frame again when an asynchronous entrance finishes. */
+  getPlaybackState?: () => ReturnType<typeof computeSceneStateAtTime> | undefined;
+  isCharacterTimeRestored?: (time: number) => boolean;
+  getSeekVersion?: () => number;
+  nextCharacterEntrance?: number;
   audioElements: Map<string, { audio: HTMLAudioElement; startTime: number; duration: number }>;
   takeSnapshot: (time: number) => void;
   getCurrentTime: () => number;

@@ -1,6 +1,8 @@
 import type { CharacterMotionOutput } from '../api/types/semantic-scene';
+import type { RimLightStyleState } from '../api/types/visual';
 import type { DialogueConfig } from './DialogueTemplates';
-import type { RuntimeTimelineScene } from './RuntimeTimelineScene';
+import type { RuntimeTimelineAction, RuntimeTimelineScene } from './RuntimeTimelineScene';
+import { orderRuntimeTimelineActions } from './RuntimeTimelineOrder';
 import type { EnvironmentLayerRenderState } from './environmentLayerModel';
 import { reconstructEnvironmentAtTime } from './EnvironmentLayerRuntime';
 import { resolveLookAtFocus, type LookAtPointLookup } from './lookAtFocus';
@@ -24,6 +26,21 @@ const DEFAULT_BLINK_INTERVAL_SECONDS = 4;
 const DEFAULT_LOOK_AT_DURATION_SECONDS = 0.5;
 const DEFAULT_LOOK_AT_EASE = 'power1.out';
 const MILLISECONDS_PER_SECOND = 1000;
+
+export interface ResolvedRimLightState extends RimLightStyleState {
+  readonly alpha: number;
+  readonly actionTime?: number;
+  readonly actionId?: string;
+  readonly source: 'baseline' | 'set' | 'modulate';
+}
+
+const NEUTRAL_RIM_LIGHT: RimLightStyleState = {
+  color: '#ffffff',
+  intensity: 0,
+  thickness: 6,
+  angle: 45,
+  softness: 2,
+};
 
 export interface RuntimeImageLayerState {
   id: string;
@@ -386,12 +403,107 @@ function materializeCharacterEntrance(
   };
 }
 
+function collectRimLightBaselines(
+  scene: Pick<RuntimeTimelineScene, 'visual'>,
+): Map<string, ResolvedRimLightState> {
+  const states = new Map<string, ResolvedRimLightState>();
+  for (const [targetId, target] of Object.entries(scene.visual?.visualTargets ?? {})) {
+    if (target.targetType !== 'character' || !target.rimLightBaseline) continue;
+    states.set(targetId, rimLightFromBaseline(target.rimLightBaseline));
+  }
+  return states;
+}
+
+function rimLightFromBaseline(baseline: RimLightStyleState): ResolvedRimLightState {
+  return {
+    ...baseline,
+    alpha: baseline.intensity,
+    source: 'baseline',
+  };
+}
+
+interface RimLightTrack {
+  fromAlpha: number;
+  target: ResolvedRimLightState;
+  start: number;
+  duration: number;
+  modulations: { end: number; state: ResolvedRimLightState }[];
+}
+
+function sampleRimLight(track: RimLightTrack, time: number): ResolvedRimLightState {
+  // The timeline is traversed in order. Only modulations already started
+  // are present, and the last one still active wins.
+  const { modulations, target, start, duration, fromAlpha } = track;
+  while (modulations.length && modulations[modulations.length - 1].end <= time) modulations.pop();
+  if (modulations.length) return modulations[modulations.length - 1].state;
+  if (duration <= 0 || time >= start + duration) return target;
+  const progress = evaluateCharacterEase('power2.inOut', (time - start) / duration);
+  return { ...target, alpha: interpolateNumber(fromAlpha, target.alpha, progress) };
+}
+
+function finiteNumberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function resolveRimLightCue(
+  action: RuntimeTimelineAction,
+  actionTime: number,
+  source: 'set' | 'modulate',
+): ResolvedRimLightState {
+  const params = action.params ?? {};
+  const intensity = finiteNumberOr(params.intensity, 1);
+  return {
+    color: typeof params.color === 'string' ? params.color : '#ffffff',
+    intensity,
+    thickness: finiteNumberOr(params.thickness, 6),
+    angle: finiteNumberOr(params.angle, 45),
+    softness: finiteNumberOr(params.softness, 2),
+    alpha: intensity,
+    actionTime,
+    ...(action._id ? { actionId: action._id } : {}),
+    source,
+  };
+}
+
+function applyRimLightAction(
+  tracks: Map<string, RimLightTrack>,
+  baselines: ReadonlyMap<string, ResolvedRimLightState>,
+  action: RuntimeTimelineAction,
+  actionTime: number,
+): void {
+  const { id, mode, duration: rawDuration } = action.params;
+  if (typeof id !== 'string' || !id) return;
+  const duration = normalizeDuration(rawDuration, 0);
+  const baseline = baselines.get(id) ?? rimLightFromBaseline(NEUTRAL_RIM_LIGHT);
+  const previous = tracks.get(id);
+  if (mode === 'modulate') {
+    if (duration <= 0) return;
+    const track: RimLightTrack = previous ?? {
+      fromAlpha: baseline.alpha, target: baseline, start: actionTime, duration: 0, modulations: [],
+    };
+    track.modulations.push({ end: actionTime + duration, state: resolveRimLightCue(action, actionTime, mode) });
+    tracks.set(id, track);
+    return;
+  }
+
+  // Freeze the previous transition at the new cue, not at the seek target.
+  tracks.set(id, {
+    fromAlpha: previous ? sampleRimLight(previous, actionTime).alpha : baseline.alpha,
+    target: mode === 'reset' ? baseline : resolveRimLightCue(action, actionTime, 'set'),
+    start: actionTime,
+    duration,
+    modulations: [],
+  });
+}
+
 /**
- * Compute runtime character, dialogue, and environment state at a given time.
+ * Compute runtime character, rim-light, graphic-layer, dialogue, and
+ * environment state at a given time.
  *
- * This helper consumes the scheduler-local runtime timeline shape. It is kept
- * out of the legacy SceneCompiler so prepared playback, bake, and seek do not
- * depend on source-scene compatibility helpers.
+ * Performance belongs to one on-stage lifetime. A rim light can already be
+ * active when the character enters, including after a completed exit.
+ * `script.timeline` is assumed immutable because its runtime order is cached
+ * by array identity.
  */
 export function computeSceneStateAtTime(
   script: RuntimeTimelineScene,
@@ -399,6 +511,7 @@ export function computeSceneStateAtTime(
   lookAtPointLookup?: LookAtPointLookup,
 ): {
   characters: Map<string, RuntimeCharacterState>;
+  rimLights: Map<string, ResolvedRimLightState>;
   images: Map<string, RuntimeImageLayerState>;
   textLayers: Map<string, RuntimeTextLayerState>;
   background: EnvironmentLayerRenderState | null;
@@ -408,6 +521,9 @@ export function computeSceneStateAtTime(
   dialogueOpacity: number;
 } {
   const characters = new Map<string, RuntimeCharacterState>();
+  const rimLights = collectRimLightBaselines(script);
+  const rimTracks = new Map<string, RimLightTrack>();
+  const pendingExitEnds = new Map<string, number>();
   const images = new Map<string, RuntimeImageLayerState>();
   const textLayers = new Map<string, RuntimeTextLayerState>();
   const lookAtStates = new Map<string, RuntimeLookAtState>();
@@ -418,15 +534,30 @@ export function computeSceneStateAtTime(
     const { startTime, duration, from, to } = visibilityTransition;
     return interpolateNumber(from, to, duration > 0 ? clamp01((targetTime - startTime) / duration) : 1);
   };
+  const completeCharacterExit = (id: string): void => {
+    characters.delete(id);
+    lookAtStates.delete(id);
+    pendingExitEnds.delete(id);
+    rimTracks.delete(id);
+  };
+  const flushCompletedExits = (upToTime: number): void => {
+    for (const [id, exitEnd] of pendingExitEnds) {
+      if (exitEnd <= upToTime) {
+        completeCharacterExit(id);
+      }
+    }
+  };
   const { background, environmentLayers } = reconstructEnvironmentAtTime(script, time);
 
-  const timeline = [...script.timeline].sort((left, right) => (left.time || 0) - (right.time || 0));
+  const timeline = orderRuntimeTimelineActions(script.timeline);
   for (const action of timeline) {
-    if ((action.time || 0) > time) break;
+    const actionTime = action.time || 0;
+    if (actionTime > time) break;
+    flushCompletedExits(actionTime);
     const p: RuntimeSceneActionParams = action.params;
     switch (action.action) {
       case 'setDialogueVisibility': {
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const from = dialogueOpacityAt(startTime);
         dialogueVisible = p.visible === true;
         visibilityTransition = {
@@ -440,10 +571,15 @@ export function computeSceneStateAtTime(
         break;
       case 'addCharacter': {
         if (!p.id) break;
-        const startTime = action.time || 0;
+        const startTime = actionTime;
+        const wasOnStage = characters.has(p.id);
+        pendingExitEnds.delete(p.id);
         const entrance = materializeCharacterEntrance(p, startTime, time);
-        lookAtStates.delete(p.id);
 
+        if (wasOnStage) {
+          lookAtStates.delete(p.id);
+          rimTracks.delete(p.id);
+        }
         characters.set(p.id, {
           model: p.model,
           config: p,
@@ -464,7 +600,7 @@ export function computeSceneStateAtTime(
         break;
       }
       case 'transformCharacter': {
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const duration = normalizeDuration(p.duration, 1);
         const entry = p.id ? characters.get(p.id) : undefined;
         if (entry) {
@@ -499,22 +635,24 @@ export function computeSceneStateAtTime(
       }
       case 'removeCharacter': {
         if (!p.id) break;
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const preset = normalizeExitPreset(p.exit);
-
-        if (p.exit === 'none' || !p.exit) {
-          characters.delete(p.id);
-          break;
-        }
-
         const effectiveDuration = resolveCharacterExitDuration(p);
-        if (time >= startTime + effectiveDuration) {
-          characters.delete(p.id);
+        const exitEnd = startTime + effectiveDuration;
+
+        if (!characters.has(p.id) && !rimTracks.has(p.id)) {
           break;
         }
+
+        if (exitEnd <= startTime) {
+          completeCharacterExit(p.id);
+          break;
+        }
+
+        pendingExitEnds.set(p.id, Math.min(pendingExitEnds.get(p.id) ?? Infinity, exitEnd));
 
         const entry = characters.get(p.id);
-        if (entry && time >= startTime) {
+        if (entry && time >= startTime && time < exitEnd) {
           const progress = effectiveDuration > 0
             ? clamp01((time - startTime) / effectiveDuration)
             : 1;
@@ -564,38 +702,30 @@ export function computeSceneStateAtTime(
         }
         break;
       }
-      case 'playMotion':
-        if (p.id) {
-          const character = characters.get(p.id);
-          if (!character) break;
-          const motion = p.motion as CharacterMotionOutput | undefined;
-          character.motion = motion
-            ? {
-                output: motion,
-                priority: p.priority ?? 3,
-                time: action.time ?? 0,
-              }
-            : null;
-        }
+      case 'playMotion': {
+        const character = p.id && characters.get(p.id);
+        if (!character) break;
+        const motion: CharacterMotionOutput | undefined = typeof p.motion === 'string'
+          ? (p.motion.trim() ? { kind: 'resource', key: p.motion.trim() } : undefined)
+          : p.motion;
+        character.motion = motion ? { output: motion, priority: p.priority ?? 3, time: actionTime } : null;
         break;
-      case 'setExpression':
-        if (p.id) {
-          const character = characters.get(p.id);
-          if (!character) break;
-          const startTime = action.time ?? 0;
-          const previous = character.expression;
-          character.expression = {
-            key: p.expression,
-            time: startTime,
-            // Same-time replacements share the expression from before that
-            // timestamp, matching Seek's predecessor lookup.
-            previousKey: previous && previous.time === startTime ? previous.previousKey ?? null : previous?.key ?? null,
-          };
-        }
+      }
+      case 'setExpression': {
+        const character = p.id && characters.get(p.id);
+        if (!character) break;
+        const previous = character.expression;
+        character.expression = {
+          key: p.expression,
+          time: actionTime,
+          // Same-time replacements share the expression from before that timestamp.
+          previousKey: previous?.time === actionTime ? previous.previousKey ?? null : previous?.key ?? null,
+        };
         break;
+      }
       case 'characterLookAt': {
         if (!p.id || !characters.has(p.id)) break;
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const previous = lookAtStates.get(p.id);
         const fromFocus: [number, number] = previous
           ? evaluateLookAtState(previous, startTime, characters).focus
@@ -611,18 +741,20 @@ export function computeSceneStateAtTime(
         });
         break;
       }
-      case 'characterBlink':
-        if (p.id) {
-          const character = characters.get(p.id);
-          if (!character) break;
-          const hasRange = typeof p.intervalRange === 'number' && Number.isFinite(p.intervalRange);
-          character.blink = {
-            enabled: p.enabled !== false,
-            intervalMs: resolveBlinkIntervalMilliseconds(p),
-            ...(hasRange ? { intervalRangeMs: resolveBlinkIntervalRangeMilliseconds(p) } : {}),
-            startTime: action.time ?? 0,
-          };
-        }
+      case 'characterBlink': {
+        const character = p.id && characters.get(p.id);
+        if (!character) break;
+        const hasRange = typeof p.intervalRange === 'number' && Number.isFinite(p.intervalRange);
+        character.blink = {
+          enabled: p.enabled !== false,
+          intervalMs: resolveBlinkIntervalMilliseconds(p),
+          ...(hasRange ? { intervalRangeMs: resolveBlinkIntervalRangeMilliseconds(p) } : {}),
+          startTime: actionTime,
+        };
+        break;
+      }
+      case 'setCharacterRimLight':
+        applyRimLightAction(rimTracks, rimLights, action, actionTime);
         break;
       case 'addImage': {
         if (!p.id) break;
@@ -644,7 +776,7 @@ export function computeSceneStateAtTime(
         const entry = p.id ? images.get(p.id) : undefined;
         if (!entry) break;
 
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const duration = Math.max(0, typeof p.duration === 'number' ? p.duration : 0);
         const progress = duration > 0
           ? clamp01((time - startTime) / duration)
@@ -681,7 +813,7 @@ export function computeSceneStateAtTime(
         const entry = images.get(id);
         if (!entry) break;
 
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const duration = Math.max(0, typeof p.duration === 'number' ? p.duration : 0);
         if (duration <= 0 || time >= startTime + duration) {
           images.delete(id);
@@ -694,7 +826,7 @@ export function computeSceneStateAtTime(
       }
       case 'addTextLayer': {
         if (!p.id) break;
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const duration = Math.max(0, typeof p.duration === 'number' ? p.duration : 0.5);
         const style = p.style ?? 'fadeIn';
         const targetOpacity = typeof p.opacity === 'number' ? p.opacity : 1;
@@ -726,7 +858,7 @@ export function computeSceneStateAtTime(
         const entry = p.id ? textLayers.get(p.id) : undefined;
         if (!entry) break;
 
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const duration = Math.max(0, typeof p.duration === 'number' ? p.duration : 0);
         if (time < startTime) break;
         const progress = duration > 0
@@ -757,7 +889,7 @@ export function computeSceneStateAtTime(
         const entry = textLayers.get(id);
         if (!entry) break;
 
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const duration = Math.max(0, typeof p.duration === 'number' ? p.duration : 0.5);
         if (duration <= 0 || time >= startTime + duration) {
           textLayers.delete(id);
@@ -769,7 +901,7 @@ export function computeSceneStateAtTime(
         break;
       }
       case 'dialogue': {
-        const startTime = action.time || 0;
+        const startTime = actionTime;
         const duration = p.duration ?? 3;
         if (time >= startTime) {
           const { speaker, speakerColor } = resolveDialogueSpeaker(p, script);
@@ -790,6 +922,13 @@ export function computeSceneStateAtTime(
     }
   }
 
+  flushCompletedExits(time);
+  for (const [id, track] of rimTracks) {
+    const state = sampleRimLight(track, time);
+    if (state.source === 'baseline' && state.alpha === 0 && !rimLights.has(id)) continue;
+    rimLights.set(id, state);
+  }
+
   // Finalize lookAt after the full timeline state is known so target-follow
   // gaze resolves against the character positions at the requested time rather
   // than the positions captured when the lookAt action was first processed.
@@ -798,5 +937,5 @@ export function computeSceneStateAtTime(
     if (character) character.lookAt = evaluateLookAtState(state, time, characters);
   }
 
-  return { characters, images, textLayers, background, environmentLayers, dialogue, dialogueVisible, dialogueOpacity: dialogueOpacityAt(time) };
+  return { characters, rimLights, images, textLayers, background, environmentLayers, dialogue, dialogueVisible, dialogueOpacity: dialogueOpacityAt(time) };
 }

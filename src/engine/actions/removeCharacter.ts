@@ -21,6 +21,16 @@ export function scheduleRemoveCharacter(ctx: SchedulerContext, action: RuntimeAc
       transformationProxies.get(params.id),
     );
 
+    const available = (ctx.nextCharacterEntrance ?? Infinity) - t;
+    if (available < exitTimeline.duration()) {
+      // Play only the original prefix. Shortening the exit itself would
+      // accelerate its ease and run the removal callback on the replacement.
+      exitTimeline.pause();
+      exitTimeline.parent?.remove(exitTimeline);
+      if (available > 0) tl.add(exitTimeline.tweenFromTo(0, available), t);
+      return;
+    }
+
     // The exit animation must be a child of ScriptEngine's master timeline.
     // Creating it from an onStart callback would detach it from pause/seek/export
     // and could remove the model before the visual transition completed.
@@ -29,7 +39,7 @@ export function scheduleRemoveCharacter(ctx: SchedulerContext, action: RuntimeAc
   }
 
   at(() => {
-    if (isReconstructing()) return;
+    if (isReconstructing() || ctx.isCharacterTimeRestored?.(t)) return;
     live2DManager.removeCharacter(params.id);
   });
 }
