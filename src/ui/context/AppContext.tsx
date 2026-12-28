@@ -24,10 +24,10 @@ import type { LibraryCatalog } from '../../services/io/LibraryCatalog';
 import type { IFileAccess } from '../../services/io/IFileAccess';
 import type { VoiceAuthoringService } from '../../services/voice/VoiceAuthoringService';
 import type { TemplatePackageCatalog } from '../../services/template-package';
-import type { TemplatePerformanceProfileAuthoringService } from '../../services/template-package';
 import type { SemanticAuthoringApplicationService } from '../../services/timeline-authoring/SemanticAuthoringApplicationService';
 import type { AiProseAuthoringComposition } from '../../services/ai-authoring/AiProseAuthoringComposition';
 import type { ProjectAgentService } from '../../services/project-agent-service/ProjectAgentService';
+import type { PerformancePackageService } from '../../services/live2d/PerformancePackageService';
 import type { ResourceAuthoringService } from '../../services/resource-authoring';
 import type {
   CollaborationConnectionStatus,
@@ -62,11 +62,12 @@ interface AppContextValue {
     projectWorkspace?: IProjectWorkspaceService;
     projectResources?: ProjectResourceService;
     resourceAuthoring?: ResourceAuthoringService;
+    performancePackages?: PerformancePackageService;
+    getPerformanceReports?: () => readonly import('../../engine/runtime/Live2DRuntimeContracts').PreparedPerformance[];
     templateResourceFiles?: TemplateResourceFileService;
     libraryRoots?: ILibraryRoots;
     libraryCatalog?: LibraryCatalog;
     templatePackages?: TemplatePackageCatalog;
-    templatePerformanceProfiles?: TemplatePerformanceProfileAuthoringService;
     sceneAssets?: SceneAssetService;
     voiceAuthoring?: VoiceAuthoringService;
     semanticAuthoring?: SemanticAuthoringApplicationService;

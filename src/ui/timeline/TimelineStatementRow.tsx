@@ -456,7 +456,7 @@ export const TimelineStatementRow = React.memo(function TimelineStatementRow({ a
         {allowInlineExpand && (
           <div className="timeline-item__inline-controls">
             {readModelItem && (
-              <StatementQuickControls item={readModelItem} sceneData={sceneData} timelineActions={semanticSnapshot.actions}
+              <StatementQuickControls item={readModelItem} sceneData={sceneData} performanceContext={semanticSnapshot.performanceContext}
                 expanded={isExpanded}
                 disabled={isOfflineEditingBlocked} onChange={commitQuickParams} />
             )}

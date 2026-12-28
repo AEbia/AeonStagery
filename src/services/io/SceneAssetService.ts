@@ -14,7 +14,7 @@ import { WmdlConfigRegistry } from '../../engine/WmdlConfigRegistry';
 import { ProjectResourceService } from './ProjectResourceService';
 import { ProjectPathResolver } from './ProjectPathResolver';
 import type { IFileAccess } from './IFileAccess';
-import { materializeResourceMotionDurations } from './Live2DResourceMotionDuration';
+import { materializeResourceMotionDurations, type ResourceMotionDurationResolver } from './Live2DResourceMotionDuration';
 import {
   browserCollaborativeAssetHashAdapter,
   collectLive2DAssetBundleClosure,
@@ -213,14 +213,14 @@ export class SceneAssetService implements SceneAssetHooks {
     return imported.relativePath;
   }
 
-  async normalizeSemanticSource(scene: CurrentSceneDocument): Promise<CurrentSceneDocument> {
+  async normalizeSemanticSource(scene: CurrentSceneDocument, resolvePerformanceDuration?: ResourceMotionDurationResolver): Promise<CurrentSceneDocument> {
     const cloned = JSON.parse(JSON.stringify(scene)) as CurrentSceneDocument;
     if (this.projectResources.getCurrentProject()) {
       for (const reference of iterateSceneAssetReferences({ meta: cloned.meta })) {
         reference.replace(await this.normalizeSemanticAssetReferenceOrKeep(reference.value, reference.kind));
       }
     }
-    await materializeResourceMotionDurations(cloned, this.fileAccess, (reference) => this.resolveScenePathForRead(reference));
+    await materializeResourceMotionDurations(cloned, this.fileAccess, (reference) => this.resolveScenePathForRead(reference), resolvePerformanceDuration);
     return cloned;
   }
 

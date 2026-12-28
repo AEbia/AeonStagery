@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
   collaborationStatus: 'disconnected',
   timelineLayoutMode: 'list' as 'list' | 'tracks',
   characterAdapter: {
-    getModelDataFromPath: vi.fn(async () => ({
+    readModel: vi.fn(async (_path: string) => ({
       motions: ['wave', 'nod', 'mygo/alice/greet', 'mygo/alice/bow', 'mygo/bob/idle'],
       expressions: ['smile', 'happy', 'mygo/alice/happy', 'mygo/bob/sad'],
     })),
@@ -25,6 +25,17 @@ const state = vi.hoisted(() => ({
 }));
 
 export { state };
+
+const catalogServices = {
+  projectResources: { getCurrentProject: () => ({}), resolveForRead: async (reference: string) => reference },
+  fileAccess: { readFile: async (path: string) => {
+    const data = await state.characterAdapter.readModel(path);
+    return { path, data: JSON.stringify({ FileReferences: {
+      Motions: Object.fromEntries(data.motions.map(key => [key, []])),
+      Expressions: data.expressions.map(Name => ({ Name })),
+    } }) };
+  } },
+};
 
 vi.mock('../../ui/context/AppContext', () => ({
   usePlaybackAdapter: () => ({
@@ -57,7 +68,7 @@ vi.mock('../../ui/context/AppContext', () => ({
   useIsCollaborationUndoDisabled: () => false,
   useCollaborationStatus: () => state.collaborationStatus,
   useCollaborationPresence: () => ({ peers: [] }),
-  useOptionalApp: () => ({ stores: { editor: { copyBuffer: [], setCopyBuffer: state.setCopyBuffer } } }),
+  useOptionalApp: () => ({ services: catalogServices, stores: { editor: { copyBuffer: [], setCopyBuffer: state.setCopyBuffer } } }),
   useCharacterAdapter: () => state.characterAdapter,
 }));
 

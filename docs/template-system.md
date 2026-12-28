@@ -22,3 +22,7 @@ Architecture decisions live in [KSM-0001](ksm-adr/ksm-0001-unified-template-syst
 Template voice authoring is part of the unified package contract through typed `voiceProfiles[]` and `characterPresets[].voiceProfileId`. Profiles use logical model selectors and `assets.index` IDs only. During template application, reference audio and profile data are materialized into the project; scenes never retain template-relative audio references.
 
 See [ADR-0020](adr/0020-gpt-sovits-voice-authoring.md) for ownership, portability, and authoring transaction rules.
+
+## Exact Performance Annotations
+
+The existing performance template editor includes exact resource explanations for model entries, independent files, and unresolved resource drafts. Project annotations override template annotations; same-scope conflicts remain diagnostic. Annotation-only manifests can be exported and installed through the template ZIP flow without bundling resources. See the [Chinese guide](cn/template-system.md), [English guide](en/template-system.md), and [ADR-0040](adr/0040-performance-annotation-artifact.md) for the independent schema v1 and preservation rules.

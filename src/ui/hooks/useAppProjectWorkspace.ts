@@ -4,6 +4,7 @@ import type { ProjectWorkflowResult } from '../../api/interfaces/IProjectOpenWor
 import type { ProjectState, ProjectTemplateConfiguration } from '../../api/types/project';
 import type { WebGalImportInput } from '../../services/import/webgal';
 import { createTemplatePackageView, templateMetadataMatchesId, type TemplatePackageSummary } from '../../services/template-package';
+import { findProjectPerformanceUsages } from '../../services/live2d/PerformanceUsage';
 import { AUTHORING_SCHEMA_VERSION } from '../../api/types/authoring';
 import { eventBus } from '../../api/events';
 import {
@@ -334,12 +335,43 @@ export function useAppProjectWorkspace(contextValue: BootstrapContext, hasLoaded
     if (templatePackage.scope === 'builtin' || !templatePackage.packageRoot) {
       throw new Error('不能删除内置模板包');
     }
+    const { performancePackages, fileAccess, semanticAuthoring, projectWorkspace, templatePackages } = contextValue.services;
+    const project = projectWorkspace.getCurrentProject();
+    const isPerformancePackage = templatePackages.getPackages().some(pkg => (
+      pkg.source.packageRoot === templatePackage.packageRoot && pkg.manifest.performanceResources
+    ));
+    const performanceState = project && isPerformancePackage && performancePackages
+      ? await performancePackages.readState()
+      : null;
+    const adopted = performanceState
+      ? performanceState.packages.some(item => item.id === templatePackage.id)
+      : false;
+    const activeInProject = project && isPerformancePackage && performancePackages
+      ? !(performanceState?.disabledPackageIds?.includes(templatePackage.id) ?? false)
+      : false;
+    if ((adopted || activeInProject) && performancePackages) {
+      if (!fileAccess) throw new Error('文件服务不可用，无法核对场景引用。');
+      const session = await performancePackages.createReadSession();
+      const manifest = session.manifests.find(item => item.template.id === templatePackage.id);
+      if (manifest) {
+        const usages = await findProjectPerformanceUsages(project, hasLoadedScene ? semanticAuthoring.getDocumentSnapshot() : null,
+          fileAccess, templatePackage.id, manifest.performanceResources?.entries ?? []);
+        if (usages.length) throw new Error(`请先替换场景中的资源引用：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
+      }
+    }
     const result = await manager.deletePackage({ id: templatePackage.id, packageRoot: templatePackage.packageRoot });
     if (!result.success) {
       if (result.canceled) return;
       throw new Error(result.error ?? '请检查目录权限后重试');
     }
-    const project = contextValue.services.projectWorkspace.getCurrentProject();
+    // Clean up project adoption/ordering/disablement records if present.
+    if (project && isPerformancePackage && performancePackages && (
+      adopted
+      || performanceState?.disabledPackageIds?.includes(templatePackage.id)
+      || performanceState?.packageOrder?.includes(templatePackage.id)
+    )) {
+      await performancePackages.removePackage(templatePackage.id);
+    }
     if (project?.metadata.templates) {
       const removedIds = new Set([templatePackage.id, ...(templatePackage.aliases ?? [])]);
       const templates = project.metadata.templates;
@@ -364,7 +396,7 @@ export function useAppProjectWorkspace(contextValue: BootstrapContext, hasLoaded
       await contextValue.services.templatePackages.refresh();
     }
     showToast(`已删除模板包：${templatePackage.name}`, 'success');
-  }, [contextValue.services.projectWorkspace, contextValue.services.templatePackages, handleSaveTemplateConfiguration]);
+  }, [contextValue.services, hasLoadedScene, handleSaveTemplateConfiguration]);
 
   const handleChooseExternalLibrary = useCallback(async () => {
     const result = await window.aeonStageryAPI.dialog.showOpen({

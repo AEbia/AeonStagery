@@ -3,9 +3,12 @@ import type {
   AgentValidateSceneDiagnostic,
 } from '../../api/types/project-agent';
 import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
+import type { ModelCapabilityPort } from '../ai-authoring/ModelCapabilityPort';
+import { validatePerformanceResourceCapabilities } from '../ai-authoring/PerformanceCapabilityGate';
 import { iterateSceneAssetReferences } from '../semantic-scene/SceneAssetReferences';
 
 export interface ProjectAgentAuthoringGateOptions {
+  readonly performanceCapabilities?: ModelCapabilityPort;
   /**
    * Source schema + complete semantic validation + compiler + syntactic
    * strict-resource structure checks (no RuntimeAssetPreparer loose path).
@@ -36,7 +39,9 @@ export function createProjectAgentAuthoringGate(
       return structure;
     }
     const resource = await inspectStrictResources(document, options);
-    return [...structure, ...resource];
+    const performance = options.performanceCapabilities
+      ? await validatePerformanceResourceCapabilities(document, options.performanceCapabilities) : [];
+    return [...structure, ...resource, ...performance];
   };
 }
 

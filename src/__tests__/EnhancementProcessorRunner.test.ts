@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ScopedPerformanceCapabilityCatalog } from '../services/ai-authoring/ScopedPerformanceCapabilities';
+import { performanceCatalogFixture } from './fixtures/performanceCatalog';
 import { SCENE_SCHEMA_VERSION, type CurrentSceneDocument } from '../api/types/semantic-scene';
 import { SEMANTIC_SCENE_PATCH_VERSION } from '../api/types/semantic-scene-patch';
 import { EnhancementProcessorRunner } from '../services/ai-authoring/EnhancementProcessorRunner';
@@ -16,7 +18,6 @@ import { applyEnhancementStagePlan } from '../services/ai-authoring/FormalEnhanc
 import {
   StaticPerformanceProfileProvider,
   parsePerformanceProfileDocument,
-  type PerformanceCapabilityCatalogV1,
 } from '../services/ai-authoring/performance';
 
 function makeDocument(): CurrentSceneDocument {
@@ -143,7 +144,7 @@ describe('EnhancementProcessorRunner', () => {
     expect(plan.status).toBe('ok');
     if (plan.status !== 'ok') return;
 
-    const recomputed = buildEnhancementUnitInputFingerprint({
+    const recomputed = await buildEnhancementUnitInputFingerprint({
       document,
       stage: 'performance',
       unit: plan.units[0]!,
@@ -455,7 +456,7 @@ describe('EnhancementProcessorRunner', () => {
     const checkpoint = enhancementStageCheckpointFromSnapshot('performance', {
       stage: result.stage,
       status: result.status,
-      units: result.units,
+      units: result.units.map(unit => ({ ...unit, inputFingerprint: undefined })),
       diagnostics: result.diagnostics,
       patch: result.patch,
       unitPatches: result.unitPatches,
@@ -467,7 +468,7 @@ describe('EnhancementProcessorRunner', () => {
       baseFingerprint: 'baseline-fp',
       performance: checkpoint,
     };
-    const { state: replayedState, candidate } = replayEnhancementState({ document, state });
+    const { state: replayedState, candidate } = await replayEnhancementState({ document, state, ports: { modelCapabilities: { hasModelConfigured: () => true, motionsForCharacter: () => ['wave'], expressionsForCharacter: () => [] } } });
 
     expect(replayedState.performance?.units.every((unit) => unit.status === 'succeeded')).toBe(true);
     expect(replayedState.performance?.units.some(
@@ -533,7 +534,7 @@ describe('EnhancementProcessorRunner', () => {
     const checkpoint = enhancementStageCheckpointFromSnapshot('performance', {
       stage: result.stage,
       status: result.status,
-      units: result.units,
+      units: result.units.map(unit => ({ ...unit, inputFingerprint: undefined })),
       diagnostics: result.diagnostics,
       patch: result.patch,
       unitPatches: result.unitPatches,
@@ -590,16 +591,17 @@ describe('EnhancementProcessorRunner', () => {
     const checkpoint = enhancementStageCheckpointFromSnapshot('performance', {
       stage: result.stage,
       status: result.status,
-      units: result.units,
+      units: result.units.map(unit => ({ ...unit, inputFingerprint: undefined })),
       diagnostics: result.diagnostics,
       patch: result.patch,
       unitPatches: result.unitPatches,
       policyVersion: result.policyVersion,
       processorVersion: result.processorVersion,
     });
-    const { state: replayedState, candidate } = replayEnhancementState({
+    const { state: replayedState, candidate } = await replayEnhancementState({
       document,
       state: { version: 1 as const, baseFingerprint: 'baseline-fp', performance: checkpoint },
+      ports: { modelCapabilities: { hasModelConfigured: () => true, motionsForCharacter: () => ['wave'], expressionsForCharacter: () => [] } },
     });
     expect(replayedState.performance?.units.every((unit) => unit.status === 'succeeded')).toBe(true);
     expect(candidate.statements).toEqual(result.candidate.statements);
@@ -839,8 +841,8 @@ describe('EnhancementProcessorRunner', () => {
       ],
     });
 
-    let capturedCatalog: PerformanceCapabilityCatalogV1 | undefined;
-    const enhancePerformance = vi.fn(async (input: { catalog: PerformanceCapabilityCatalogV1 }) => {
+    let capturedCatalog: ScopedPerformanceCapabilityCatalog | undefined;
+    const enhancePerformance = vi.fn(async (input: { catalog: ScopedPerformanceCapabilityCatalog }) => {
       capturedCatalog = input.catalog;
       return {
         status: 'succeeded' as const,
@@ -873,16 +875,17 @@ describe('EnhancementProcessorRunner', () => {
     expect(result.status).toBe('no_changes');
     expect(enhancePerformance).toHaveBeenCalledTimes(1);
     expect(capturedCatalog).toBeTruthy();
-    const bob = capturedCatalog?.characters.find((character) => character.characterId === bobId);
+    const bob = capturedCatalog?.groups.find((character) => character.characterId === bobId);
     expect(bob).toMatchObject({ name: 'Bob' });
-    expect(bob?.motions).toEqual(['bob/wave01']);
+    expect(bob?.motions).toEqual([{ key: 'bob/wave01' }]);
     expect(bob?.fieldLevelDegrade).toBe(false);
     expect(capturedCatalog?.lookAtTargets).toContain(bobId);
     expect(capturedCatalog?.reactionTargets).toContain(bobId);
   });
 
   it('pauses a performance unit on ambiguous profile identity before any model call', async () => {
-    const document = makeDocument();
+    const base = makeDocument();
+    const document = { ...base, meta: { ...base.meta, characters: [{ id: 'c1', name: 'Alice', model: 'default.model3.json' }] } };
     const provider = new StaticPerformanceProfileProvider({
       sources: [
         {
@@ -916,12 +919,7 @@ describe('EnhancementProcessorRunner', () => {
     const enhancePerformance = vi.fn();
     const runner = new EnhancementProcessorRunner({
       llm: { enhancePerformance, enhanceCinematic: vi.fn() } as unknown as AiProseLlmService,
-      modelCapabilities: {
-        hasModelConfigured: () => true,
-        motionsForCharacter: () => ['a/x'],
-        expressionsForCharacter: () => [],
-      },
-      profileProvider: provider,
+      modelCapabilities: performanceCatalogFixture({ motions: ['a/x'], provider }).port,
     });
 
     const result = await runner.runPerformance({
@@ -1123,7 +1121,8 @@ describe('EnhancementProcessorRunner', () => {
   });
 
   it('only exposes profile data intersected with model keys in the performance catalog', async () => {
-    const document = makeDocument();
+    const base = makeDocument();
+    const document = { ...base, meta: { ...base.meta, characters: [{ id: 'c1', name: 'Alice', model: 'default.model3.json' }] } };
     const provider = new StaticPerformanceProfileProvider({
       sources: [{
         profile: parsePerformanceProfileDocument({
@@ -1142,8 +1141,8 @@ describe('EnhancementProcessorRunner', () => {
         priority: 1,
       }],
     });
-    let capturedCatalog: PerformanceCapabilityCatalogV1 | undefined;
-    const enhancePerformance = vi.fn(async (input: { catalog: PerformanceCapabilityCatalogV1 }) => {
+    let capturedCatalog: ScopedPerformanceCapabilityCatalog | undefined;
+    const enhancePerformance = vi.fn(async (input: { catalog: ScopedPerformanceCapabilityCatalog }) => {
       capturedCatalog = input.catalog;
       return {
         status: 'succeeded' as const,
@@ -1153,12 +1152,7 @@ describe('EnhancementProcessorRunner', () => {
     });
     const runner = new EnhancementProcessorRunner({
       llm: { enhancePerformance, enhanceCinematic: vi.fn() } as unknown as AiProseLlmService,
-      modelCapabilities: {
-        hasModelConfigured: () => true,
-        motionsForCharacter: () => ['alice/wave01', 'unlisted/extra'],
-        expressionsForCharacter: () => [],
-      },
-      profileProvider: provider,
+      modelCapabilities: performanceCatalogFixture({ motions: ['alice/wave01', 'unlisted/extra'], provider }).port,
     });
 
     const result = await runner.runPerformance({
@@ -1174,11 +1168,11 @@ describe('EnhancementProcessorRunner', () => {
     });
 
     expect(result.status).toBe('no_changes');
-    const character = capturedCatalog?.characters[0];
+    const character = capturedCatalog?.groups[0];
     expect(character?.characterId).toBe('c1');
     // Model keys stay whole; only profile descriptions for matching keys enter.
-    expect(character?.motions).toEqual(['alice/wave01', 'unlisted/extra']);
-    expect(character?.profile?.motions.map((motion) => motion.key)).toEqual(['alice/wave01']);
+    expect(character?.motions.map(motion => motion.key)).toEqual(['alice/wave01', 'unlisted/extra']);
+    expect(character?.motions.find(motion => motion.key === 'alice/wave01')?.description).toBe('挥手');
     const serialized = JSON.stringify(capturedCatalog);
     expect(serialized).toContain('挥手');
     expect(serialized).not.toContain('跳舞');
@@ -1201,8 +1195,8 @@ describe('EnhancementProcessorRunner', () => {
         priority: 1,
       }],
     });
-    let capturedCatalog: PerformanceCapabilityCatalogV1 | undefined;
-    const enhancePerformance = vi.fn(async (input: { catalog: PerformanceCapabilityCatalogV1 }) => {
+    let capturedCatalog: ScopedPerformanceCapabilityCatalog | undefined;
+    const enhancePerformance = vi.fn(async (input: { catalog: ScopedPerformanceCapabilityCatalog }) => {
       capturedCatalog = input.catalog;
       return {
         status: 'succeeded' as const,
@@ -1212,12 +1206,7 @@ describe('EnhancementProcessorRunner', () => {
     });
     const runner = new EnhancementProcessorRunner({
       llm: { enhancePerformance, enhanceCinematic: vi.fn() } as unknown as AiProseLlmService,
-      modelCapabilities: {
-        hasModelConfigured: () => false,
-        motionsForCharacter: () => [],
-        expressionsForCharacter: () => [],
-      },
-      profileProvider: provider,
+      modelCapabilities: performanceCatalogFixture({ motions: [], provider }).port,
     });
 
     await runner.runPerformance({
@@ -1232,11 +1221,10 @@ describe('EnhancementProcessorRunner', () => {
       },
     });
 
-    const character = capturedCatalog?.characters[0];
+    const character = capturedCatalog?.groups[0];
     expect(character?.fieldLevelDegrade).toBe(true);
     expect(character?.motions).toEqual([]);
-    expect(character?.profile).toBeUndefined();
-    expect(character?.intersectedProfile).toBeUndefined();
+    expect(JSON.stringify(character)).not.toContain('挥手');
   });
 
   it('reports every completed unit exactly once through onUnitComplete in concurrent performance runs', async () => {

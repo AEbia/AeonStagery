@@ -122,13 +122,9 @@ export const ActionInspector = React.memo(function ActionInspector(props: Action
     semanticItem,
     performanceTargetSpeakerId,
   } = useActionSelection({ selectedActionIds, snapshot: semanticSnapshot });
-  const { targetModelPath, modelData, isModelDataLoading } = useModelData({
-    characterAdapter,
-    sceneData,
-    selectedIdsList,
-    action,
-    performanceTargetSpeakerId,
-    timelineActions,
+  const { targetModelPath, performanceCatalog } = useModelData({
+    context: semanticSnapshot.performanceContext,
+    locator: selectedIdsList.length === 1 ? semanticItem?.locator : undefined,
   });
   const {
     environmentLayers,
@@ -286,7 +282,7 @@ export const ActionInspector = React.memo(function ActionInspector(props: Action
     isLensFilterSourceAction, isEnvironmentLayerAuthoringAction,
     visualSlot, displayAction, performanceTargetSpeakerId,
     customMotionValue, environmentLayers, visualTargetOptions, recipeOptions,
-    modelData, isModelDataLoading, targetModelPath, currentDialogueTemplateValue, customDialogueTemplateOptions,
+    performanceCatalog, targetModelPath, currentDialogueTemplateValue, customDialogueTemplateOptions,
     updateParam, replaceSourceParams, updateResourceParam, updateSemanticSourceParam,
     registerNumericGesture: props.onNumericGestureStart,
     updateAuthoringParam, updateDialogueSpeaker, updateDialogueTemplate,
@@ -454,7 +450,7 @@ export const ActionInspector = React.memo(function ActionInspector(props: Action
         <DialogueCompanionPanel
           semanticItem={semanticItem}
           sceneData={sceneData}
-          timelineActions={timelineActions}
+          performanceContext={semanticSnapshot.performanceContext}
           semanticTimelineItems={semanticTimelineItems}
           dialogueSpeakerCharacter={dialogueSpeakerCharacter}
           semanticAuthoring={semanticAuthoring}

@@ -40,7 +40,7 @@ import {
   buildPerformanceEnhancementPrompt,
 } from './EnhancementPrompts';
 import type { CinematicCapabilityCatalogV1 } from './CinematicCapabilityCatalog';
-import type { PerformanceCapabilityCatalogV1 } from './performance/PerformanceProfileTypes';
+import type { ScopedPerformanceCapabilityCatalog } from './ScopedPerformanceCapabilities';
 import {
   type AiProseSegmentationPlan,
   validateAiProseBoundarySelection,
@@ -384,7 +384,7 @@ export class AiProseLlmService {
   enhancePerformance(input: {
     readonly storyText: string;
     readonly lineView: SemanticSceneLineViewV1;
-    readonly catalog: PerformanceCapabilityCatalogV1;
+    readonly catalog: ScopedPerformanceCapabilityCatalog;
     readonly unitKey: string;
   }, options: AiProseLlmCompletionOptions = {}): Promise<AiProseLlmResult<SemanticScenePatchV1>> {
     return this.execute(

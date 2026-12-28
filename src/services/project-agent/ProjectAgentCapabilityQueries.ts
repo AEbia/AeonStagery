@@ -63,10 +63,10 @@ export function normalizeCapabilityQuery(input: { text?: string; offset?: number
 
 /** Preserve exact keys; oversized entries fail explicitly instead of creating a stuck cursor. */
 export function takeCapabilityPage<T>(
-  entries: readonly T[], query: { offset: number; limit: number; capped: boolean },
+  entries: readonly T[], query: { offset: number; limit: number; capped: boolean; reservedBytes?: number },
 ): { ok: true; entries: T[]; page: AgentPaginationMeta } | { ok: false; error: AgentToolError } {
   const selected: T[] = [];
-  let usedBytes = 512; // Page envelope, counts and duplicated outer pagination metadata.
+  let usedBytes = Math.max(512, query.reservedBytes ?? 512); // Page envelope, counts and duplicated outer pagination metadata.
   const requested = entries.slice(query.offset, query.offset + query.limit);
   for (const entry of requested) {
     const bytes = new TextEncoder().encode(JSON.stringify(entry)).byteLength + 1;

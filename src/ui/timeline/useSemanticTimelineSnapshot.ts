@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type { CompiledScene, CurrentSceneDocument } from '../../api/types/semantic-scene';
+import { PerformanceSceneContext } from '../../services/live2d/PerformanceSceneContext';
 import { useDocumentStore } from '../context/AppContext';
 import type { ReadonlyDocumentStore } from '../store/DocumentStore';
 import { buildSemanticTimelineReadModel, type SemanticTimelineReadModelItem } from './semanticTimelineReadModel';
@@ -8,6 +9,7 @@ import type { TimelineAction } from './semanticTimelineTypes';
 export interface SemanticTimelineSnapshot {
   readonly document: CurrentSceneDocument | null;
   readonly compiled: CompiledScene | null;
+  readonly performanceContext: PerformanceSceneContext | null;
   readonly items: SemanticTimelineReadModelItem[];
   readonly actions: TimelineAction[];
   readonly itemById: ReadonlyMap<string, SemanticTimelineReadModelItem>;
@@ -30,6 +32,7 @@ export function readSemanticTimelineSnapshot(
   return {
     document,
     compiled,
+    performanceContext: document ? new PerformanceSceneContext(document) : null,
     items,
     actions: items.map((item) => item.displayAction),
     itemById: new Map(items.map((item) => [item.id, item])),

@@ -26,6 +26,7 @@ import {
   DEFAULT_DIALOGUE_DURATION_SECONDS,
   normalizeManualDialogueDuration,
 } from '../services/pacing/pacing';
+import { setCubism3NumericExpressionBlendEnabled } from '../engine/live2d/cubism3ExpressionBlend';
 
 export { DEFAULT_DIALOGUE_DURATION_SECONDS_RANGE } from '../services/pacing/pacing';
 
@@ -66,6 +67,7 @@ export interface AppSettings {
   readAnnouncementIds?: string[];
   autoShowChangelogOnUpdate?: boolean;
   showLive2DRuntimeSetupOnStartup: boolean;
+  autoConvertUnityExpressionBlend: boolean;
   preBakeEnabled: boolean;
   bakePrecision: number;
   preBakeHotRadius: number;
@@ -139,6 +141,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   readAnnouncementIds: [],
   autoShowChangelogOnUpdate: true,
   showLive2DRuntimeSetupOnStartup: true,
+  autoConvertUnityExpressionBlend: true,
   preBakeEnabled: true,
   bakePrecision: 0.1,
   preBakeHotRadius: 5,
@@ -357,6 +360,9 @@ class SettingsManager {
           showLive2DRuntimeSetupOnStartup: typeof restSettings.showLive2DRuntimeSetupOnStartup === 'boolean'
             ? restSettings.showLive2DRuntimeSetupOnStartup
             : DEFAULT_SETTINGS.showLive2DRuntimeSetupOnStartup,
+          autoConvertUnityExpressionBlend: typeof restSettings.autoConvertUnityExpressionBlend === 'boolean'
+            ? restSettings.autoConvertUnityExpressionBlend
+            : DEFAULT_SETTINGS.autoConvertUnityExpressionBlend,
         };
         this.save();
       }
@@ -380,6 +386,10 @@ class SettingsManager {
   }
 
   private apply<K extends keyof AppSettings>(key: K, value: AppSettings[K]) {
+    if (key === 'autoConvertUnityExpressionBlend') {
+      setCubism3NumericExpressionBlendEnabled(value !== false);
+      return;
+    }
     if (typeof document === 'undefined') return;
     switch (key) {
       case 'lowPerformance':
@@ -405,6 +415,8 @@ class SettingsManager {
 
   private normalizeValue<K extends keyof AppSettings>(key: K, value: AppSettings[K]): AppSettings[K] {
     switch (key) {
+      case 'autoConvertUnityExpressionBlend':
+        return (value !== false) as AppSettings[K];
       case 'dialogueEntranceAnimation':
         return (value === true) as AppSettings[K];
       case 'dialogueTextSpeed':

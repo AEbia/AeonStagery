@@ -95,6 +95,13 @@ function makeRecentProjects(count: number) {
 }
 
 describe('ProjectHome collaboration entry', () => {
+  it('opens the Live2D performance workbench from the command rail when callback is provided', () => {
+    const onOpenPerformanceWorkbench = vi.fn();
+    renderHome({ onOpenPerformanceWorkbench });
+    fireEvent.click(screen.getByRole('button', { name: 'Live2D 动作' }));
+    expect(onOpenPerformanceWorkbench).toHaveBeenCalledOnce();
+  });
+
   it('validates and submits project resolution and fps during creation', async () => {
     const props = renderHome();
     fireEvent.click(screen.getByRole('button', { name: /^新建项目$/ }));

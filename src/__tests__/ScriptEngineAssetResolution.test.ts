@@ -6,6 +6,7 @@ import gsap from 'gsap';
 const live2DMocks = vi.hoisted(() => ({
   setScriptEngine: vi.fn(),
   preloadModel: vi.fn(async () => {}),
+  preparePerformanceResources: vi.fn(async () => {}),
   clear: vi.fn(),
   reconcileRimLights: vi.fn(),
 }));

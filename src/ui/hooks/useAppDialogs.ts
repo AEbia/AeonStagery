@@ -7,12 +7,33 @@ import { defaultChangelogService } from '../../services/announcements/ChangelogS
 import { detectLive2DRuntimeStatus } from '../../services/live2d/live2dRuntimeDetection';
 import type { Live2DRuntimeStatusReport } from '../../api/types/live2dRuntime';
 
+export interface PerformanceWorkbenchContext {
+  characterId?: string;
+  characterName?: string;
+  modelPath?: string;
+  kind?: 'motion' | 'expression';
+  key?: string;
+}
+
+function parsePerformanceWorkbenchContext(payload: unknown): PerformanceWorkbenchContext | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const raw = payload as Record<string, unknown>;
+  const context: PerformanceWorkbenchContext = {};
+  if (typeof raw.characterId === 'string' && raw.characterId.trim()) context.characterId = raw.characterId;
+  if (typeof raw.characterName === 'string' && raw.characterName.trim()) context.characterName = raw.characterName;
+  if (typeof raw.modelPath === 'string' && raw.modelPath.trim()) context.modelPath = raw.modelPath;
+  if (raw.kind === 'motion' || raw.kind === 'expression') context.kind = raw.kind;
+  if (typeof raw.key === 'string' && raw.key.trim()) context.key = raw.key;
+  return Object.keys(context).length > 0 ? context : undefined;
+}
+
 export function useAppDialogs() {
   const { settings } = useSettings();
-  const [isPerformanceProfileEditorDirty, setIsPerformanceProfileEditorDirty] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showWebGalRegenerate, setShowWebGalRegenerate] = useState(false);
   const [showAIWorkbench, setShowAIWorkbench] = useState(false);
+  const [showPerformanceWorkbench, setShowPerformanceWorkbench] = useState(false);
+  const [performanceWorkbenchContext, setPerformanceWorkbenchContext] = useState<PerformanceWorkbenchContext | undefined>(undefined);
   const [showVoiceWorkbench, setShowVoiceWorkbench] = useState(false);
   const [voiceWorkbenchContext, setVoiceWorkbenchContext] = useState<import('../voice/VoiceWorkbench').VoiceWorkbenchContext>({ mode: 'free' });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -54,6 +75,11 @@ export function useAppDialogs() {
       setShowLive2DRuntimeDialog(true);
     });
   }, []);
+
+  useEffect(() => eventBus.on('ui:openPerformanceWorkbench', (payload: unknown) => {
+    setPerformanceWorkbenchContext(parsePerformanceWorkbenchContext(payload));
+    setShowPerformanceWorkbench(true);
+  }), []);
 
   // Auto-prompt changelog on startup after an update
   useEffect(() => {
@@ -99,13 +125,19 @@ export function useAppDialogs() {
 
   useEffect(() => {
     const unsubscribeOpenSettings = eventBus.on('ui:openSettings', (payload: unknown) => {
+      const requestedTab = typeof payload === 'object' && payload && 'tab' in payload
+        ? (payload as { tab?: unknown }).tab
+        : null;
+      // Keep older Inspector and external deep links pointed at the standalone workspace.
+      if (requestedTab === 'live2d-resources') {
+        setPerformanceWorkbenchContext(undefined);
+        setShowPerformanceWorkbench(true);
+        return;
+      }
       if (settingsCloseTimerRef.current !== null) {
         window.clearTimeout(settingsCloseTimerRef.current);
         settingsCloseTimerRef.current = null;
       }
-      const requestedTab = typeof payload === 'object' && payload && 'tab' in payload
-        ? (payload as { tab?: unknown }).tab
-        : null;
       setSettingsInitialTab(
         isSettingsDialogTab(requestedTab) ? requestedTab : 'general',
       );
@@ -123,14 +155,13 @@ export function useAppDialogs() {
 
   const handleCloseSettings = useCallback(() => {
     if (!isSettingsOpen || isSettingsClosing) return;
-    if (isPerformanceProfileEditorDirty && !window.confirm('AI 表演模板有未保存修改。仍要关闭设置并丢弃这些修改吗？')) return;
     setIsSettingsClosing(true);
     settingsCloseTimerRef.current = window.setTimeout(() => {
       setIsSettingsOpen(false);
       setIsSettingsClosing(false);
       settingsCloseTimerRef.current = null;
     }, 220);
-  }, [isPerformanceProfileEditorDirty, isSettingsClosing, isSettingsOpen]);
+  }, [isSettingsClosing, isSettingsOpen]);
 
   const handleRestartApp = useCallback(async () => {
     const confirmed = window.confirm('确认重新启动应用吗？');
@@ -143,9 +174,11 @@ export function useAppDialogs() {
   return {
     showExport, setShowExport, showWebGalRegenerate, setShowWebGalRegenerate,
     showAIWorkbench, setShowAIWorkbench, showVoiceWorkbench, setShowVoiceWorkbench,
+    showPerformanceWorkbench, setShowPerformanceWorkbench,
+    performanceWorkbenchContext, setPerformanceWorkbenchContext,
     voiceWorkbenchContext, isSettingsOpen, isSettingsClosing, settingsInitialTab,
     hasUnreadChangelog, isChangelogOpen, setIsChangelogOpen,
     showLive2DRuntimeDialog, setShowLive2DRuntimeDialog, live2DRuntimeReport,
-    setIsPerformanceProfileEditorDirty, handleCloseSettings, handleRestartApp,
+    handleCloseSettings, handleRestartApp,
   };
 }

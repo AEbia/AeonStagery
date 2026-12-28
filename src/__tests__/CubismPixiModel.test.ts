@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCubismModelFixture } from './helpers/cubismModelFixture';
+import { settingsManager } from '../ui/SettingsStore';
 import { CubismPixiLive2DAdapter } from '../engine/Live2DRuntimeAdapter';
 import { refreshCubismCoreViews } from '../engine/CubismPixiModel';
 import { submitLive2DBakeFrameBatch } from '../engine/live2d/runtime/Live2DRuntimeControlModule';
@@ -108,6 +109,47 @@ describe('Cubism Pixi runtime controls', () => {
       model.unregisterExternalPerformance('wave');
       expect(model.getExternalPerformanceKeys('motion')).toEqual([]);
       expect(await model.startMotion('wave')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('restores original fade-in time on external motions after a per-play fadeInSeconds override', async () => {
+    const { model, motionManager } = createCubismModelFixture();
+    let currentFadeIn = 0.6;
+    const curve = { fadeInTime: 0.4 };
+    const motion = {
+      _motionData: { duration: 2, curves: [curve] },
+      getFadeInTime: () => currentFadeIn,
+      setFadeInTime: vi.fn((value: number) => { currentFadeIn = value; }),
+      setFadeOutTime: vi.fn(),
+      setOffsetTime: vi.fn(),
+      setupMotionQueueEntry: vi.fn(),
+    };
+    motionManager.createMotion = vi.fn(() => motion);
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    })));
+    const entries: unknown[] = [];
+    motionManager.queueManager = {
+      startMotion: vi.fn(() => { entries.push({ _motion: motion }); return 1; }),
+      getCubismMotionQueueEntries: () => entries,
+      stopAllMotions: vi.fn(),
+    };
+
+    try {
+      await model.registerExternalMotion('wave', {
+        source: 'wave.motion3.json', runtimeUri: 'asset://wave.motion3.json',
+      }, { fadeIn: 0.6 });
+      expect(await model.startMotion('wave', 0, 3, 0, 0.15)).toBe(true);
+      expect(currentFadeIn).toBe(0.15);
+      expect(curve.fadeInTime).toBe(-1);
+
+      expect(await model.startMotion('wave', 0, 3, 0, undefined)).toBe(true);
+      expect(currentFadeIn).toBe(0.6);
+      expect(curve.fadeInTime).toBe(0.4);
     } finally {
       vi.unstubAllGlobals();
       vi.restoreAllMocks();
@@ -372,5 +414,91 @@ describe('Cubism Pixi runtime controls', () => {
       expect((raw as any).drawables.vertexPositions[0].buffer).toBe(grown);
       expect(raw.renderOrders.buffer).toBe(grown);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('normalizes Unity numeric expression blend enums for both native and external expressions', async () => {
+    const nativeCreate = vi.fn((data: ArrayBuffer) => ({
+      getFadeInTime: () => 0,
+      setupMotionQueueEntry: vi.fn(),
+      parsed: JSON.parse(new TextDecoder().decode(new Uint8Array(data))),
+    }));
+    const { model, expressionManager } = createCubismModelFixture(undefined, [], {
+      stopAllExpressions: vi.fn(),
+      resetExpression: vi.fn(),
+      getExpressionIndex: (key: string) => key === 'smile' ? 0 : -1,
+      loadExpression: vi.fn(async () => ({})),
+      setExpression: vi.fn(async () => true),
+      createExpression: nativeCreate,
+      queueManager: { getCubismMotionQueueEntries: () => [] },
+    });
+
+    const unityPayload = new TextEncoder().encode(JSON.stringify({
+      Type: 'Live2D Expression',
+      Parameters: [
+        { Id: 'ParamAngleX', Value: 10, Blend: 0 },
+        { Id: 'ParamEyeLSmile', Value: 1, Blend: 1 },
+        { Id: 'ParamEyeLOpen', Value: 0, Blend: 2 },
+      ],
+    })).buffer;
+    const nativeResult = expressionManager.createExpression(unityPayload, { Name: 'smile', File: 'smile.exp3.json' });
+    expect(nativeResult.parsed.Parameters.map((item: { Blend: unknown }) => item.Blend)).toEqual(['Overwrite', 'Add', 'Multiply']);
+
+    const standardPayload = new TextEncoder().encode(JSON.stringify({
+      Type: 'Live2D Expression',
+      Parameters: [{ Id: 'ParamEyeLOpen', Value: 0, Blend: 'Multiply' }],
+    })).buffer;
+    expressionManager.createExpression(standardPayload, { Name: 'standard', File: 'standard.exp3.json' });
+    expect(nativeCreate.mock.calls[1][0]).toBe(standardPayload);
+
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => unityPayload })));
+    try {
+      const externalResult = await model.registerExternalExpression('external-smile', {
+        source: 'smile.exp3.json', runtimeUri: 'asset://smile.exp3.json',
+      });
+      expect(externalResult.status).toBe('compatible');
+      const externalPassed = nativeCreate.mock.calls[2][0];
+      expect(JSON.parse(new TextDecoder().decode(new Uint8Array(externalPassed))).Parameters.map((item: { Blend: unknown }) => item.Blend))
+        .toEqual(['Overwrite', 'Add', 'Multiply']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const fallbackCreate = vi.fn((data: ArrayBuffer) => ({
+      getFadeInTime: () => 0,
+      setupMotionQueueEntry: vi.fn(),
+      parsed: JSON.parse(new TextDecoder().decode(new Uint8Array(data))),
+    }));
+    const fallbackFixture = createCubismModelFixture(undefined, [], {
+      stopAllExpressions: vi.fn(),
+      resetExpression: vi.fn(),
+      getExpressionIndex: () => -1,
+      loadExpression: vi.fn(async () => undefined),
+      setExpression: vi.fn(async () => false),
+      createExpression: () => undefined,
+      queueManager: { getCubismMotionQueueEntries: () => [] },
+    }, {
+      Live2DCubismFramework: { CubismExpressionMotion: { create: fallbackCreate } },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => unityPayload })));
+    try {
+      const fallbackResult = await fallbackFixture.model.registerExternalExpression('fallback-smile', {
+        source: 'smile.exp3.json', runtimeUri: 'asset://smile.exp3.json',
+      });
+      expect(fallbackResult.status).toBe('compatible');
+      expect(fallbackCreate.mock.calls[0][0]).toBeInstanceOf(ArrayBuffer);
+      expect(JSON.parse(new TextDecoder().decode(new Uint8Array(fallbackCreate.mock.calls[0][0]))).Parameters.map((item: { Blend: unknown }) => item.Blend))
+        .toEqual(['Overwrite', 'Add', 'Multiply']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    settingsManager.set('autoConvertUnityExpressionBlend', false);
+    try {
+      const disabledResult = expressionManager.createExpression(unityPayload, { Name: 'smile', File: 'smile.exp3.json' });
+      expect(disabledResult.parsed.Parameters.map((item: { Blend: unknown }) => item.Blend)).toEqual([0, 1, 2]);
+      expect(nativeCreate.mock.calls.at(-1)?.[0]).toBe(unityPayload);
+    } finally {
+      settingsManager.set('autoConvertUnityExpressionBlend', true);
+    }
   });
 });

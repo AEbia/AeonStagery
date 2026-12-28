@@ -301,6 +301,8 @@ class ScriptEngine {
     }
     try {
       if (loadVersion !== this.sceneLoadVersion) return;
+      await live2DManager.preparePerformanceResources(scene.live2dPerformances ?? [], scene.live2dMotionSelections ?? []);
+      if (loadVersion !== this.sceneLoadVersion) return;
       await this.loadRuntimeScene(preparedSceneToRuntimeTimelineScene(scene), scene, loadVersion, seekRequestVersion);
       if (loadVersion === this.sceneLoadVersion) this.loadedStageSize = stageSize;
     } catch (error) {
@@ -930,9 +932,11 @@ class ScriptEngine {
           if (!desired) {
             live2DManager.removeCharacter(id);
           } else {
-            // Character consistency check: reload if the model path changed
+            // Stable references can share a runtime URL but bind different owners.
             const currentEntry = live2DManager.getCharacterInfo(id);
-            if (currentEntry && currentEntry.modelPath !== resolvedModelPaths.get(id)) {
+            const sourceModel = typeof desired.config.sourceModel === 'string' ? desired.config.sourceModel : desired.model;
+            if (currentEntry && (currentEntry.modelPath !== resolvedModelPaths.get(id)
+              || (currentEntry.sourceModel ?? currentEntry.modelPath) !== sourceModel)) {
               live2DManager.removeCharacter(id);
             }
           }
@@ -952,7 +956,8 @@ class ScriptEngine {
             if (charState.z !== undefined) proxy.z = charState.z;
           }
           if (!live2DManager.hasCharacter(id)) {
-            addPromises.push(live2DManager.addCharacter(id, resolvedModelPaths.get(id)!, charState.config));
+            addPromises.push(live2DManager.addCharacter(id, resolvedModelPaths.get(id)!, charState.config,
+              typeof charState.config.sourceModel === 'string' ? charState.config.sourceModel : charState.model));
           }
         }
 

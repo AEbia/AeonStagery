@@ -19,17 +19,14 @@ import {
   projectFormalSceneStoryText,
   projectPerformanceLineView,
 } from './SceneLineProjection';
-import {
-  buildPerformanceCapabilityCatalog,
-  type PerformanceProfileProvider,
-} from './performance';
+import { buildScopedPerformanceCapabilities, type ScopedPerformanceCapabilityCatalog } from './ScopedPerformanceCapabilities';
 import {
   buildCinematicCapabilityCatalog,
   type CinematicCapabilityPort,
 } from './CinematicCapabilityCatalog';
-import type { ModelCapabilityPort } from './EnhancementProcessorRunner';
+import type { EnhancementModelCapabilityPort } from './ModelCapabilityPort';
 
-export const PERFORMANCE_PROCESSOR_VERSION = 'performance-processor/v2' as const;
+export const PERFORMANCE_PROCESSOR_VERSION = 'performance-processor/v3' as const;
 export const CINEMATIC_PROCESSOR_VERSION = 'cinematic-processor/v2' as const;
 
 /**
@@ -127,7 +124,7 @@ export function scopeUnitLineViewFilter(input: {
   return included;
 }
 
-export const DEFAULT_MODEL_CAPABILITIES: ModelCapabilityPort = {
+export const DEFAULT_MODEL_CAPABILITIES: EnhancementModelCapabilityPort = {
   motionsForCharacter: () => [],
   expressionsForCharacter: () => [],
   hasModelConfigured: () => false,
@@ -192,56 +189,24 @@ export function resolveEnhancementUnitScope(input: {
 }
 
 /**
- * Performance capability catalog for one unit from the document character
- * directory, intersected with the configured model capability port. Shared by
- * the runner (prompt + fingerprint) and the restore replay (fingerprint).
- */
-export function buildPerformanceCapabilityCatalogForDocument(input: {
-  readonly document: CurrentSceneDocument;
-  readonly modelCapabilities?: ModelCapabilityPort;
-  readonly profileProvider?: PerformanceProfileProvider | null;
-}) {
-  const capabilities = input.modelCapabilities ?? DEFAULT_MODEL_CAPABILITIES;
-  const characters = (input.document.meta.characters ?? []).map((character) => {
-    const hasModel = capabilities.hasModelConfigured(character.id);
-    return {
-      identity: {
-        id: character.id,
-        name: character.name,
-      },
-      motions: hasModel ? capabilities.motionsForCharacter(character.id) : [],
-      expressions: hasModel ? capabilities.expressionsForCharacter(character.id) : [],
-      fieldLevelDegrade: !hasModel,
-    };
-  });
-  const lookAtTargets = characters.map((entry) => entry.identity.id);
-  return buildPerformanceCapabilityCatalog({
-    characters,
-    lookAtTargets,
-    reactionTargets: lookAtTargets,
-    provider: input.profileProvider,
-  });
-}
-
-/**
- * Pure recomputation of the unit input fingerprint from the same inputs the
+ * Fresh recomputation of the unit input fingerprint from the same inputs the
  * processor runner used at run time (single source of truth: the runner stores
  * exactly what this function returns, and restore replay recomputes it).
  */
-export function buildEnhancementUnitInputFingerprint(input: {
+export async function buildEnhancementUnitInputFingerprint(input: {
   readonly document: CurrentSceneDocument;
   readonly stage: EnhancementStageKind;
   readonly unit: TechnicalSplitUnitV1;
   readonly unitIndex: number;
   readonly totalUnits: number;
-  readonly modelCapabilities?: ModelCapabilityPort;
-  readonly profileProvider?: PerformanceProfileProvider | null;
+  readonly modelCapabilities?: EnhancementModelCapabilityPort;
+  readonly performanceCatalog?: ScopedPerformanceCapabilityCatalog;
   readonly cinematicCapabilities?: CinematicCapabilityPort;
   readonly rescopeByTime?: boolean;
   readonly originalGroups?: readonly FormalStatementGroupV1[];
   /** Read-only context budget for the unit line view. Defaults to DEFAULT_LINE_VIEW_CONTEXT_CHARS. */
   readonly maxLineViewContextChars?: number;
-}): string {
+}): Promise<string> {
   const scope = resolveEnhancementUnitScope({
     document: input.document,
     groups: buildFormalStatementGroups(input.document),
@@ -270,10 +235,10 @@ export function buildEnhancementUnitInputFingerprint(input: {
       lineFilter,
     });
   const catalog = input.stage === 'performance'
-    ? buildPerformanceCapabilityCatalogForDocument({
+    ? input.performanceCatalog ?? await buildScopedPerformanceCapabilities({
       document: input.document,
-      modelCapabilities: input.modelCapabilities,
-      profileProvider: input.profileProvider,
+      scope,
+      modelCapabilities: input.modelCapabilities ?? DEFAULT_MODEL_CAPABILITIES,
     })
     : buildCinematicCapabilityCatalog({
       document: input.document,

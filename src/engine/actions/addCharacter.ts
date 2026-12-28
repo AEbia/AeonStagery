@@ -81,7 +81,7 @@ export function scheduleAddCharacter(ctx: SchedulerContext, action: RuntimeActio
     await live2DManager.addCharacter(params.id, nextModelPath, {
       position: params.position, scale: params.scale, rotation: params.rotation,
       opacity: initialOpacity, flipX: params.flipX, zIndex: params.zIndex,
-    }, getFrame && (() => ctx.getSeekVersion?.() === seekVersion && applyEntranceState(ctx, params)));
+    }, typeof params.sourceModel === 'string' ? params.sourceModel : modelPath, getFrame && (() => ctx.getSeekVersion?.() === seekVersion && applyEntranceState(ctx, params)));
 
     if (proxy && !getFrame) {
       live2DManager.applyProxyTransform(params.id, proxy);

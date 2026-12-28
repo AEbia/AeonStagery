@@ -100,6 +100,22 @@ function buildFullFixtureCatalog(): PerformanceCapabilityCatalogV1 {
 }
 
 describe('ProjectAgent performance catalog projection', () => {
+  it('strips technical fields from v2 resources before prompt injection', () => {
+    const metadata = { durationSeconds: 2, parameterIds: ['ParamAngleX'], fadeInSeconds: 0.5 };
+    const motion = { key: 'wave', model: 'model.json', description: 'Wave', metadata,
+      durationSeconds: 2, parameterIds: ['ParamAngleX'], declarations: [{ metadata }],
+      value: { kind: 'resource' as const, key: 'wave', durationSeconds: 2, fadeInSeconds: 0.5 } };
+    const external = { kind: 'motion' as const, key: 'external.motion3.json', source: 'externalFile' as const,
+      status: 'discovered' as const, applicationStatus: 'unsupported' as const, metadata };
+    const catalog = { version: 2 as const, characters: [{ characterId: 'hero', name: 'Hero', fieldLevelDegrade: false,
+      motions: [motion], expressions: [{ key: 'smile', metadata }] }], externalFiles: [external],
+      lookAtTargets: ['hero'], reactionTargets: ['hero'], diagnostics: [] };
+    const json = serializePerformanceCapabilityCatalogForAgent(catalog);
+    expect(json).not.toMatch(/metadata|durationSeconds|parameterIds|fadeInSeconds|declarations|ParamAngleX/);
+    expect(JSON.parse(json).characters[0].motions[0]).toEqual({ key: 'wave', model: 'model.json', description: 'Wave', value: { kind: 'resource', key: 'wave' } });
+    expect(motion.metadata).toEqual(metadata);
+  });
+
   it('summarizes huge model catalogs without a profile instead of injecting every key', () => {
     const catalog: PerformanceCapabilityCatalogV1 = { ...CATALOG, characters: [{
       characterId: 'anon', name: '爱音', fieldLevelDegrade: false,
@@ -140,6 +156,80 @@ describe('ProjectAgent performance catalog projection', () => {
     }] });
   });
 
+  it('groups package keys by pkg@owner: and pkg@ prefixes in truncated summaries and preserves lightweight provenance', () => {
+    const serialized = serializePerformanceCapabilityCatalogForAgent({
+      version: 2,
+      lookAtTargets: ['anon'],
+      reactionTargets: ['anon'],
+      diagnostics: [],
+      characters: [{
+        characterId: 'anon',
+        name: 'Anon',
+        fieldLevelDegrade: false,
+        motions: [
+          ...Array.from({ length: 200 }, (_, i) => ({
+            key: `daily@mygo/anon:mtn_${i}`,
+            source: 'package' as const,
+            owner: 'mygo/anon',
+            packageName: '日常动作包',
+            description: '动作说明',
+          })),
+          ...Array.from({ length: 80 }, (_, i) => ({
+            key: `daily@clap_${i}`,
+            source: 'package' as const,
+            packageName: '日常动作包',
+          })),
+          { key: 'soyo:bow', source: 'package' as const, owner: 'soyo' },
+          { key: 'mygo/anon/native_idle', source: 'native' as const },
+          { key: 'bare_wave', source: 'package' as const },
+        ],
+        expressions: [
+          { key: 'daily@mygo/anon:smile', source: 'package' as const, owner: 'mygo/anon', packageName: '日常动作包' },
+        ],
+      }],
+    });
+    expect(JSON.parse(serialized)).toMatchObject({
+      truncated: true,
+      characters: [{
+        characterId: 'anon',
+        namespaces: [
+          { prefix: '', motionCount: 1, expressionCount: 0 },
+          { prefix: 'daily@', motionCount: 80, expressionCount: 0 },
+          { prefix: 'daily@mygo/anon:', motionCount: 200, expressionCount: 1 },
+          { prefix: 'mygo/anon/', motionCount: 1, expressionCount: 0 },
+          { prefix: 'soyo:', motionCount: 1, expressionCount: 0 },
+        ],
+      }],
+    });
+
+    const compact = projectPerformanceCapabilityCatalogForAgent({
+      version: 2,
+      lookAtTargets: ['anon'],
+      reactionTargets: ['anon'],
+      diagnostics: [],
+      characters: [{
+        characterId: 'anon',
+        name: 'Anon',
+        fieldLevelDegrade: false,
+        motions: [{
+          key: 'daily@anon:wave',
+          description: '挥手',
+          source: 'package',
+          owner: 'anon',
+          packageName: '日常动作包',
+        }],
+        expressions: [],
+      }],
+    });
+    expect(compact.characters[0]?.motions[0]).toEqual({
+      key: 'daily@anon:wave',
+      description: '挥手',
+      source: 'package',
+      owner: 'anon',
+      packageName: '日常动作包',
+    });
+  });
+
   it('keeps namespace summaries under the fixed byte limit and reports omitted namespaces', () => {
     const serialized = serializePerformanceCapabilityCatalogForAgent({ ...CATALOG, diagnostics: [], characters: [{
       characterId: 'anon', name: 'Anon', fieldLevelDegrade: false,
@@ -152,7 +242,7 @@ describe('ProjectAgent performance catalog projection', () => {
     const projection = projectPerformanceCapabilityCatalogForAgent(CATALOG);
 
     expect(projection).toEqual({
-      version: 1,
+      version: 2,
       characters: [{
         characterId: 'char-a',
         name: 'CharA',

@@ -27,7 +27,7 @@ import {
   type DialogueCompanionFamily,
 } from '../dialogueCompanionModel';
 import { CompanionPerformancePickers } from './CompanionPerformancePickers';
-import type { TimelineAction } from '../../semanticTimelineTypes';
+import type { PerformanceSceneContext } from '../../../../services/live2d/PerformanceSceneContext';
 import { asRecord } from '../asRecord';
 import {
   getVisualStyleOverrideConfig,
@@ -44,7 +44,7 @@ type CharacterMeta = NonNullable<TimelineScene['meta']['characters']>[number];
 export interface DialogueCompanionPanelProps {
   semanticItem: SemanticTimelineReadModelItem | undefined;
   sceneData: TimelineScene;
-  timelineActions: TimelineAction[];
+  performanceContext: PerformanceSceneContext | null;
   semanticTimelineItems: Array<{ statementId: string; companionId?: string; displayAction: { _id?: string } }>;
   dialogueSpeakerCharacter: CharacterMeta | undefined;
   semanticAuthoring: SemanticAuthoringApplicationService | undefined;
@@ -55,7 +55,7 @@ export interface DialogueCompanionPanelProps {
 
 export function DialogueCompanionPanel(props: DialogueCompanionPanelProps) {
   const {
-    semanticItem, sceneData, timelineActions, semanticTimelineItems, dialogueSpeakerCharacter, semanticAuthoring,
+    semanticItem, sceneData, performanceContext, semanticTimelineItems, dialogueSpeakerCharacter, semanticAuthoring,
     setSelectedIds, visualTargetOptions, characterVisualTargetOptions,
   } = props;
 
@@ -370,10 +370,9 @@ export function DialogueCompanionPanel(props: DialogueCompanionPanelProps) {
           {companion.type === 'characterPerformance' && (
             <CompanionPerformancePickers
               companion={companion}
-              speakerId={parent.params.speakerId}
-              atTime={semanticItem.time + (companion.anchor === 'end' ? semanticItem.durationSeconds : 0) + companion.offset}
+              parentStatementId={parent.id}
+              context={performanceContext}
               sceneData={sceneData}
-              timelineActions={timelineActions}
               onChange={(key, value) => updateCompanionParam(companion, key, value)}
             />
           )}

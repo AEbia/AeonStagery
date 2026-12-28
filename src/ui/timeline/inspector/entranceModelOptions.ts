@@ -1,26 +1,5 @@
-// Character entrance model options: resolve the active .model3/.moc path and build the picker options.
-import type { TimelineAction, TimelineScene } from '../semanticTimelineTypes';
-
-export function resolveActiveModelPath(
-  sceneData: TimelineScene,
-  timelineActions: readonly TimelineAction[],
-  charId: string,
-  atTime: number,
-): string | undefined {
-  let modelPath: string | undefined;
-  for (const item of timelineActions) {
-    if ((item.time ?? 0) > atTime) break;
-    // Authoring can retain only the semantic projection when compilation is
-    // unavailable. Its entrance still supplies the active model for pickers.
-    const isEntrance = item.action === 'addCharacter'
-      || (item.action === 'characterPresence' && item.params.mode === 'enter');
-    if (!isEntrance || item.params.id !== charId) continue;
-    if (typeof item.params.model === 'string' && item.params.model) {
-      modelPath = item.params.model;
-    }
-  }
-  return modelPath ?? sceneData.meta.characters?.find((character) => character.id === charId)?.model;
-}
+// Character entrance model picker options.
+import type { TimelineScene } from '../semanticTimelineTypes';
 
 export function buildCharacterEntranceModelOptions(
   character: NonNullable<TimelineScene['meta']['characters']>[number],

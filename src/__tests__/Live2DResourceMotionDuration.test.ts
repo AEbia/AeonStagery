@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SCENE_SCHEMA_VERSION, type CurrentSceneDocument } from '../api/types/semantic-scene';
+import { SCENE_SCHEMA_VERSION, type CharacterMotionOutput, type CurrentSceneDocument } from '../api/types/semantic-scene';
 import type { IFileAccess } from '../services/io/IFileAccess';
 import { materializeResourceMotionDurations, parseResourceMotionDuration } from '../services/io/Live2DResourceMotionDuration';
 import { SemanticScenePipeline, sceneDocumentCodec } from '../services/semantic-scene';
@@ -94,6 +94,55 @@ describe('Live2D resource motion extent', () => {
     document.statements.unshift({ id: 'enter', time: 2, type: 'characterPresence', params: { mode: 'enter', id: 'alice', model: 'figure/other.model3.json' } });
     const bundle = await pipeline.processDocument(document);
     expect(bundle.prepared.durationSeconds).toBe(10);
+  });
+
+  it('materializes different durations for roots and companions on either side of same-time entrances', async () => {
+    const { pipeline, document, files } = fixture();
+    files.set('/project/figure/other.model3.json', JSON.stringify({ FileReferences: { Motions: { wave: [{ File: 'other.motion3.json' }] } } }));
+    files.set('/project/figure/other.motion3.json', JSON.stringify({ Meta: { Duration: 4 } }));
+    const original = document.statements[0];
+    document.statements = [
+      original,
+      { id: 'line', time: 6, type: 'dialogue', params: { speakerId: 'alice', text: 'Hello', durationSeconds: 2 }, companions: [
+        { id: 'before', type: 'characterPerformance', anchor: 'end', offset: -2,
+          params: { target: '$speaker', motion: { kind: 'resource', key: 'wave' } } },
+      ] },
+      { id: 'enter', time: 6, type: 'characterPresence', params: { mode: 'enter', id: 'alice', model: 'figure/other.model3.json' } },
+      { id: 'line-after', time: 6, type: 'dialogue', params: { speakerId: 'alice', text: 'After', durationSeconds: 2 }, companions: [
+        { id: 'after', type: 'characterPerformance', anchor: 'start', offset: 0,
+          params: { target: '$speaker', motion: { kind: 'resource', key: 'wave' } } },
+      ] },
+      { id: 'reset', time: 6, type: 'characterPresence', params: { mode: 'enter', id: 'alice' } },
+      { ...original, id: 'last' },
+    ];
+    const bundle = await pipeline.processDocument(document);
+    expect(bundle.compiled.actions.filter((action) => action.action === 'playMotion')
+      .map((action) => [action.source.companionId ?? action.source.statementId, action.time, (action.params.motion as CharacterMotionOutput).durationSeconds]))
+      .toEqual([['wave', 6, 2.5], ['before', 6, 2.5], ['after', 6, 4], ['last', 6, 2.5]]);
+    expect(bundle.prepared.durationSeconds).toBe(10);
+  });
+
+  it('recomputes resource durations after moving an action and adjusting a companion across an entrance', async () => {
+    const { pipeline, document, files } = fixture();
+    files.set('/project/figure/other.model3.json', JSON.stringify({ FileReferences: { Motions: { wave: [{ File: 'other.motion3.json' }] } } }));
+    files.set('/project/figure/other.motion3.json', JSON.stringify({ Meta: { Duration: 4 } }));
+    document.statements[0].time = 2;
+    document.statements.push(
+      { id: 'enter', time: 4, type: 'characterPresence', params: { mode: 'enter', id: 'alice', model: 'figure/other.model3.json' } },
+      { id: 'line', time: 1, type: 'dialogue', params: { speakerId: 'alice', text: 'Hello', durationSeconds: 2 }, companions: [
+        { id: 'attached', type: 'characterPerformance', anchor: 'end', offset: 0,
+          params: { target: '$speaker', motion: { kind: 'resource', key: 'wave' } } },
+      ] },
+    );
+    const initial = await pipeline.processDocument(document);
+    expect(initial.prepared.durationSeconds).toBe(5.5);
+    const moved = structuredClone(initial.source);
+    moved.statements[0].time = 5;
+    moved.statements[2].companions![0].offset = 2;
+    const bundle = await pipeline.processDocument(moved);
+    expect(bundle.compiled.actions.filter((action) => action.action === 'playMotion')
+      .map((action) => [action.time, (action.params.motion as CharacterMotionOutput).durationSeconds])).toEqual([[5, 4], [5, 4]]);
+    expect(bundle.prepared.durationSeconds).toBe(9);
   });
 
   it.each([undefined, 'figure/alice.model3.json'])('uses the compiled entrance model (%s) even when a different variant name is present', async (model) => {

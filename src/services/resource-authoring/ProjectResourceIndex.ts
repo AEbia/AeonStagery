@@ -1,6 +1,7 @@
 import type { ProjectState, ProjectAssetRoots } from '../../api/types/project';
 import type { IFileAccess } from '../io/IFileAccess';
 import { ResourceIndex } from './ResourceIndex';
+import { performanceFileKind } from './PerformanceFileKinds';
 import { listResourceFiles } from './ResourceFileScanner';
 import type { ResourceKind } from './ResourceAuthoringTypes';
 import { isLive2DModelEntryPath } from '../collaboration/assets/Live2DModelEntry';
@@ -51,6 +52,8 @@ async function addProjectModels(index: ResourceIndex, project: ProjectState, fil
   const rootName = project.metadata.assetRoots.figure;
   const absoluteRoot = await fileAccess.join(project.rootPath, rootName);
   for (const relative of await listResourceFiles(fileAccess, absoluteRoot)) {
+    const performance = performanceFileKind(relative);
+    if (performance) index.add({ key: performance, namespace: 'project', portablePath: `${rootName}/${relative}`, source: 'convention' });
     if (!isLive2DModelEntryPath(relative)) continue;
     const parts = relative.split('/');
     const modelsIndex = parts.lastIndexOf('models');

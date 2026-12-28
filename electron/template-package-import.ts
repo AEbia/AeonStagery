@@ -368,7 +368,10 @@ async function validateDirectTemplateAssetReferences(
     if (preset.model) references.add(preset.model);
     for (const variant of preset.variants ?? []) references.add(variant.model);
   }
-  collectAssetsDirectoryReferences(manifest, references);
+  // Exact annotation references describe resources owned elsewhere; profile-only
+  // packages deliberately carry no corresponding model/motion files.
+  const { performanceAnnotations: _annotations, ...bundledContent } = manifest;
+  collectAssetsDirectoryReferences(bundledContent, references);
 
   for (const reference of references) {
     const portablePath = reference.replace(/\\/g, '/');

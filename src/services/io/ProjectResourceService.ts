@@ -711,6 +711,22 @@ export class ProjectResourceService {
     this.invalidateReadResolution(relativePath);
   }
 
+  /** Discovery visits the same mount tiers as reads; each file is still resolved by resolveForRead. */
+  async getLibraryMountDiscoveryRoots(): Promise<readonly ExternalLibraryMount[]> {
+    const project = this.getCurrentProject();
+    if (!project) return [];
+    const result: ExternalLibraryMount[] = [];
+    for (const mount of project.metadata.embeddedLibraryMounts ?? []) {
+      result.push({ id: mount.id, path: await this.resolver.resolveAbsolute(project.rootPath, this.normalizeEmbeddedMountPath(mount.path)) });
+    }
+    const bindings = this.getProjectExternalLibraryBindings()[project.metadata.projectId] ?? {};
+    for (const [id, path] of Object.entries(bindings)) result.push({ id, path });
+    for (const mount of this.getExternalLibraryMounts()) {
+      if (!bindings[mount.id]) result.push({ ...mount });
+    }
+    return result;
+  }
+
   private getReadableRoots(project: ProjectState, _relativePath: string): string[] {
     const externalRoots = this.getExternalLibraryMounts().map((mount) => mount.path);
     const roots = [project.rootPath, ...externalRoots];

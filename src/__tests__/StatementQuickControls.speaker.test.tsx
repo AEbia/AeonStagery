@@ -1,21 +1,34 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SCENE_SCHEMA_VERSION, type CurrentSceneDocument } from '../api/types/semantic-scene';
 import { sceneStatementCompiler } from '../services/semantic-scene';
+import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
 import { StatementQuickControls, type QuickParamPatch } from '../ui/timeline/StatementQuickControls';
 import { buildSemanticTimelineReadModel } from '../ui/timeline/semanticTimelineReadModel';
 
 const adapter = vi.hoisted(() => ({
-  getModelDataFromPath: vi.fn(async () => ({ motions: ['wave'], expressions: ['smile'] })),
+  readModel: vi.fn(async (_path: string) => ({ motions: ['wave'], expressions: ['smile'] })),
   playMotion: vi.fn(),
   stopAllMotions: vi.fn(),
   setExpression: vi.fn(),
 }));
 
+
+const catalogServices = {
+  projectResources: { getCurrentProject: () => ({}), resolveForRead: async (reference: string) => reference },
+  fileAccess: { readFile: async (path: string) => {
+    const data = await adapter.readModel(path);
+    return { path, data: JSON.stringify({ FileReferences: {
+      Motions: Object.fromEntries(data.motions.map(key => [key, []])),
+      Expressions: data.expressions.map(Name => ({ Name })),
+    } }) };
+  } },
+};
+
 vi.mock('../ui/context/AppContext', () => ({
   useCharacterAdapter: () => adapter,
-  useOptionalApp: () => null,
+  useOptionalApp: () => ({ services: catalogServices }),
 }));
 
 function renderPerformance(compiled: boolean) {
@@ -41,7 +54,7 @@ function renderPerformance(compiled: boolean) {
   const onChange = vi.fn<(patch: QuickParamPatch) => void>();
   render(<StatementQuickControls item={item}
     sceneData={{ sceneId: document.sceneId, meta: document.meta, timeline: [] }}
-    timelineActions={items.map((candidate) => candidate.displayAction)}
+    performanceContext={new PerformanceSceneContext(document)}
     disabled={false} onChange={onChange} />);
   return onChange;
 }
@@ -65,18 +78,20 @@ describe('speaker performance quick controls', () => {
     fireEvent.click(screen.getByRole('combobox', { name: '动作名称' }));
     fireEvent.click(await screen.findByRole('button', { name: '预览 wave' }));
     await screen.findByTitle('动作预览模型');
-    expect(adapter.getModelDataFromPath).toHaveBeenCalledWith('figure/alice/winter.model3.json');
+    expect(adapter.readModel).toHaveBeenCalledWith('figure/alice/winter.model3.json');
     expect(adapter.playMotion).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('option', { name: 'wave' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'wave' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
     const motionPatch = onChange.mock.lastCall?.[0];
     if (typeof motionPatch !== 'function') throw new Error('Expected a resource motion patch');
     expect(motionPatch({ target: '$speaker', motion: '' })).toEqual({ motion: { kind: 'resource', key: 'wave' } });
     fireEvent.click(screen.getByRole('combobox', { name: '表情名' }));
-    fireEvent.click(screen.getByRole('button', { name: '预览 smile' }));
+    fireEvent.click(await screen.findByRole('button', { name: '预览 smile' }));
     await screen.findByTitle('表情预览模型');
     expect(adapter.setExpression).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('option', { name: 'smile' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'smile' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
     const expressionPatch = onChange.mock.lastCall?.[0];
     if (typeof expressionPatch !== 'function') throw new Error('Expected an expression patch');
     expect(expressionPatch({ target: '$speaker', motion: '' })).toEqual({ expression: 'smile' });

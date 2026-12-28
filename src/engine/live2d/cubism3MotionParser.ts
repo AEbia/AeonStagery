@@ -15,6 +15,8 @@ const INVERSE_STEPPED = 3;
 export interface Cubism3MotionParserOptions {
   readonly derivedFromKey?: string;
   readonly fps?: number;
+  readonly fadeInSeconds?: number;
+  readonly fadeOutSeconds?: number;
   readonly eyeBlinkParameterIds?: readonly string[];
   readonly lipSyncParameterIds?: readonly string[];
 }
@@ -151,8 +153,8 @@ export function parseCubism3MotionJson(
 
   const duration = finiteNumber(meta.Duration, 'Meta.Duration');
   if (duration <= 0) throw new Error('Motion3 Meta.Duration must be positive');
-  const motionFadeInSeconds = resolveFadeSeconds(meta.FadeInTime, 'Meta.FadeInTime', 0);
-  const fadeOutSeconds = resolveFadeSeconds(meta.FadeOutTime, 'Meta.FadeOutTime', 0);
+  const motionFadeInSeconds = resolveFadeSeconds(options.fadeInSeconds ?? meta.FadeInTime, 'Meta.FadeInTime', 0);
+  const fadeOutSeconds = resolveFadeSeconds(options.fadeOutSeconds ?? meta.FadeOutTime, 'Meta.FadeOutTime', 0);
   const areBeziersRestricted = meta.AreBeziersRestricted === true;
 
   const tracks: CustomMotionTrack[] = [];
@@ -201,8 +203,8 @@ export function parseCubism3MotionJson(
       fadeInSeconds: motionFadeInSeconds,
       derivedFrom: {
         key: options.derivedFromKey ?? 'motion3',
-        ...(meta.FadeInTime !== undefined ? { fadeInSeconds: motionFadeInSeconds } : {}),
-        ...(meta.FadeOutTime !== undefined ? { fadeOutSeconds } : {}),
+        ...(options.fadeInSeconds !== undefined || meta.FadeInTime !== undefined ? { fadeInSeconds: motionFadeInSeconds } : {}),
+        ...(options.fadeOutSeconds !== undefined || meta.FadeOutTime !== undefined ? { fadeOutSeconds } : {}),
       },
       tracks,
     },

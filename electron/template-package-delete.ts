@@ -29,26 +29,23 @@ export async function inspectTemplatePackageForDeletion(
     }
   }
   const isTemplateDirectory = (directory: string) => ['template', 'templates'].includes(path.basename(directory).toLowerCase());
-  if (!isTemplateDirectory(packageRoot) && !isTemplateDirectory(path.dirname(packageRoot))) {
+  const manifest = parseTemplatePackageManifest(JSON.parse(await readFile(path.join(packageRoot, 'manifest.v2.json'), 'utf8')));
+  if (!manifest.performanceResources && !isTemplateDirectory(packageRoot) && !isTemplateDirectory(path.dirname(packageRoot))) {
     throw new Error('只能删除 template 或 templates 目录中的模板包');
   }
-  const manifest = parseTemplatePackageManifest(JSON.parse(await readFile(path.join(packageRoot, 'manifest.v2.json'), 'utf8')));
   if (manifest.template.id !== request.id) {
     throw new Error('模板包已发生变化，请刷新后重试');
   }
-  // Discovery supports a manifest at the template root as well as child packages.
-  // Removing such a root must never silently remove its other packages.
-  for (const entry of await readdir(packageRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const childDirectory = path.join(packageRoot, entry.name);
-    for (const manifestName of ['manifest.v2.json', 'manifest.json']) {
-      try {
-        await lstat(path.join(childDirectory, manifestName));
-      } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
-        throw error;
+  // A package can be a library root. Never remove other packages inside it,
+  // including adopted performance generations nested several directories deep.
+  const pending = [packageRoot];
+  while (pending.length) {
+    const directory = pending.pop()!;
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (directory !== packageRoot && ['manifest.v2.json', 'manifest.json'].includes(entry.name)) {
+        throw new Error('此目录包含其他模板包或旧格式管理数据，请先单独移除它们');
       }
-      throw new Error('此目录包含其他模板包或旧格式管理数据，请先单独移除它们');
+      if (entry.isDirectory()) pending.push(path.join(directory, entry.name));
     }
   }
   return { packageRoot, id: manifest.template.id, name: manifest.template.name };

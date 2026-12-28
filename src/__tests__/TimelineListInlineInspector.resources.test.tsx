@@ -16,7 +16,7 @@ describe('List inline inspector resources', () => {
     renderList();
     const motion = screen.getByRole('combobox', { name: '动作名称' });
     fireEvent.click(motion);
-    fireEvent.click(await screen.findByRole('option', { name: 'nod' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'nod' }));
     await waitFor(() => expect(state.document.statements[0].companions[0].params.motion).toEqual({ kind: 'resource', key: 'nod', fadeInSeconds: 0.4 }));
     expect(state.authorMock).toHaveBeenCalledWith(expect.objectContaining({ kind: 'update-dialogue-companion', locator: expect.objectContaining({ statementId: 'line', companionId: 'performance' }) }));
     expect(state.document.statements[0].params.text).toBe('Hello');
@@ -37,12 +37,12 @@ describe('List inline inspector resources', () => {
     await waitFor(() => expect(screen.queryByTitle('表情预览模型')).toBeNull());
     expect(state.characterAdapter.setExpression).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('combobox', { name: '表情名' }));
-    fireEvent.click(screen.getByRole('option', { name: 'happy' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'happy' }));
     await waitFor(() => expect(state.document.statements[0].params.expression).toBe('happy'));
     expect(container.querySelector('.inspector-workspace__detail')).toBeNull();
     });
 
-  it('uses the active entrance model and speaker binding for cascading motion and expression choices', async () => {
+  it('uses the active entrance model and speaker binding while preserving opaque motion and expression keys', async () => {
     loadStatements([
       { id: 'enter', type: 'characterPresence', time: 0,
         params: { mode: 'enter', id: 'alice', model: 'figure/mygo/alice/winter.model3.json' } },
@@ -57,31 +57,27 @@ describe('List inline inspector resources', () => {
     setCharacterModel('figure/mygo/alice/main.model3.json');
     const { container } = renderList();
     fireEvent.click(screen.getByRole('combobox', { name: '动作名称' }));
-    await screen.findByRole('option', { name: 'bow' });
-    const overlay = screen.getByRole('searchbox', { name: '搜索选项' }).closest<HTMLElement>('.searchable-select-overlay');
+    await screen.findByRole('button', { name: 'bow' });
+    const overlay = screen.getByRole('searchbox', { name: '搜索动作或说明' }).closest<HTMLElement>('.performance-picker');
     expect(overlay?.parentElement).toBe(document.body);
     expect(overlay?.closest('.timeline-list-scroll')).toBeNull();
-    expect(overlay?.style.position).toBe('fixed');
-    expect(state.characterAdapter.getModelDataFromPath).toHaveBeenCalledWith('figure/mygo/alice/winter.model3.json');
-    expect(state.characterAdapter.getModelDataFromPath).not.toHaveBeenCalledWith('figure/mygo/alice/summer.model3.json');
-    expect(screen.getByRole('listbox', { name: '一级分组' })).toBeTruthy();
-    expect(screen.getByRole('listbox', { name: '二级分组' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'bow' }).closest('[role="listbox"]'))
-      .toBe(screen.getByRole('listbox', { name: '可选项' }));
-    fireEvent.pointerDown(screen.getByRole('button', { name: '预览 mygo/alice/bow' }));
-    fireEvent.click(screen.getByRole('button', { name: '预览 mygo/alice/bow' }));
+    expect(getComputedStyle(overlay!).position).toBe('fixed');
+    expect(state.characterAdapter.readModel).toHaveBeenCalledWith('figure/mygo/alice/winter.model3.json');
+    expect(state.characterAdapter.readModel).not.toHaveBeenCalledWith('figure/mygo/alice/summer.model3.json');
+    expect(screen.getByRole('button', { name: 'bow' }).closest('[role="group"]'))
+      .toBe(screen.getByRole('group', { name: '可选项' }));
+    fireEvent.pointerDown(screen.getByRole('button', { name: '预览 bow' }));
+    fireEvent.click(screen.getByRole('button', { name: '预览 bow' }));
     await screen.findByTitle('动作预览模型');
     expect(state.characterAdapter.playMotion).not.toHaveBeenCalled();
     expect(state.authorMock).not.toHaveBeenCalled();
-    fireEvent.pointerDown(screen.getByRole('option', { name: 'bow' }));
-    fireEvent.click(screen.getByRole('option', { name: 'bow' }));
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'bow' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bow' }));
     await waitFor(() => expect(state.document.statements[1].companions[0].params).toEqual({
       target: '$speaker', motion: { kind: 'resource', key: 'mygo/alice/bow' },
     }));
     fireEvent.click(screen.getByRole('combobox', { name: '表情名' }));
-    expect(screen.getByRole('listbox', { name: '一级分组' })).toBeTruthy();
-    expect(screen.getByRole('listbox', { name: '二级分组' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('option', { name: 'happy' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'happy · mygo/alice/happy' }));
     await waitFor(() => expect(state.document.statements[1].companions[0].params.expression).toBe('mygo/alice/happy'));
     expect(container.querySelector('.inspector-workspace__detail')).toBeNull();
     });
@@ -115,7 +111,7 @@ describe('List inline inspector resources', () => {
     // Synthetic events can bypass the native disabled fieldset; callbacks still guard writes and previews.
     fireEvent.click(picker);
     fireEvent.click(await screen.findByRole('button', { name: '预览 nod' }));
-    fireEvent.click(screen.getByRole('option', { name: 'nod' }));
+    fireEvent.click(screen.getByRole('button', { name: 'nod' }));
     fireEvent.click(screen.getByRole('button', { name: '清除表情名' }));
     expect(state.authorMock).not.toHaveBeenCalled();
     expect(state.characterAdapter.playMotion).not.toHaveBeenCalled();

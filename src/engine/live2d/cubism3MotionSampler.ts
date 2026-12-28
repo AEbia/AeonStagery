@@ -78,7 +78,7 @@ export async function loadCubism3Motion(
   target: Cubism3MotionSamplerTarget,
   motionKey: string,
   fetchFile: (url: string) => Promise<ArrayBuffer> = fetchMotionFile,
-  options: Pick<Cubism3MotionParserOptions, 'fps'> = {},
+  options: Pick<Cubism3MotionParserOptions, 'fps' | 'fadeInSeconds' | 'fadeOutSeconds'> = {},
 ): Promise<Cubism3MotionParseResult> {
   const url = resolveFileUrl(target, motionKey);
   let buffer: ArrayBuffer;

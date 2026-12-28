@@ -1,164 +1,110 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
-import type { ICharacterAdapter } from '../../api/interfaces';
+import type { PerformancePackageService } from '../../services/live2d/PerformancePackageService';
+import { localModelReadPath } from '../../services/io/localModelReadPath';
+import { useMemo, useSyncExternalStore } from 'react';
+import type { ILibraryRoots } from '../../api/interfaces';
 import { createTemplatePackageView, type TemplatePackageCatalog } from '../../services/template-package';
-import { createPerformanceProfileProviderFromTemplatePackages } from '../../services/template-package/TemplatePerformanceProfileProvider';
-import type { ModelCapabilityPort } from '../../services/ai-authoring/EnhancementProcessorRunner';
+import { createLazyPerformanceProfileProvider, createPerformanceProfileProviderFromTemplatePackages } from '../../services/template-package/TemplatePerformanceProfileProvider';
+import { createModelCapabilityPort, type ModelCapabilityPort } from '../../services/ai-authoring/ModelCapabilityPort';
+import { Live2DPerformanceCatalog } from '../../services/live2d/Live2DPerformanceCatalog';
+import { ProjectPathResolver } from '../../services/io/ProjectPathResolver';
+import type { IFileAccess } from '../../services/io/IFileAccess';
+import type { ProjectResourceService } from '../../services/io/ProjectResourceService';
 import type { CinematicCapabilityPort } from '../../services/ai-authoring/CinematicCapabilityCatalog';
-import type { PerformanceProfileProvider } from '../../services/ai-authoring/performance';
-
-export interface LoadedModelCapability {
-  readonly motions: readonly string[];
-  readonly expressions: readonly string[];
-  readonly ready: boolean;
-  readonly error?: string;
-}
 
 export interface EnhancementCapabilityPortsV1 {
   readonly modelCapabilityPort: ModelCapabilityPort;
   readonly cinematicCapabilityPort: CinematicCapabilityPort;
-  readonly profileProvider: PerformanceProfileProvider | null;
 }
 
-export interface UseEnhancementCapabilityPortsResult extends EnhancementCapabilityPortsV1 {
-  readonly modelCapabilities: Readonly<Record<string, LoadedModelCapability>>;
-  readonly loading: boolean;
-}
-
-/**
- * Build the enhancement capability ports from a scene document, the character
- * adapter's model data, and the template package catalog. Pure and shared by
- * the formal enhancement panel and the AI prose workbench so both run-time
- * orchestration and draft restore replay use identical port values.
- */
-export function buildEnhancementCapabilityPorts(input: {
-  readonly document?: CurrentSceneDocument | null;
-  readonly modelCapabilities?: Readonly<Record<string, LoadedModelCapability>>;
+interface CapabilityAssemblyInput {
   readonly templatePackages?: TemplatePackageCatalog | null;
   readonly enabledTemplateIds?: readonly string[] | null;
-}): EnhancementCapabilityPortsV1 {
-  const document = input.document ?? null;
-  const capabilities = input.modelCapabilities ?? {};
-  const characters = new Map(
-    (document?.meta.characters ?? []).map((character) => [character.id, character] as const),
-  );
-  const hasModelConfigured = (characterId: string) => Boolean(
-    characters.get(characterId)?.model?.trim(),
-  );
-  const modelCapabilityPort: ModelCapabilityPort = {
-    hasModelConfigured,
-    motionsForCharacter: (characterId) => capabilities[characterId]?.motions ?? [],
-    expressionsForCharacter: (characterId) => capabilities[characterId]?.expressions ?? [],
-    capabilitiesReadyForCharacter: (characterId) => (
-      !hasModelConfigured(characterId) || capabilities[characterId]?.ready === true
-    ),
-    capabilityErrorForCharacter: (characterId) => capabilities[characterId]?.error,
-  };
+  readonly performanceCatalog?: Live2DPerformanceCatalog | null;
+  readonly sourceRevision?: () => string;
+}
 
+const unavailableCatalog = new Live2DPerformanceCatalog({
+  readFile: async () => { throw new Error('Performance resource reader is unavailable'); },
+}, async reference => reference);
+
+/** Both enhancement hosts use the catalog for prompts, fingerprints and gates. */
+export function buildEnhancementCapabilityPorts(input: CapabilityAssemblyInput): EnhancementCapabilityPortsV1 {
   const catalog = input.templatePackages ?? null;
-  const packages = catalog?.getPackages?.() ?? [];
-  const view = createTemplatePackageView([...packages], {
+  const templateOptions = {
     enabledTemplateIds: input.enabledTemplateIds ? [...input.enabledTemplateIds] : undefined,
-  });
-  const presetIds = (presets: Array<Record<string, unknown>>) => presets.flatMap((preset) => typeof preset.id === 'string' ? [preset.id] : []);
+  };
+  const templateView = () => createTemplatePackageView([...(catalog?.getPackages() ?? [])], templateOptions);
+  const view = templateView();
+  const presetIds = (presets: Array<Record<string, unknown>>) => presets.flatMap(preset => typeof preset.id === 'string' ? [preset.id] : []);
   const cinematicCapabilityPort: CinematicCapabilityPort = {
     cameraPresets: presetIds(view.cameraPresets),
     lightingPresets: presetIds(view.lightingPresets),
     visualRecipeIds: presetIds(view.visualRecipes),
   };
-
-  const profileProvider = createPerformanceProfileProviderFromTemplatePackages(
-    packages,
-    input.enabledTemplateIds ?? undefined,
-  );
-
-  return { modelCapabilityPort, cinematicCapabilityPort, profileProvider };
+  const profileProvider = createLazyPerformanceProfileProvider(() => createPerformanceProfileProviderFromTemplatePackages(
+    catalog?.getPackages() ?? [], input.enabledTemplateIds ?? undefined,
+  ));
+  const modelCapabilityPort = createModelCapabilityPort(input.performanceCatalog ?? unavailableCatalog, () => ({
+    profileProvider,
+    // Refresh counters reset across app sessions; persist the selected sources instead.
+    sourceRevision: JSON.stringify([
+      input.sourceRevision?.(),
+      templateView().packages.map(({ manifest, source }) => [
+        manifest.template.id, manifest.template.version, source.scope, source.packageRoot,
+      ]),
+      input.enabledTemplateIds,
+    ]),
+  }));
+  return { modelCapabilityPort, cinematicCapabilityPort };
 }
 
-/**
- * Memoized capability ports for one scene. Model data is loaded per configured
- * character model path (mirroring the formal panel's loading behavior); ports
- * are rebuilt only when the document, template catalog, or loaded model data
- * changes, so run-time and restore paths share the same port objects.
- */
+/** Every query reads current model files, project/mount bindings and template facts. */
 export function useEnhancementCapabilityPorts(input: {
-  readonly document?: CurrentSceneDocument | null;
-  readonly characterAdapter?: Pick<ICharacterAdapter, 'getModelDataFromPath'>;
   readonly templatePackages?: TemplatePackageCatalog | null;
   readonly enabledTemplateIds?: readonly string[] | null;
-}): UseEnhancementCapabilityPortsResult {
-  const [modelCapabilities, setModelCapabilities] = useState<Record<string, LoadedModelCapability>>({});
-  const [loading, setLoading] = useState(false);
-  const document = input.document ?? null;
-  const characterAdapter = input.characterAdapter;
+  readonly fileAccess?: Pick<IFileAccess, 'readFile' | 'readAsset' | 'stat'>;
+  readonly projectResources?: Pick<ProjectResourceService, 'getCurrentProject' | 'resolveForRead'>;
+  readonly libraryRoots?: Pick<ILibraryRoots, 'getRoots'>;
+  readonly performancePackages?: PerformancePackageService;
+}): EnhancementCapabilityPortsV1 {
+  const { fileAccess, projectResources: resources, libraryRoots, performancePackages } = input;
+  const performanceCatalog = useMemo(() => {
+    if (!fileAccess) return null;
+    const paths = new ProjectPathResolver();
+    return new Live2DPerformanceCatalog(fileAccess, async reference => {
+      const path = localModelReadPath(reference);
+      if (paths.isAbsolutePath(path) || paths.isUrlLike(path)) return path;
+      return resources?.getCurrentProject()
+        ? resources.resolveForRead(path)
+        : (await fileAccess.readAsset(path)).path;
+    }, undefined, performancePackages);
+  }, [fileAccess, resources, performancePackages]);
   const templateCatalog = input.templatePackages ?? null;
   const templateRevision = useSyncExternalStore(
-    templateCatalog ? (listener) => templateCatalog.subscribe(listener) : () => () => {},
-    templateCatalog ? () => templateCatalog.getRevision() : () => 0,
+    listener => templateCatalog?.subscribe(listener) ?? (() => {}),
+    () => templateCatalog?.getRevision() ?? 0,
     () => 0,
   );
-
-  const modelCharacterKey = useMemo(
-    () => (document?.meta.characters ?? [])
-      .map((character) => `${character.id}:${character.model ?? ''}`)
-      .join('|'),
-    [document],
+  const packageRevision = useSyncExternalStore(
+    listener => performancePackages?.subscribe(listener) ?? (() => {}),
+    () => performancePackages?.getRevision() ?? 0,
+    () => 0,
   );
-
-  useEffect(() => {
-    let cancelled = false;
-    const modelCharacters = (document?.meta.characters ?? [])
-      .filter((character) => typeof character.model === 'string' && character.model.trim() !== '');
-    setModelCapabilities({});
-    setLoading(modelCharacters.length > 0);
-    if (modelCharacters.length === 0 || !characterAdapter) return () => { cancelled = true; };
-
-    void Promise.all(modelCharacters.map(async (character) => {
-      try {
-        const data = await characterAdapter.getModelDataFromPath(character.model!);
-        return [character.id, {
-          motions: data.motions,
-          expressions: data.expressions,
-          ready: true,
-        } satisfies LoadedModelCapability] as const;
-      } catch (error) {
-        return [character.id, {
-          motions: [],
-          expressions: [],
-          ready: false,
-          error: error instanceof Error ? error.message : String(error),
-        } satisfies LoadedModelCapability] as const;
-      }
-    })).then((entries) => {
-      if (cancelled) return;
-      setModelCapabilities(Object.fromEntries(entries));
-      setLoading(false);
-    });
-
-    return () => { cancelled = true; };
-  }, [characterAdapter, document?.meta.characters, document?.sceneId, modelCharacterKey]);
-
-  const enabledTemplateIds = input.enabledTemplateIds ?? null;
-  // Stable memo key: project metadata is immutable between changes, but the
-  // array identity is not guaranteed across renders.
-  const enabledTemplateKey = useMemo(
-    () => JSON.stringify(enabledTemplateIds),
-    [enabledTemplateIds],
-  );
-  const templateCatalogSnapshot = useMemo(
-    () => ({ catalog: templateCatalog, revision: templateRevision }),
-    [templateCatalog, templateRevision],
-  );
-
-  const ports = useMemo<EnhancementCapabilityPortsV1>(
-    () => buildEnhancementCapabilityPorts({
-      document,
-      modelCapabilities,
-      templatePackages: templateCatalogSnapshot.catalog,
-      enabledTemplateIds: JSON.parse(enabledTemplateKey) as string[] | null,
-    }),
-    [document, modelCapabilities, templateCatalogSnapshot, enabledTemplateKey],
-  );
-
-  return { ...ports, modelCapabilities, loading };
+  const enabledTemplateKey = JSON.stringify(input.enabledTemplateIds ?? null);
+  return useMemo(() => buildEnhancementCapabilityPorts({
+    templatePackages: templateCatalog,
+    enabledTemplateIds: JSON.parse(enabledTemplateKey) as string[] | null,
+    performanceCatalog,
+    sourceRevision: () => {
+      const project = resources?.getCurrentProject();
+      // History, timestamps and scene hashes are session/editor facts, not resource bindings.
+      return JSON.stringify([
+        project ? [
+          project.rootPath, project.metadata.projectId,
+          project.metadata.assetRoots, project.metadata.embeddedLibraryMounts,
+        ] : null,
+        libraryRoots?.getRoots(),
+      ]);
+    },
+  }), [templateCatalog, templateRevision, packageRevision, enabledTemplateKey, performanceCatalog, resources, libraryRoots]);
 }

@@ -4,8 +4,10 @@ import { ProjectResourceService } from '../../services/io/ProjectResourceService
 import type { ResourceResolution } from '../../api/types/project';
 import { ProjectResourceResolutionError } from '../../api/types/project';
 import type { ValidationIssue } from '../../api/types/validation';
-import { extractLive2DModelData } from '../Live2DModelData';
-import type { CharacterPerformanceParams, CurrentSceneDocument, SceneStatement } from '../../api/types/semantic-scene';
+import { Live2DPerformanceCatalog, type PerformanceCatalogSnapshot, type PerformanceSelectionResult } from '../../services/live2d/Live2DPerformanceCatalog';
+import { PerformanceSceneContext, type PerformanceSceneEvent } from '../../services/live2d/PerformanceSceneContext';
+import { createFileAccessForCapability, getWindowElectronCapability } from '../../services/platform/ElectronCapability';
+import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
 import { validateSemanticSceneStructure } from '../../services/semantic-scene';
 import { iterateSceneAssetReferences } from '../../services/semantic-scene/SceneAssetReferences';
 import { isValidImageSize, type ImageSize } from '../EnvironmentFrameCoverage';
@@ -20,23 +22,14 @@ interface AssetCacheEntry {
   checkedAt: number;
 }
 
-interface ModelCacheEntry {
-  exists: boolean;
-  motions: string[];
-  expressions: string[];
-  resolution: ResourceResolution | null;
-  checkedAt: number;
-}
-
 export class ValidationDaemon {
   private documentStore: DocumentStore;
   private validationStore: ValidationStore;
   private projectResources: ProjectResourceService;
   private getBasePath: () => string;
-  private resolveModelData?: (modelPath: string) => Promise<{ motions: string[]; expressions: string[] }>;
+  private readonly performanceCatalog: Pick<Live2DPerformanceCatalog, 'createReadSession' | 'resolveSelection'>;
 
   private assetCache: Map<string, AssetCacheEntry> = new Map();
-  private modelCache: Map<string, ModelCacheEntry> = new Map();
   private imageSizeCache = new Map<string, Promise<ImageSize | undefined>>();
   private imageSizeLoads = new Map<Promise<ImageSize | undefined>, () => void>();
   private asyncRequest: object | null = null;
@@ -56,14 +49,17 @@ export class ValidationDaemon {
     validationStore: ValidationStore,
     projectResources: ProjectResourceService,
     getBasePath: () => string,
-    resolveModelData?: (modelPath: string) => Promise<{ motions: string[]; expressions: string[] }>,
+    performanceCatalog?: Pick<Live2DPerformanceCatalog, 'createReadSession' | 'resolveSelection'>,
     private projectChanges?: Pick<ProjectSession, 'subscribe'>,
   ) {
     this.documentStore = documentStore;
     this.validationStore = validationStore;
     this.projectResources = projectResources;
     this.getBasePath = getBasePath;
-    this.resolveModelData = resolveModelData;
+    const files = createFileAccessForCapability(getWindowElectronCapability());
+    this.performanceCatalog = performanceCatalog ?? new Live2DPerformanceCatalog(
+      { readFile: path => files.readFile(path) }, reference => this.resolveProjectAwarePath(reference),
+    );
   }
 
   /** Start the validation daemon and register listeners */
@@ -108,20 +104,18 @@ export class ValidationDaemon {
       window.removeEventListener('focus', this.handleWindowFocus);
     }
     this.assetCache.clear();
-    this.modelCache.clear();
     this.imageSizeCache.clear();
     for (const cancel of this.imageSizeLoads.values()) cancel();
     this.validationStore._setLoading(false);
   }
 
-  /** Clear all I/O caches and model data maps */
+  /** Clear all asset I/O caches. Catalog queries always read fresh. */
   clearAssetCache(): void {
     this.assetCache.clear();
-    this.modelCache.clear();
     this.imageSizeCache.clear();
     for (const cancel of this.imageSizeLoads.values()) cancel();
     this.invalidateCameraCoverage();
-    console.log('[ValidationDaemon] Asset and Model caches cleared.');
+    console.log('[ValidationDaemon] Asset caches cleared.');
   }
 
   /** Trigger Stage 2 validation immediately without debouncing */
@@ -219,64 +213,50 @@ export class ValidationDaemon {
       }
       await Promise.all(assetChecks);
       if (!isCurrent()) return;
-      const modelDataByPath = new Map<string, Awaited<ReturnType<ValidationDaemon['getModelData']>>>();
-      const loadModelData = async (modelPath: string) => {
-        const cached = modelDataByPath.get(modelPath);
-        if (cached) return cached;
-        const modelData = await this.getModelData(modelPath);
-        modelDataByPath.set(modelPath, modelData);
-        return modelData;
-      };
-
-      const defaultModelByCharacter = new Map<string, string>();
       for (const character of document.meta.characters ?? []) {
         if (character.model) {
-          defaultModelByCharacter.set(character.id, character.model);
-          const modelData = await loadModelData(character.model);
-          if (!modelData.exists && !isAggregateMountStatus(modelData.resolution)) {
+          const probe = await this.probeAsset(character.model);
+          if (!probe.exists && !probe.unreadable && !isAggregateMountStatus(probe.resolution)) {
             issues.push({
-              severity: 'error',
-              code: 'resource.missing',
+              severity: 'error', code: 'resource.missing',
               message: `角色 "${character.id}" 的 Live2D 配置文件不存在: "${character.model}"`,
             });
           }
         }
         for (const variant of character.variants ?? []) {
-          const modelData = await loadModelData(variant.model);
-          if (!modelData.exists && !isAggregateMountStatus(modelData.resolution)) {
+          const probe = await this.probeAsset(variant.model);
+          if (!probe.exists && !probe.unreadable && !isAggregateMountStatus(probe.resolution)) {
             issues.push({
-              severity: 'error',
-              code: 'resource.missing',
+              severity: 'error', code: 'resource.missing',
               message: `角色 "${character.id}" 的变体模型不存在: "${variant.model}"`,
             });
           }
         }
       }
 
-      const activeModelByCharacter = new Map(defaultModelByCharacter);
-      const orderedStatements = [...document.statements]
-        .map((statement, index) => ({ statement, index }))
-        .sort((a, b) => a.statement.time - b.statement.time || a.index - b.index);
-      for (const { statement } of orderedStatements) {
-        if (statement.type === 'characterPresence') {
-          if (statement.params.mode === 'enter') {
-            activeModelByCharacter.set(
-              statement.params.id,
-              statement.params.model ?? defaultModelByCharacter.get(statement.params.id) ?? '',
-            );
-          } else {
-            activeModelByCharacter.delete(statement.params.id);
-          }
-          continue;
+      const context = new PerformanceSceneContext(document);
+      const performanceSession = this.performanceCatalog.createReadSession();
+      for (const event of context.events) {
+        if (event.source.type !== 'characterPerformance') continue;
+        const { motion, expression } = event.source.params;
+        // Custom tracks are self-contained; derivedFrom is provenance only.
+        const selections = [
+          ...(motion && motion.kind === 'resource' && motion.key ? [{ kind: 'motion' as const, key: motion.key }] : []),
+          ...(expression ? [{ kind: 'expression' as const, key: expression }] : []),
+        ];
+        if (!selections.length) continue;
+        const snapshot = await performanceSession.query({ context, locator: event.locator, purpose: 'apply' });
+        if (!isCurrent()) return;
+        if (snapshot.status === 'failed' && snapshot.position.ok && snapshot.position.value.model) {
+          const probe = await this.probeAsset(snapshot.position.value.model);
+          // Missing files and unbound mounts already have their own diagnostics.
+          if (!probe.exists) continue;
         }
-        if (statement.type !== 'characterPerformance') continue;
-
-        const modelPath = activeModelByCharacter.get(statement.params.target);
-        if (!modelPath) continue;
-        const modelData = await loadModelData(modelPath);
-        if (!modelData.exists) continue;
-        appendModelKeyIssue(issues, statement, 'motion', modelData.motions);
-        appendModelKeyIssue(issues, statement, 'expression', modelData.expressions);
+        for (const selection of selections) {
+          const result = await performanceSession.resolveAuthoredSelection(snapshot, { kind: 'saved', resourceKind: selection.kind, key: selection.key });
+          if (!result.ok) appendPerformanceSelectionIssue(issues, event, selection, snapshot, result);
+          if (!result.ok && result.reason === 'failed') break;
+        }
       }
       if (isCurrent()) this.validationStore._setSourceIssues('scene-assets', issues);
       await coverage;
@@ -454,7 +434,7 @@ export class ValidationDaemon {
   }
 
   private async checkFileOnDisk(targetPath: string): Promise<boolean> {
-    const api = window.aeonStageryAPI;
+    const api = typeof window !== 'undefined' ? window.aeonStageryAPI : undefined;
     let fullPath: string;
     try {
       fullPath = await this.resolveProjectAwarePath(targetPath);
@@ -485,174 +465,39 @@ export class ValidationDaemon {
     return resolved.replace(/\\/g, '/');
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Validation inspects raw Cubism 2/3 and composed-model JSON before a model has been loaded; no single SDK model schema describes that input.
-  private async loadJsonFile(fullPath: string): Promise<any> {
-    const api = window.aeonStageryAPI;
-    try {
-      if (api?.fs?.exists) {
-        const exists = await api.fs.exists(fullPath);
-        if (exists && api.fs.readTextFile) {
-          const res = await api.fs.readTextFile(fullPath);
-          if (res.success && res.data) {
-            return JSON.parse(res.data);
-          }
-        }
-      } else {
-        const headRes = await fetch('/' + fullPath, { method: 'HEAD' });
-        if (headRes.ok) {
-          const textRes = await fetch('/' + fullPath);
-          const jsonStr = await textRes.text();
-          return JSON.parse(jsonStr);
-        }
-      }
-    } catch (e) {
-      console.warn(`[ValidationDaemon] Failed to load JSON file: ${fullPath}`, e);
-    }
-    return null;
-  }
-
-  private async getModelData(modelPath: string): Promise<{
-    exists: boolean;
-    motions: string[];
-    expressions: string[];
-    resolution: ResourceResolution | null;
-  }> {
-    const cached = this.modelCache.get(modelPath);
-    if (cached && Date.now() - cached.checkedAt < 5000) {
-      return cached;
-    }
-
-    try {
-      const probe = await this.probeAsset(modelPath);
-      const exists = probe.exists;
-
-      if (!exists) {
-        const entry = { exists: false, motions: [], expressions: [], resolution: probe.resolution, checkedAt: Date.now() };
-        this.modelCache.set(modelPath, entry);
-        return entry;
-      }
-
-      if (this.resolveModelData) {
-        try {
-          const sharedData = await this.resolveModelData(modelPath);
-          const entry = {
-            exists: true,
-            motions: sharedData.motions || [],
-            expressions: sharedData.expressions || [],
-            resolution: probe.resolution,
-            checkedAt: Date.now()
-          };
-          this.modelCache.set(modelPath, entry);
-          return entry;
-        } catch (err) {
-          console.warn(`[ValidationDaemon] Shared model-data resolver failed for "${modelPath}", falling back to direct JSON parsing.`, err);
-        }
-      }
-
-      const fullPath = await this.resolveProjectAwarePath(modelPath);
-      const parsedData = await this.readModelDataFromJson(fullPath);
-      const entry = { exists: true, motions: parsedData.motions, expressions: parsedData.expressions, resolution: probe.resolution, checkedAt: Date.now() };
-      this.modelCache.set(modelPath, entry);
-      return entry;
-    } catch (err) {
-      const entry = { exists: false, motions: [], expressions: [], resolution: null as ResourceResolution | null, checkedAt: Date.now() };
-      this.modelCache.set(modelPath, entry);
-      return entry;
-    }
-  }
-
-  private async readModelDataFromJson(fullPath: string): Promise<{ motions: string[]; expressions: string[] }> {
-    const api = window.aeonStageryAPI;
-    let jsonStr = '';
-
-    if (api?.fs?.readTextFile) {
-      const res = await api.fs.readTextFile(fullPath);
-      if (res.success && res.data) {
-        jsonStr = res.data;
-      }
-    } else {
-      const textRes = await fetch('/' + fullPath);
-      jsonStr = await textRes.text();
-    }
-
-    if (!jsonStr) {
-      return { motions: [], expressions: [] };
-    }
-
-    const json = JSON.parse(jsonStr);
-    const motionsSet = new Set<string>();
-    const expressionsSet = new Set<string>();
-
-    if (json.modelRelativePath && !json.motions && !json.FileReferences) {
-      const lastSlash = fullPath.lastIndexOf('/');
-      const wmdlDir = lastSlash !== -1 ? fullPath.substring(0, lastSlash) : '';
-      const resolveWmdlPath = (relPath: string) => {
-        return wmdlDir ? `${wmdlDir}/${relPath}`.replace(/\/+/g, '/') : relPath;
-      };
-
-      const pathsToLoad: string[] = [resolveWmdlPath(json.modelRelativePath)];
-      if (json.subModels && Array.isArray(json.subModels)) {
-        for (const sub of json.subModels) {
-          if (sub.modelRelativePath) {
-            pathsToLoad.push(resolveWmdlPath(sub.modelRelativePath));
-          }
-        }
-      }
-
-      const loadResults = await Promise.all(pathsToLoad.map((p) => this.loadJsonFile(p)));
-      for (const subJson of loadResults) {
-        if (!subJson) continue;
-        const { motions: subMotions, expressions: subExpressions } = extractMotionsAndExpressions(subJson);
-        for (const m of subMotions) motionsSet.add(m);
-        for (const e of subExpressions) expressionsSet.add(e);
-      }
-    } else {
-      const { motions, expressions } = extractMotionsAndExpressions(json);
-      for (const m of motions) motionsSet.add(m);
-      for (const e of expressions) expressionsSet.add(e);
-    }
-
-    return {
-      motions: Array.from(motionsSet),
-      expressions: Array.from(expressionsSet)
-    };
-  }
 }
 
 function isAggregateMountStatus(resolution: ResourceResolution | null): boolean {
   return resolution?.status === 'mount-unbound' || resolution?.status === 'mount-root-missing';
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Validation inspects raw Cubism 2/3 and composed-model JSON before a model has been loaded; no single SDK model schema describes that input.
-function extractMotionsAndExpressions(json: any): { motions: string[], expressions: string[] } {
-  const { motions, expressions } = extractLive2DModelData(json);
-  return { motions, expressions };
-}
-
-function appendModelKeyIssue(
-  issues: Array<{ severity: 'error' | 'warning'; message: string; actionId?: string; actionType?: string }>,
-  statement: Extract<SceneStatement, { type: 'characterPerformance' }>,
-  key: 'motion' | 'expression',
-  available: readonly string[],
+function appendPerformanceSelectionIssue(
+  issues: ValidationIssue[],
+  event: PerformanceSceneEvent,
+  selection: { readonly kind: 'motion' | 'expression'; readonly key: string },
+  snapshot: PerformanceCatalogSnapshot,
+  failure: Extract<PerformanceSelectionResult, { ok: false }>,
 ): void {
-  const requested = key === 'motion'
-    ? motionKeyOf(statement.params.motion)
-    : statement.params.expression;
-  if (!requested || available.length === 0 || available.includes(requested)) return;
-
-  const caseInsensitiveMatch = available.find((value) => value.toLowerCase() === requested.toLowerCase());
-  const label = key === 'motion' ? '动作' : '表情';
+  const label = selection.kind === 'motion' ? '动作' : '表情';
+  const available = snapshot.entries.filter(entry => entry.status === 'selectable' && entry.identity.kind === selection.kind).map(entry => entry.identity.key);
+  const caseMatch = available.find(key => key.toLowerCase() === selection.key.toLowerCase());
+  const position = snapshot.position;
+  let message: string;
+  switch (failure.reason) {
+    case 'resource-not-found':
+      message = caseMatch
+        ? `Live2D 模型中的${label} "${caseMatch}" 存在，但${label}名 "${selection.key}" 大小写不匹配`
+        : `Live2D 模型的可用${label}列表中未找到${label}名 "${selection.key}"`;
+      break;
+    case 'unsupported': message = `当前场景不支持应用 Live2D ${label} "${selection.key}"`; break;
+    case 'unconfigured': message = `Live2D ${label} "${selection.key}" 的目标角色未配置模型`; break;
+    case 'target-mismatch': message = `Live2D ${label} "${selection.key}" 的目标位置无法解析${position.ok ? '' : `: ${position.reason}`}`; break;
+    case 'failed': message = `Live2D 模型资源读取失败: "${position.ok ? position.value.model ?? '' : ''}"`; break;
+  }
+  const parentId = event.locator.statementId;
   issues.push({
-    severity: 'error',
-    message: caseInsensitiveMatch
-      ? `Live2D 模型中的${label} "${caseInsensitiveMatch}" 存在，但${label}名 "${requested}" 大小写不匹配`
-      : `Live2D 模型的可用${label}列表中未找到${label}名 "${requested}"`,
-    actionId: statement.id,
-    actionType: statement.type,
+    severity: 'error', code: `performance.${failure.reason}`, message,
+    actionId: parentId, actionType: event.source.type,
+    location: `scene.statements["${parentId}"]${event.locator.kind === 'companion' ? `.companions["${event.locator.companionId}"]` : ''}.params.${selection.kind}`,
   });
-}
-
-function motionKeyOf(motion: CharacterPerformanceParams['motion']): string | undefined {
-  if (!motion || typeof motion !== 'object') return undefined;
-  return motion.kind === 'resource' ? motion.key : motion.derivedFrom.key;
 }

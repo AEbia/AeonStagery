@@ -34,6 +34,7 @@ import {
   type PerformanceProfileDocumentV1,
   type PerformanceProfileManifestEntryV1,
 } from '../ai-authoring/performance/PerformanceProfileTypes';
+import type { PerformanceAnnotationDocument } from '../live2d/PerformanceAnnotations';
 
 export const TEMPLATE_PACKAGE_MANIFEST_FILE = 'manifest.v2.json';
 
@@ -53,6 +54,7 @@ export interface TemplatePackageView {
   dialogueStyles: SourcedTemplateDialogueStyle[];
   voiceProfiles: SourcedTemplateVoiceProfile[];
   performanceProfiles: SourcedPerformanceProfileDocument[];
+  performanceAnnotations: { document: PerformanceAnnotationDocument; source: TemplatePackageSourceMetadata }[];
   visualRecipes: Array<SourcedTemplateRecord<Record<string, unknown>>>;
   sceneBlueprints: Array<SourcedTemplateRecord<Record<string, unknown>>>;
   lightingPresets: Array<SourcedTemplateRecord<Record<string, unknown>>>;
@@ -218,6 +220,7 @@ export function createTemplatePackageView(
     dialogueStyles: mergeDialogueStyles(sortedPackages),
     voiceProfiles: mergeVoiceProfiles(sortedPackages),
     performanceProfiles: mergePerformanceProfiles(sortedPackages),
+    performanceAnnotations: mergePerformanceAnnotations(sortedPackages),
     visualRecipes: mergeGenericRecords(sortedPackages, (templatePackage) => templatePackage.manifest.visualRecipes),
     sceneBlueprints: mergeGenericRecords(sortedPackages, (templatePackage) => templatePackage.manifest.sceneBlueprints),
     lightingPresets: mergeGenericRecords(sortedPackages, (templatePackage) => templatePackage.manifest.lightingPresets),
@@ -227,6 +230,19 @@ export function createTemplatePackageView(
     audioPresets: mergeGenericRecords(sortedPackages, (templatePackage) => templatePackage.manifest.audioPresets),
     exportPresets: mergeGenericRecords(sortedPackages, (templatePackage) => templatePackage.manifest.exportPresets),
   };
+}
+
+function mergePerformanceAnnotations(packages: LoadedTemplatePackage[]): TemplatePackageView['performanceAnnotations'] {
+  const documents = new Map<string, TemplatePackageView['performanceAnnotations'][number]>();
+  for (const pkg of packages) {
+    for (const document of pkg.manifest.performanceAnnotations ?? []) {
+      // Only versions of the same document shadow each other. Independent
+      // templates remain separate sources for annotation conflict detection.
+      const identity = JSON.stringify([pkg.manifest.template.id, document.id]);
+      if (!documents.has(identity)) documents.set(identity, { document, source: createSourceMetadata(pkg) });
+    }
+  }
+  return [...documents.values()];
 }
 
 function mergeVoiceProfiles(packages: LoadedTemplatePackage[]): SourcedTemplateVoiceProfile[] {

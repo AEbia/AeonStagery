@@ -10,7 +10,7 @@ import type {
   SEMANTIC_SCENE_PATCH_VERSION,
 } from './semantic-scene-patch';
 
-export const PROJECT_AGENT_TOOLSET_VERSION = 6 as const;
+export const PROJECT_AGENT_TOOLSET_VERSION = 7 as const;
 
 /**
  * Standard conversations receive the bounded project/scene tool surface.
@@ -432,8 +432,18 @@ export interface AgentInspectResourceArgs {
   readonly capabilityLimit?: number;
 }
 
+/** Source identities mirror authoring tools; host resolves insertion slots in the current snapshot. */
+export type AgentPerformancePosition =
+  | { readonly kind: 'statement'; readonly statementId: string }
+  | { readonly kind: 'companion'; readonly statementId: string; readonly companionId: string }
+  | { readonly kind: 'insert-statement'; readonly beforeStatementId?: string; readonly time: number; readonly target: string }
+  | { readonly kind: 'insert-companion'; readonly statementId: string; readonly beforeCompanionId?: string; readonly anchor: 'start' | 'end'; readonly offset: number; readonly target: string };
+
 export interface AgentSearchCharacterCapabilitiesArgs {
   readonly characterId: string;
+  readonly purpose?: 'browse' | 'apply';
+  readonly position?: AgentPerformancePosition;
+  readonly models?: readonly string[];
   readonly kind?: 'motion' | 'expression';
   /** Plain text searches keys/descriptions; * / ? switches to a whole-key glob. */
   readonly text?: string;
@@ -441,10 +451,31 @@ export interface AgentSearchCharacterCapabilitiesArgs {
   readonly limit?: number;
 }
 
+export interface AgentResolvedPerformancePosition {
+  readonly time: number;
+  readonly statementOrder: number;
+  readonly companionOrder: number;
+  readonly characterId: string;
+  readonly model: string | null;
+  readonly speakerId?: string;
+}
+
 export interface AgentCharacterCapabilitiesResult extends AgentPaginationMeta {
+  readonly position?: AgentResolvedPerformancePosition;
+  readonly revision?: string;
+  readonly status?: string;
+  readonly diagnostics?: readonly { readonly code: string; readonly message: string }[];
   readonly entries: readonly {
     readonly kind: 'motion' | 'expression';
     readonly key: string;
+    readonly value?: string | { readonly kind: 'resource'; readonly key: string };
+    readonly model?: string;
+    readonly source?: 'package' | 'native' | 'externalFile';
+    readonly owner?: string;
+    readonly packageName?: string;
+    readonly provenance?: readonly { readonly namespace: string; readonly ownerId?: string; readonly outfitId?: string }[];
+    readonly applicationStatus?: 'unsupported';
+    readonly status?: 'selectable' | 'target-mismatch' | 'unsupported' | 'failed' | 'discovered';
     readonly description?: string;
   }[];
 }

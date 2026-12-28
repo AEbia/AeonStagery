@@ -38,7 +38,8 @@ import {
   collectPerformanceStatementSnapshots,
 } from './performance/PerformanceCompletionGate';
 import { validatePerformanceResourceCapabilities } from './PerformanceCapabilityGate';
-import type { PerformanceProfileProvider } from './performance';
+import type { EnhancementModelCapabilityPort } from './ModelCapabilityPort';
+import { buildScopedPerformanceCapabilities } from './ScopedPerformanceCapabilities';
 import {
   buildCinematicCapabilityCatalog,
   type CinematicCapabilityPort,
@@ -50,7 +51,6 @@ import {
 } from './EnhancementPrompts';
 import {
   buildEnhancementUnitInputFingerprint,
-  buildPerformanceCapabilityCatalogForDocument,
   CINEMATIC_PROCESSOR_VERSION,
   DEFAULT_MODEL_CAPABILITIES,
   PERFORMANCE_PROCESSOR_VERSION,
@@ -102,19 +102,11 @@ export interface EnhancementStageRunResultV1 {
   readonly processorVersion: string;
 }
 
-export interface ModelCapabilityPort {
-  readonly motionsForCharacter: (characterId: string) => readonly string[];
-  readonly expressionsForCharacter: (characterId: string) => readonly string[];
-  readonly hasModelConfigured: (characterId: string) => boolean;
-  /** Optional host signal for strict final resource validation. */
-  readonly capabilitiesReadyForCharacter?: (characterId: string) => boolean;
-  readonly capabilityErrorForCharacter?: (characterId: string) => string | undefined;
-}
+export type { ModelCapabilityPort } from './ModelCapabilityPort';
 
 export interface EnhancementProcessorRunnerOptions {
   readonly llm: AiProseLlmService;
-  readonly profileProvider?: PerformanceProfileProvider | null;
-  readonly modelCapabilities?: ModelCapabilityPort;
+  readonly modelCapabilities?: EnhancementModelCapabilityPort;
   readonly cinematicCapabilities?: CinematicCapabilityPort;
   /** Soft visible-char budget for technical splits. Defaults to 6000. */
   readonly maxVisibleCharsPerUnit?: number;
@@ -136,8 +128,7 @@ const EMPTY_PATCH: SemanticScenePatchV1 = {
 
 export class EnhancementProcessorRunner {
   private readonly llm: AiProseLlmService;
-  private readonly profileProvider: PerformanceProfileProvider | null;
-  private readonly modelCapabilities: ModelCapabilityPort;
+  private readonly modelCapabilities: EnhancementModelCapabilityPort;
   private readonly cinematicCapabilities: CinematicCapabilityPort | null;
   private readonly maxVisibleCharsPerUnit: number;
   private readonly requestBudget: AiProseRequestBudget | null;
@@ -148,8 +139,8 @@ export class EnhancementProcessorRunner {
 
   constructor(options: EnhancementProcessorRunnerOptions) {
     this.llm = options.llm;
-    this.profileProvider = options.profileProvider ?? null;
-    this.modelCapabilities = options.modelCapabilities ?? DEFAULT_MODEL_CAPABILITIES;    this.cinematicCapabilities = options.cinematicCapabilities ?? null;
+    this.modelCapabilities = options.modelCapabilities ?? DEFAULT_MODEL_CAPABILITIES;
+    this.cinematicCapabilities = options.cinematicCapabilities ?? null;
     this.maxVisibleCharsPerUnit = options.maxVisibleCharsPerUnit ?? DEFAULT_MAX_VISIBLE_CHARS_PER_UNIT;
     this.requestBudget = options.requestBudget ?? null;
     this.restoredUnits = options.restoredUnits ?? [];
@@ -596,25 +587,28 @@ export class EnhancementProcessorRunner {
         lineView: compactLineView,
         unitKey: input.unit.key,
       };
-      const inputFingerprint = buildEnhancementUnitInputFingerprint({
+      const performanceCatalog = input.stage === 'performance'
+        ? await buildScopedPerformanceCapabilities({ document: input.document, scope, modelCapabilities: this.modelCapabilities })
+        : undefined;
+      const inputFingerprint = await buildEnhancementUnitInputFingerprint({
         document: input.document,
         stage: input.stage,
         unit: input.unit,
         unitIndex: input.unitIndex,
         totalUnits: input.totalUnits,
         modelCapabilities: this.modelCapabilities,
-        profileProvider: this.profileProvider,
+        performanceCatalog,
         cinematicCapabilities: this.cinematicCapabilities ?? undefined,
         rescopeByTime: input.rescopeByTime,
         originalGroups: input.originalGroups,
         maxLineViewContextChars: this.maxVisibleCharsPerUnit,
       });
-      const validateHostGates = (candidatePatch: SemanticScenePatchV1): {
+      const validateHostGates = async (candidatePatch: SemanticScenePatchV1): Promise<{
         ok: true;
       } | {
         ok: false;
         diagnostics: readonly { readonly code: string; readonly message: string }[];
-      } => {
+      }> => {
         const scopeCheck = assertEnhancementStageScope({
           patch: candidatePatch,
           scope,
@@ -650,7 +644,7 @@ export class EnhancementProcessorRunner {
             // Motion/expression keys must come from the model's actual
             // capability catalog; a model returning out-of-catalog keys is a
             // resource violation, not an empty legal capability set.
-            const resource = validatePerformanceResourceCapabilities(
+            const resource = await validatePerformanceResourceCapabilities(
               applied.candidate,
               this.modelCapabilities,
             );
@@ -683,7 +677,7 @@ export class EnhancementProcessorRunner {
         && restored.inputFingerprint === inputFingerprint
         && restored.processorVersion === input.processorVersion
         && restored.policyVersion === input.policyVersion
-        && validateHostGates(restored.patch).ok) {
+        && (await validateHostGates(restored.patch)).ok) {
         return { ...restored };
       }
       let originalUserPrompt: string;
@@ -713,11 +707,7 @@ export class EnhancementProcessorRunner {
           }
         : undefined;
       if (input.stage === 'performance') {
-        const catalog = buildPerformanceCapabilityCatalogForDocument({
-          document: input.document,
-          modelCapabilities: this.modelCapabilities,
-          profileProvider: this.profileProvider,
-        });
+        const catalog = performanceCatalog!;
         catalogWarnings.push(...catalog.diagnostics.map((item) => ({
           code: item.code,
           message: item.message,
@@ -725,18 +715,11 @@ export class EnhancementProcessorRunner {
         // Ambiguous profile identity pauses the acting unit before any model
         // call; the generic strategy must not run while the host cannot decide
         // which specialized profile applies (ADR-0022).
-        const ambiguous = catalog.diagnostics.find(
-          (item) => item.code === 'ambiguous_identity',
-        );
         // A configured but unreadable model is a strict resource error: the
         // unit cannot be treated as "no motion capability" (ADR-0022).
-        const resourceBlockers = collectPerformanceResourceDiagnostics(
-          input.document,
-          this.modelCapabilities,
-        );
-        const blocking = ambiguous
-          ? [{ code: ambiguous.code, message: ambiguous.message }]
-          : resourceBlockers.map((item) => ({ code: item.code, message: item.message }));
+        const blocking = catalog.diagnostics.filter(item =>
+          item.code === 'ambiguous_identity' || item.code === 'performance_resource_unavailable'
+          || item.code === 'performance_position_unsupported');
         if (blocking.length > 0) {
           return {
             key: input.unit.key,
@@ -801,7 +784,7 @@ export class EnhancementProcessorRunner {
       let attemptCount = llmResult.correctionUsed ? 2 : 1;
       let hostGateCorrected = false;
 
-      let gate = validateHostGates(patch);
+      let gate = await validateHostGates(patch);
       if (!gate.ok && typeof this.llm.correctEnhancementPatch === 'function') {
         const corrected = await this.llm.correctEnhancementPatch({
           stage: input.stage === 'performance' ? 'acting' : 'cinematic',
@@ -830,7 +813,7 @@ export class EnhancementProcessorRunner {
           };
         }
         patch = corrected.value;
-        gate = validateHostGates(patch);
+        gate = await validateHostGates(patch);
       }
 
       if (!gate.ok) {
@@ -889,31 +872,6 @@ export function issuesFromUnknown(error: unknown): SemanticScenePatchIssueV1[] {
     message: error instanceof Error ? error.message : String(error),
   }];
 }
-
-/**
- * Strict resource diagnostics for characters with a configured model whose
- * capabilities could not be read or parsed. Empty when the port lacks the
- * optional readiness methods (existing behavior is preserved).
- */
-function collectPerformanceResourceDiagnostics(
-  document: CurrentSceneDocument,
-  capabilities: ModelCapabilityPort,
-): readonly { readonly code: string; readonly message: string; readonly characterId?: string }[] {
-  if (typeof capabilities.capabilitiesReadyForCharacter !== 'function') return [];
-  const diagnostics: { code: string; message: string; characterId?: string }[] = [];
-  for (const character of document.meta.characters ?? []) {
-    if (!capabilities.hasModelConfigured(character.id)) continue;
-    if (capabilities.capabilitiesReadyForCharacter(character.id)) continue;
-    diagnostics.push({
-      code: 'performance_resource_unavailable',
-      message: capabilities.capabilityErrorForCharacter?.(character.id)
-        ?? `Model capabilities for "${character.id}" are unavailable`,
-      characterId: character.id,
-    });
-  }
-  return diagnostics;
-}
-
 
 function droppedUnitCheckpoint(
   unit: EnhancementUnitCheckpointV1,

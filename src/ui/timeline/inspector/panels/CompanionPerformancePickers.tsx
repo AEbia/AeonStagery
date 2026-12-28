@@ -1,32 +1,31 @@
 import { useMemo } from 'react';
 import type { DialogueCompanion } from '../../../../api/types/semantic-scene';
-import { useCharacterAdapter } from '../../../context/AppContext';
-import type { TimelineAction, TimelineScene } from '../../semanticTimelineTypes';
+import type { PerformanceSceneContext } from '../../../../services/live2d/PerformanceSceneContext';
+import type { TimelineScene } from '../../semanticTimelineTypes';
 import { characterPerformanceMotionKey } from '../dialogueCompanionModel';
-import { resolveActiveModelPath } from '../entranceModelOptions';
-import { Live2DResourceSelect } from '../Live2DResourceSelect';
+import { buildPerformanceResourcePatch, Live2DResourceSelect } from '../Live2DResourceSelect';
 import { useCharacterModelData } from '../useModelData';
 
 interface CompanionPerformancePickersProps {
   companion: Extract<DialogueCompanion, { type: 'characterPerformance' }>;
-  speakerId?: string;
-  atTime: number;
+  parentStatementId: string;
+  context: PerformanceSceneContext | null;
   sceneData: TimelineScene;
-  timelineActions: TimelineAction[];
   onChange: (key: string, value: unknown) => void;
 }
 
 export function CompanionPerformancePickers({
-  companion, speakerId, atTime, sceneData, timelineActions, onChange,
+  companion, parentStatementId, context, sceneData, onChange,
 }: CompanionPerformancePickersProps) {
-  const characterAdapter = useCharacterAdapter();
-  const charId = companion.params.target === '$speaker' ? speakerId : companion.params.target;
-  const character = sceneData.meta.characters?.find((item) => item.id === charId);
-  const modelPath = useMemo(
-    () => charId ? resolveActiveModelPath(sceneData, timelineActions, charId, atTime) : undefined,
-    [sceneData, timelineActions, charId, atTime],
+  const resolved = useMemo(
+    () => context?.resolve({ kind: 'companion', statementId: parentStatementId, companionId: companion.id }),
+    [context, parentStatementId, companion.id],
   );
-  const { modelData, isModelDataLoading } = useCharacterModelData(characterAdapter, modelPath);
+  const charId = resolved?.ok ? resolved.value.characterId : undefined;
+  const modelPath = resolved?.ok ? resolved.value.model : undefined;
+  const character = sceneData.meta.characters?.find((item) => item.id === charId);
+  const locator = useMemo(() => ({ kind: 'companion' as const, statementId: parentStatementId, companionId: companion.id }), [parentStatementId, companion.id]);
+  const { performanceCatalog } = useCharacterModelData(context, locator);
   const isCustomMotion = typeof companion.params.motion === 'object' && companion.params.motion?.kind === 'custom';
 
   return (
@@ -41,22 +40,26 @@ export function CompanionPerformancePickers({
           kind="motion"
           label="动作"
           value={characterPerformanceMotionKey(companion.params.motion) || ''}
-          options={modelData.motions}
-          loading={isModelDataLoading}
+          performanceCatalog={performanceCatalog}
           charId={charId} character={character} modelPath={modelPath}
           placeholder="选择动作..." clearable clearLabel="（无动作）"
-          onChange={(key) => onChange('motion', key ? { kind: 'resource', key } : undefined)}
+          onChange={(key) => {
+            const patch = buildPerformanceResourcePatch(companion.params, 'motion', key);
+            onChange('motion', patch.motion);
+          }}
         />
       )}
       <Live2DResourceSelect
         kind="expression"
         label="表情"
         value={companion.params.expression || ''}
-        options={modelData.expressions}
-        loading={isModelDataLoading}
+        performanceCatalog={performanceCatalog}
         charId={charId} character={character} modelPath={modelPath}
         placeholder="选择表情..." clearable clearLabel="（无表情）"
-        onChange={(key) => onChange('expression', key || undefined)}
+        onChange={(key) => {
+          const patch = buildPerformanceResourcePatch(companion.params, 'expression', key);
+          onChange('expression', patch.expression);
+        }}
       />
     </div>
   );

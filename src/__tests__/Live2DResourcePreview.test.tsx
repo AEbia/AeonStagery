@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 import { Profiler } from 'react';
 import { Live2DResourceSelect } from '../ui/timeline/inspector/Live2DResourceSelect';
+import type { InspectorPerformanceCatalog } from '../ui/timeline/inspector/useModelData';
 import type { PreviewRequest } from '../ui/live2d/previewProtocol';
 
 const context = vi.hoisted(() => ({
@@ -17,6 +18,22 @@ vi.mock('../ui/context/AppContext', () => {
     adapters: { character: context.stage }, services: { projectResources },
   }) };
 });
+
+function previewCatalog(keys: string[]): InspectorPerformanceCatalog {
+  const entries = keys.flatMap(key => (['motion', 'expression'] as const).map(kind => ({
+    identity: { model: 'figure/model.json', kind, key },
+    modelSource: { model: 'figure/model.json', resolvedPath: '/project/figure/model.json', runtimeFamily: 'cubism2' as const, declaration: {}, composition: [] },
+    declarations: [], annotations: [], status: 'selectable' as const,
+  })));
+  return {
+    snapshot: { revision: 'preview-fixture', status: 'ready', position: { ok: true, value: { time: 0, statementOrder: 0, companionOrder: 0, characterId: 'hero', model: 'figure/model.json' } }, entries, reads: [], diagnostics: [], externalFiles: [], externalDiagnostics: [] },
+    loading: false, refresh: () => {},
+    select: async (kind, key) => {
+      const entry = entries.find(candidate => candidate.identity.kind === kind && candidate.identity.key === key)!;
+      return kind === 'motion' ? { ok: true, kind, value: { kind: 'resource', key }, entry } : { ok: true, kind, value: key, entry };
+    },
+  };
+}
 
 function reply(frame: HTMLIFrameElement, message: unknown) {
   act(() => { window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: message })); });
@@ -55,7 +72,7 @@ describe('isolated resource preview selection', () => {
   it.each(['motion', 'expression'] as const)('sends %s to its own frame and keeps the stage untouched', async (kind) => {
     const onChange = vi.fn();
     render(<Live2DResourceSelect kind={kind} modelPath="figure/model.json" value="idle"
-      options={['idle', 'wave', 'smile']} onChange={onChange} />);
+      performanceCatalog={previewCatalog(['idle', 'wave', 'smile'])} onChange={onChange} />);
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     const frame = await screen.findByTitle(kind === 'motion' ? '动作预览模型' : '表情预览模型') as HTMLIFrameElement;
@@ -68,7 +85,7 @@ describe('isolated resource preview selection', () => {
     expect(context.resolveForRead).toHaveBeenCalledWith('figure/model.json');
 
     // Leaving the list retains the preview. Clicking the same row replays it.
-    fireEvent.mouseLeave(screen.getByRole('listbox', { name: '可选项' }));
+    fireEvent.mouseLeave(screen.getByRole('group', { name: '可选项' }));
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     const wave = send.mock.calls.at(-1)?.[0] as PreviewRequest;
@@ -82,7 +99,7 @@ describe('isolated resource preview selection', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '重播' })).not.toBeDisabled());
 
     fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: /预览$/ })).toBeNull();
     expect(screen.getByRole('combobox')).toHaveAttribute('aria-expanded', 'false');
     expect(frame.closest('section')).toHaveAttribute('data-state', 'closing');
     await waitFor(() => expect(frame).not.toBeInTheDocument());
@@ -93,13 +110,13 @@ describe('isolated resource preview selection', () => {
   it('commits only the selected value and disposes the preview frame', async () => {
     const onChange = vi.fn();
     render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-      options={['idle', 'wave']} onChange={onChange} />);
+      performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={onChange} />);
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     await screen.findByTitle('动作预览模型');
-    fireEvent.click(screen.getByRole('option', { name: 'wave' }));
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('wave');
-    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'wave' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith('wave'));
+    expect(screen.queryByRole('dialog', { name: /预览$/ })).toBeNull();
     await waitFor(() => expect(screen.queryByTitle('动作预览模型')).toBeNull());
     expect(context.stage.playMotion).not.toHaveBeenCalled();
   });
@@ -107,7 +124,7 @@ describe('isolated resource preview selection', () => {
   it('reports path resolution failures and resolves again on retry', async () => {
     context.resolveForRead.mockRejectedValueOnce(new Error('模型资源尚未就绪'));
     render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value=""
-      options={['wave']} onChange={vi.fn()} />);
+      performanceCatalog={previewCatalog(['wave'])} onChange={vi.fn()} />);
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('模型资源尚未就绪');
@@ -118,12 +135,12 @@ describe('isolated resource preview selection', () => {
 
   it.each(['escape', 'trigger', 'preview close'] as const)('finishes the exit and releases its frame on %s', async (method) => {
     render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-      options={['idle', 'wave']} onChange={vi.fn()} />);
+      performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />);
     const trigger = screen.getByRole('combobox');
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     const frame = await screen.findByTitle('动作预览模型');
-    const panel = screen.getByRole('dialog');
+    const panel = screen.getByRole('dialog', { name: /预览$/ });
     if (method === 'escape') fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
     else if (method === 'trigger') fireEvent.click(trigger);
     else {
@@ -142,7 +159,7 @@ describe('isolated resource preview selection', () => {
 
   it('keeps preview controls inside the picker and cancels an interrupted exit on replay', async () => {
     render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-      options={['idle', 'wave']} onChange={vi.fn()} />);
+      performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />);
     const trigger = screen.getByRole('combobox');
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
@@ -164,7 +181,7 @@ describe('isolated resource preview selection', () => {
       fireEvent.click(trigger);
       fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
       act(() => { vi.advanceTimersByTime(200); });
-      expect(screen.getByRole('dialog')).toHaveAttribute('data-state', 'open');
+      expect(screen.getByRole('dialog', { name: /预览$/ })).toHaveAttribute('data-state', 'open');
       expect(screen.getByTitle('动作预览模型')).toBe(frame);
       expect(context.resolveForRead).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
@@ -172,12 +189,12 @@ describe('isolated resource preview selection', () => {
 
   it('does not lose a new exit to an animationend queued by an interrupted exit', async () => {
     render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-      options={['idle', 'wave']} onChange={vi.fn()} />);
+      performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />);
     const trigger = screen.getByRole('combobox');
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     const frame = await screen.findByTitle('动作预览模型');
-    const panel = screen.getByRole('dialog');
+    const panel = screen.getByRole('dialog', { name: /预览$/ });
     // React 18 uses the prefixed event in jsdom, which lacks AnimationEvent.
     const eventName = !('AnimationEvent' in window) && 'WebkitAnimation' in panel.style ? 'webkitAnimationEnd' : 'animationend';
     const staleExitEnd = new Event(eventName, { bubbles: true });
@@ -201,7 +218,7 @@ describe('isolated resource preview selection', () => {
     const driver = controlAnimations();
     try {
       render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-        options={['idle', 'wave']} onChange={vi.fn()} />);
+        performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />);
       fireEvent.click(screen.getByRole('combobox'));
       fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
       const frame = await screen.findByTitle('动作预览模型');
@@ -219,12 +236,12 @@ describe('isolated resource preview selection', () => {
     const driver = controlAnimations();
     try {
       render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-        options={['idle', 'wave']} onChange={vi.fn()} />);
+        performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />);
       const trigger = screen.getByRole('combobox');
       fireEvent.click(trigger);
       fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
       const frame = await screen.findByTitle('动作预览模型');
-      const panel = screen.getByRole('dialog');
+      const panel = screen.getByRole('dialog', { name: /预览$/ });
       expect(driver.animate).toHaveBeenCalledTimes(1);
       const computedStyle = window.getComputedStyle.bind(window);
       const pose = { opacity: '0.45', transform: 'matrix(0.98, 0, 0, 0.98, 5, 0)' };
@@ -257,7 +274,7 @@ describe('isolated resource preview selection', () => {
     const originalPerformance = document.documentElement.getAttribute('data-perf');
     try {
       render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-        options={['idle', 'wave']} onChange={vi.fn()} />);
+        performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />);
       const trigger = screen.getByRole('combobox');
       fireEvent.click(trigger);
       fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
@@ -282,7 +299,7 @@ describe('isolated resource preview selection', () => {
   it('releases the frame immediately with reduced motion', async () => {
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
     render(<Live2DResourceSelect kind="expression" modelPath="figure/model.json" value=""
-      options={['smile']} onChange={vi.fn()} />);
+      performanceCatalog={previewCatalog(['smile'])} onChange={vi.fn()} />);
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(screen.getByRole('button', { name: '预览 smile' }));
     const frame = await screen.findByTitle('表情预览模型');
@@ -301,7 +318,7 @@ describe('isolated resource preview selection', () => {
       disconnect() {}
     });
     const { container } = render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-      options={['idle', 'wave']} onChange={vi.fn()} onOpenChange={(open) => {
+      performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} onOpenChange={(open) => {
         if (open) return;
         // Deliver the removed list's resize before the preview's closing render commits.
         reportResize?.();
@@ -310,12 +327,12 @@ describe('isolated resource preview selection', () => {
     const picker = container.querySelector('.live2d-resource-select')!;
     const anchor = vi.spyOn(picker, 'getBoundingClientRect').mockReturnValue(new DOMRect(1000, 100, 260, 32));
     fireEvent.click(screen.getByRole('combobox'));
-    const overlay = screen.getByRole('searchbox').closest<HTMLElement>('.searchable-select-overlay')!;
+    const overlay = screen.getByRole('searchbox').closest<HTMLElement>('.performance-picker')!;
     vi.spyOn(overlay, 'getBoundingClientRect').mockImplementation(() =>
       overlay.isConnected ? new DOMRect(1000, 132, 260, 360) : new DOMRect());
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     const frame = await screen.findByTitle('动作预览模型');
-    const panel = screen.getByRole('dialog');
+    const panel = screen.getByRole('dialog', { name: /预览$/ });
     const initialStyle = panel.style.cssText;
     vi.useFakeTimers();
     try {
@@ -340,13 +357,13 @@ describe('isolated resource preview selection', () => {
       const onRender = vi.fn();
       const { container } = render(<Profiler id="preview" onRender={onRender}>
         <Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-          options={['idle', 'wave']} onChange={vi.fn()} />
+          performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />
         <div data-testid="unrelated-panel" />
       </Profiler>);
       const picker = container.querySelector('.live2d-resource-select')!;
       const measure = vi.spyOn(picker, 'getBoundingClientRect').mockReturnValue(new DOMRect(1000, 100, 260, 32));
       fireEvent.click(screen.getByRole('combobox'));
-      const overlay = screen.getByRole('searchbox').closest<HTMLElement>('.searchable-select-overlay')!;
+      const overlay = screen.getByRole('searchbox').closest<HTMLElement>('.performance-picker')!;
       vi.spyOn(overlay, 'getBoundingClientRect').mockReturnValue(new DOMRect(1000, 132, 260, 360));
       fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
       await screen.findByTitle('动作预览模型');
@@ -356,7 +373,7 @@ describe('isolated resource preview selection', () => {
       try {
         if (target === 'resize') fireEvent.resize(window);
         else fireEvent.scroll(target === 'window' ? window : target === 'resource list'
-          ? screen.getByRole('listbox', { name: '可选项' }) : screen.getByTestId('unrelated-panel'));
+          ? screen.getByRole('group', { name: '可选项' }) : screen.getByTestId('unrelated-panel'));
         act(() => { vi.advanceTimersByTime(40); });
         expect(measure).toHaveBeenCalledTimes(target === 'window' || target === 'resize' ? 1 : 0);
         expect(onRender).not.toHaveBeenCalled();
@@ -369,15 +386,15 @@ describe('isolated resource preview selection', () => {
     vi.stubGlobal('innerHeight', 800);
     vi.stubGlobal('PointerEvent', MouseEvent);
     const { container } = render(<Live2DResourceSelect kind="motion" modelPath="figure/model.json" value="idle"
-      options={['idle', 'wave']} onChange={vi.fn()} />);
+      performanceCatalog={previewCatalog(['idle', 'wave'])} onChange={vi.fn()} />);
     const picker = container.querySelector('.live2d-resource-select')!;
     const anchor = vi.spyOn(picker, 'getBoundingClientRect').mockReturnValue(new DOMRect(1000, 100, 260, 32));
     fireEvent.click(screen.getByRole('combobox'));
-    const overlay = screen.getByRole('searchbox').closest<HTMLElement>('.searchable-select-overlay')!;
+    const overlay = screen.getByRole('searchbox').closest<HTMLElement>('.performance-picker')!;
     const list = vi.spyOn(overlay, 'getBoundingClientRect').mockReturnValue(new DOMRect(1000, 132, 260, 360));
     fireEvent.click(screen.getByRole('button', { name: '预览 wave' }));
     await screen.findByTitle('动作预览模型');
-    const panel = screen.getByRole('dialog');
+    const panel = screen.getByRole('dialog', { name: /预览$/ });
     const initialLeft = Number.parseFloat(panel.style.left);
     expect(initialLeft + Number.parseFloat(panel.style.width)).toBeLessThan(1000);
     vi.useFakeTimers();

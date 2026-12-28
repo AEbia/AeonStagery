@@ -81,8 +81,7 @@ export interface InspectorParamContext {
   environmentLayers: ReturnType<typeof import('../../environmentAuthoring').listAuthorFacingEnvironmentLayers>;
   visualTargetOptions: Array<{ value: string; label: string }>;
   recipeOptions: Array<{ value: string; label: string }>;
-  modelData: { motions: string[], expressions: string[] };
-  isModelDataLoading: boolean;
+  performanceCatalog: import('../useModelData').InspectorPerformanceCatalog;
   targetModelPath?: string;
   currentDialogueTemplateValue: string;
   customDialogueTemplateOptions: Array<{ value: string; label: string; disabled?: boolean }>;

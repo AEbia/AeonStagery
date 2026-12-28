@@ -18,13 +18,19 @@ The first template-system version covers these flows:
 - Import selected template characters into an open scene (materializing into `SceneDocumentV5`).
 - Copy selected Live2D model assets into the project when applying character presets.
 - Expose template authoring combos in the timeline insert menu with source metadata.
-- Create and edit AI performance templates in the `SettingsDialog` "项目模板" tab, including character IDs, aliases, and Motion/Expression semantics. Template IDs, performance profile IDs, and profile names are managed internally and omitted from the editor.
+- Create and edit Live2D performance packages from the main toolbar, collect motions and expressions into package characters, and describe each resource.
 
 Performance templates first match scene characters by exact character ID. When IDs differ, template aliases match scene character names after Unicode normalization, trimming, and case folding; matching is exact, never fuzzy. Legacy `canonicalName` values become aliases during loading. Newly saved characters use only IDs and aliases.
 
-With a project open, the editor displays matched character names, unmatched roles, or matching conflicts using the current scene characters and enabled templates. Results update immediately when IDs or aliases change. Multiple equal-rank candidates for a scene character, or multiple scene characters for one template role, appear as conflicts.
+Existing profiles continue to load using these matching rules. Their former authoring UI is retired. Package authoring does not discover project characters or perform alias matching.
 
 Deferred capabilities are tracked in `docs/ksm-adr/TODO.md`.
+
+## Exact resource explanations and annotation packages
+
+Open **Live2D 动作** in the main toolbar, create a package character, choose a source model, and collect motions and expressions with checkboxes, `>` / `<` controls or bidirectional drag and drop. Prefix filtering supports bulk selection, and the automatic route creates characters from the penultimate slash-delimited segment: `mygo/anon/smile01` belongs to `anon`, and `a/b/c/d.json` belongs to `c`. Unprefixed resources enter `通用`. Edit the selected resource’s description below the collected list, then save from the fixed footer. Descriptions belong to motions and expressions; the workspace has no package or character description fields. Preview actors are selected independently.
+
+Existing `performanceAnnotations[]` and legacy `performanceProfiles` keep their file and loading contracts. Exact resource identity still separates model references and SDK keys, project annotations retain precedence, and same-scope conflicts remain visible to catalog consumers. Their former combined editing UI is retired. See [ADR-0040](../adr/0040-performance-annotation-artifact.md) and [ADR-0041](../adr/0041-live2d-performance-packages.md).
 
 ## Package Layout
 
@@ -114,6 +120,7 @@ Supported top-level capability fields:
 - `authoringCombos`
 - `dialogueStyles`
 - `performanceProfiles`
+- `performanceAnnotations` (independent annotation schema v1)
 - `visualRecipes`
 - `sceneBlueprints`
 - `lightingPresets`
@@ -283,8 +290,9 @@ The Template Capability Config exposes a default dialogue style selector. The di
 In an open project, the TopBar interface is kept streamlined, and template management is hosted in `SettingsDialog` under the "项目模板" (`templates`) tab. In this tab, users can:
 1. Import new template ZIP packages (installed directly into the local application template library with an immediate discovery refresh);
 2. Manage template package enablement and precedence order for the open project;
-3. Configure default dialogue styles and import selected template characters into the open scene (copying model assets, preserving variants, and persisting into the current `SceneDocumentV5`);
-4. Create and edit AI performance profiles (`TemplatePerformanceProfileEditor`).
+3. Configure default dialogue styles and import selected template characters into the open scene (copying model assets, preserving variants, and persisting into the current `SceneDocumentV5`).
+
+Reusable Live2D motions and expressions are edited as packages through the toolbar’s **Live2D 动作** workspace: create package characters, select source models, collect resources and save. Prefix-based bulk selection and automatic character creation are supported. Existing AI performance profiles and exact resource annotations continue to load through their established file contracts.
 
 Scene blueprint, template asset calls, environment, text, audio, and export preset application are represented in the manifest and project metadata contracts, but their user-facing application flows are intentionally deferred.
 

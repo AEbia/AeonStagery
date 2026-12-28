@@ -103,6 +103,7 @@ export class Cubism2MotionSamplingError extends Error {
     message: string,
     readonly code:
       | 'motion-not-found'
+      | 'motion-file-unavailable'
       | 'invalid-duration'
       | 'parameter-missing-in-model'
       | 'non-finite-sample'
@@ -137,7 +138,7 @@ function resolveMotionSource(
   motionKey: string,
 ): ResolvedMotionSource | null {
   const settings = target.motionManager?.settings;
-  const definitions = settings?.motions?.[motionKey];
+  const definitions = target.motionManager?.definitions?.[motionKey] ?? settings?.motions?.[motionKey];
   if (!Array.isArray(definitions) || definitions.length === 0) {
     console.warn(`[CustomMotionSampler] resolveMotionSource: 动作 "${motionKey}" 未在模型 settings.motions 中找到`, {
       motionKeys: settings?.motions ? Object.keys(settings.motions) : '(settings.motions 不存在)',
@@ -188,7 +189,7 @@ async function loadIsolatedMotion(
     console.error(`[CustomMotionSampler] 读取 motion 文件失败 "${source.fileUrl}":`, error);
     throw new Cubism2MotionSamplingError(
       `Failed to read source motion "${source.fileUrl}": ${message}`,
-      'queue-evaluation-failed',
+      'motion-file-unavailable',
     );
   }
 

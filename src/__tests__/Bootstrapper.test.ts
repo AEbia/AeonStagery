@@ -115,6 +115,55 @@ function bootstrapCtxWithEngine() {
 }
 
 describe('Bootstrapper', () => {
+  it.each(['wave', 'hero/wave', 'hero:wave'])('preserves native composite motion timing for %s when package lookup is enabled', async key => {
+    const { ctx, engine } = bootstrapCtxWithEngine();
+    const model = '/fixture/composite.wmdl';
+    const motion = (duration: number) => JSON.stringify({ Version: 3, Meta: { Duration: duration, Fps: 30 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, duration, 10] }] });
+    const files = new Map([
+      [model, JSON.stringify({ modelRelativePath: 'main.model3.json', subModels: [{ modelRelativePath: 'sub.model3.json' }] })],
+      ['/fixture/main.model3.json', JSON.stringify({ FileReferences: { Moc: 'main.moc3', Motions: { 'hero/wave': [{ File: 'main.motion3.json' }] } } })],
+      ['/fixture/sub.model3.json', JSON.stringify({ FileReferences: { Moc: 'sub.moc3', Motions: { 'hero/wave': [{ File: 'sub.motion3.json' }] } } })],
+      ['/fixture/main.motion3.json', motion(1)],
+      ['/fixture/sub.motion3.json', motion(4)],
+    ]);
+    const read = vi.spyOn(ctx.services.fileAccess, 'readFile').mockImplementation(async path => {
+      const data = files.get(path);
+      if (data === undefined) throw new Error(`Missing fixture: ${path}`);
+      return { path, data };
+    });
+    const resolve = vi.spyOn(ctx.services.projectResources, 'resolveForRead').mockImplementation(async reference => reference);
+    const session = vi.spyOn(ctx.services.performancePackages, 'createReadSession');
+    const document: CurrentSceneDocument = { schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'composite-duration',
+      meta: { title: 'Composite duration', characters: [{ id: 'hero', name: 'Hero', model }] },
+      statements: [{ id: 'wave', type: 'characterPerformance', time: 2,
+        params: { target: 'hero', motion: { kind: 'resource', key: 'wave' } } }],
+    };
+    try {
+      await ctx.services.semanticDocument.applyDocument(document);
+      const withoutPackages = engine.loadPreparedScene.mock.calls.at(-1)![0];
+      session.mockResolvedValue({ state: { schemaVersion: 1, packages: [], modelOwners: { [model]: 'hero' } },
+        manifests: [], diagnostics: [], models: new Map(), projectRoot: null });
+      document.statements[0] = { id: 'wave', type: 'characterPerformance', time: 2,
+        params: { target: 'hero', motion: { kind: 'resource', key } } };
+
+      await ctx.services.semanticDocument.applyDocument(document);
+      const withPackages = engine.loadPreparedScene.mock.calls.at(-1)![0];
+
+      expect(withoutPackages.durationSeconds).toBe(6);
+      expect(withPackages.durationSeconds).toBe(withoutPackages.durationSeconds);
+      expect(ctx.stores.document.getCurrentSceneDocumentSnapshot()?.statements[0].params)
+        .toMatchObject({ motion: { kind: 'resource', key, durationSeconds: 4 } });
+      expect(withPackages.actions.find(action => action.action === 'playMotion')?.params.motion)
+        .toMatchObject({ kind: 'resource', key: 'hero/wave' });
+    } finally {
+      session.mockRestore();
+      resolve.mockRestore();
+      read.mockRestore();
+      await ctx.dispose();
+    }
+  });
+
   it.each(['success', 'reload-failure', 'save-failure'] as const)('queues format changes and handles %s before reporting completion', async (outcome) => {
     const { ctx, engine } = bootstrapCtxWithEngine();
     const project: ProjectState = {

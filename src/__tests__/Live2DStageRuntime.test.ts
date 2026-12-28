@@ -12,7 +12,7 @@ import { CubismPixiLive2DAdapter } from '../engine/Live2DRuntimeAdapter';
 import { createCubismModelFixture } from './helpers/cubismModelFixture';
 import { acquireSharedRuntimeClockLock, releaseSharedRuntimeClockLock } from '../engine/live2d/runtime/Live2DRuntimeClockCoordinator';
 import { createLive2DModelHandle } from '../engine/live2d/runtime/Live2DRuntimeControlModule';
-import { mockControls } from './helpers/mockLive2DRuntimeAdapter';
+import { mockControls, mockAdapter } from './helpers/mockLive2DRuntimeAdapter';
 import { Bounds, Container, ObservablePoint } from 'pixi.js';
 import { stageManager } from '../engine/StageManager';
 import { installLive2DRenderPreparation } from '../engine/live2d/runtime/Live2DRenderPreparation';
@@ -78,6 +78,41 @@ describe('Live2DStageRuntime', () => {
     } as unknown as Live2DRuntimeAdapter;
     vi.spyOn(runtimeAdapter, 'getLive2DRuntimeAdapter').mockReturnValue(adapter);
   });
+
+  it.each(['figure/hero/model.json', '@mount/library/hero/model.json'])(
+    'registers package motions and expressions for stable source %s loaded by URL', async sourceModel => {
+      vi.stubGlobal('window', { aeonStageryAPI: { fs: { readTextFile: async () => ({ success: true, data: '{"model":"hero.moc"}' }) } } });
+      const model = Object.assign(new Container(), { anchor: new ObservablePoint({ _onUpdate: () => {} }) });
+      const packageControls = mockControls({ getParameterMetadata: () => [{ id: 'PARAM_ANGLE_X', index: 0, source: 'runtime' }] });
+      const packageAdapter = mockAdapter({ createTestControls: () => packageControls, createModel: async () => model });
+      vi.mocked(runtimeAdapter.getLive2DRuntimeAdapter).mockReturnValue(packageAdapter);
+      const resources = new Live2DModelResources(() => 'D:/project', () => packageAdapter);
+      await resources.configurePerformances(['motion', 'expression'].map(kind => ({ model: sourceModel, resource: {
+        runtimeKey: `@performance/${kind}/shared`, kind: kind as 'motion' | 'expression', runtimeFamily: 'cubism2',
+        asset: { source: 'shared', runtimeUri: 'asset://shared' }, metadata: { requiredParameterIds: ['PARAM_ANGLE_X'] },
+      } })));
+      vi.spyOn(stageManager, 'getApp').mockReturnValue({ ticker: { add: () => {} }, renderer: {} } as unknown as ReturnType<typeof stageManager.getApp>);
+      vi.spyOn(stageManager, 'getLayer').mockReturnValue(new Container());
+      const stage = new Live2DStageRuntime({
+        dispatchMotion, describeInvalidModelState: () => null,
+        repairCorruptedModel: async () => {}, maybeInstallCustomMotionStage: () => {},
+        resolveCustomMotionSceneTime: () => 0, getScriptEngine: () => null,
+        getCamera: () => null, isExportMode: () => false, applyIntent: () => {},
+      }, resources);
+      try {
+        await stage.addCharacter('hero', 'asset://localhost/D:/resolved/hero/model.json', {}, sourceModel);
+        expect(packageControls.registerExternalMotion).toHaveBeenCalledWith(model, '@performance/motion/shared', expect.anything(), expect.anything());
+        expect(packageControls.registerExternalExpression).toHaveBeenCalledWith(model, '@performance/expression/shared', expect.anything(), expect.anything());
+        expect(resources.getPerformanceReports()).toHaveLength(2);
+        await resources.configurePerformances([]);
+        expect(packageControls.unregisterExternalPerformance).toHaveBeenCalledTimes(2);
+      } finally {
+        stage.removeCharacter('hero');
+        resources.close();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+      }
+    });
 
   it('settles cold drawable geometry before publishing a character anchor', async () => {
     const resources = new Live2DModelResources(() => '');

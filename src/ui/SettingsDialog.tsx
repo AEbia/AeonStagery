@@ -1,3 +1,4 @@
+import { SettingsSection as Section, SettingsItem as SettingItem, SettingsSegmentedControl as SegmentedControl, SettingsTextInput as TextInput } from './settings/SettingsControls';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   IconX,
@@ -70,7 +71,8 @@ function getProjectVoiceGenerationConfiguration(project: ProjectState | null): P
 }
 
 export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'general', onClose, directoryPicker, templateContent }: SettingsDialogProps) => {
-  const dialogRef = useModalDialog(onClose, isOpen);
+  const closeSettings = onClose;
+  const dialogRef = useModalDialog(closeSettings, isOpen);
   const tabIdPrefix = React.useId();
   const { settings, setSetting } = useSettings();
   const app = useOptionalApp();
@@ -248,7 +250,7 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
   return (
     <div
       className={`dialog-overlay${stateClass}`}
-      onClick={onClose}
+      onClick={closeSettings}
     >
       <div
         ref={dialogRef}
@@ -308,7 +310,7 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
               </h3>
               <p className="settings-dialog__scope">{tabs.length ? activeCategory.description : '按功能名称查找设置分类'}</p>
             </div>
-            <button type="button" className="btn btn--icon settings-dialog__close" onClick={onClose} aria-label="关闭设置">
+            <button type="button" className="btn btn--icon settings-dialog__close" onClick={closeSettings} aria-label="关闭设置">
               <IconX width={18} height={18} />
             </button>
           </header>
@@ -377,28 +379,43 @@ export const SettingsDialog = ({ isOpen, isClosing = false, initialTab = 'genera
 
 
             {activeTab === 'engine' && (
-              <Section title="预烘焙与回放">
-                <SettingItem
-                  title="启用预烘焙"
-                  description="在后台空闲时提前计算并缓存 Live2D 动作变形关键帧快照，减少长剧本播放卡顿。"
-                  control={<Toggle label="启用预烘焙" active={settings.preBakeEnabled} onChange={(value) => setSetting('preBakeEnabled', value)} />}
-                />
-                <SettingItem
-                  title="烘焙精度"
-                  description="预烘焙采样的切片步长（秒）。数值越小采样越密、运动过渡越细腻，但会占用更多内存与后台 CPU。"
-                  control={<Slider label="烘焙精度" min={0.05} max={1} step={0.05} value={settings.bakePrecision} onChange={(value: number) => setSetting('bakePrecision', value)} suffix="s" />}
-                />
-                <SettingItem
-                  title="预烘焙防抖"
-                  description="连续拖拽或调整关键帧后等待该时长再启动后台烘焙，避免频繁重复计算浪费 CPU 算力。"
-                  control={<Slider label="预烘焙防抖" min={100} max={2000} step={50} value={settings.preBakeDebounce} onChange={(value: number) => setSetting('preBakeDebounce', value)} suffix="ms" />}
-                />
-                <SettingItem
-                  title="快照上限"
-                  description="关键帧快照的最大步数缓存限制。"
-                  control={<Slider label="快照上限" min={100} max={20000} step={200} value={settings.snapshotMaxCount} onChange={(value: number) => setSetting('snapshotMaxCount', value)} />}
-                />
-              </Section>
+              <div className="settings-dialog__stack settings-dialog__stack--loose">
+                <Section title="预烘焙与回放">
+                  <SettingItem
+                    title="启用预烘焙"
+                    description="在后台空闲时提前计算并缓存 Live2D 动作变形关键帧快照，减少长剧本播放卡顿。"
+                    control={<Toggle label="启用预烘焙" active={settings.preBakeEnabled} onChange={(value) => setSetting('preBakeEnabled', value)} />}
+                  />
+                  <SettingItem
+                    title="烘焙精度"
+                    description="预烘焙采样的切片步长（秒）。数值越小采样越密、运动过渡越细腻，但会占用更多内存与后台 CPU。"
+                    control={<Slider label="烘焙精度" min={0.05} max={1} step={0.05} value={settings.bakePrecision} onChange={(value: number) => setSetting('bakePrecision', value)} suffix="s" />}
+                  />
+                  <SettingItem
+                    title="预烘焙防抖"
+                    description="连续拖拽或调整关键帧后等待该时长再启动后台烘焙，避免频繁重复计算浪费 CPU 算力。"
+                    control={<Slider label="预烘焙防抖" min={100} max={2000} step={50} value={settings.preBakeDebounce} onChange={(value: number) => setSetting('preBakeDebounce', value)} suffix="ms" />}
+                  />
+                  <SettingItem
+                    title="快照上限"
+                    description="关键帧快照的最大步数缓存限制。"
+                    control={<Slider label="快照上限" min={100} max={20000} step={200} value={settings.snapshotMaxCount} onChange={(value: number) => setSetting('snapshotMaxCount', value)} />}
+                  />
+                </Section>
+                <Section title="Live2D 兼容" last>
+                  <SettingItem
+                    title="自动兼容数字表情混合模式"
+                    description="加载或收录 Cubism 3 表情文件时，将非标准数字混合模式（0/1/2）自动转换为标准写法。"
+                    control={
+                      <Toggle
+                        label="自动兼容数字表情混合模式"
+                        active={settings.autoConvertUnityExpressionBlend}
+                        onChange={(value) => setSetting('autoConvertUnityExpressionBlend', value)}
+                      />
+                    }
+                  />
+                </Section>
+              </div>
             )}
 
             {activeTab === 'ai' && (
@@ -1276,29 +1293,6 @@ function AiProseSettingsSection({
   );
 }
 
-const Section = ({ title, children, last = false }: { title?: string; children: React.ReactNode; last?: boolean }) => (
-  <section className={`settings-dialog__section${last ? ' settings-dialog__section--last' : ''}`}>
-    {title && (
-      <div className="settings-dialog__section-title">
-        {title}
-      </div>
-    )}
-    <div className="settings-dialog__section-body">{children}</div>
-  </section>
-);
-
-const SettingItem = ({ title, description, control }: { title: string; description?: string; control: React.ReactNode }) => (
-  <div className="settings-dialog__setting">
-    <div className="settings-dialog__setting-copy">
-      <div className="settings-dialog__setting-title">
-        <span>{title}</span>
-        {description && <InfoTip content={description} title={title} ariaLabel={`${title}说明`} />}
-      </div>
-    </div>
-    <div className="settings-dialog__setting-control">{control}</div>
-  </div>
-);
-
 const Toggle = ({ label, active, onChange, disabled }: { label: string; active: boolean; onChange: (value: boolean) => void; disabled?: boolean }) => (
   <button
     type="button"
@@ -1355,62 +1349,12 @@ function formatCompactNumber(value: number, maxFractionDigits: number): string {
   });
 }
 
-const SegmentedControl = <T extends string | number | boolean,>({ options, value, onChange, ariaLabel }: { options: { label: string; value: T }[]; value: T; onChange: (value: T) => void; ariaLabel?: string }) => (
-  <div role="group" aria-label={ariaLabel} className="settings-dialog__segmented">
-    {options.map((option) => (
-      <button
-        key={option.label}
-        type="button"
-        onClick={() => onChange(option.value)}
-        aria-pressed={value === option.value}
-        className={`btn settings-dialog__segmented-option${value === option.value ? ' is-active' : ''}`}
-      >
-        {option.label}
-      </button>
-    ))}
-  </div>
-);
-
 const InfoCard = ({ label, value }: { label: string; value: string }) => (
   <div className="settings-dialog__info-card">
     <div className="settings-dialog__info-label">{label}</div>
     <div className="settings-dialog__info-value">{value}</div>
   </div>
 );
-
-interface SettingsTextInputProps {
-  ariaLabel: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  style?: React.CSSProperties;
-  inputStyle?: React.CSSProperties;
-  disabled?: boolean;
-  readOnly?: boolean;
-}
-
-const TextInput = ({ ariaLabel, value, onChange, placeholder, style, inputStyle, disabled, readOnly }: SettingsTextInputProps) => {
-  const [isFocused, setIsFocused] = useState(false);
-  return (
-    <div className="settings-dialog__input-wrap" style={style}>
-      <input
-        type="text"
-        name={ariaLabel}
-        autoComplete="off"
-        aria-label={ariaLabel}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
-        disabled={disabled}
-        readOnly={readOnly}
-        className={`settings-dialog__input${isFocused ? ' is-focused' : ''}`}
-        style={inputStyle}
-      />
-    </div>
-  );
-};
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || '未知错误');

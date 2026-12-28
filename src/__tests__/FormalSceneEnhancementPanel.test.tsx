@@ -8,7 +8,7 @@ import {
   TemplatePackageCatalog,
   createLoadedTemplatePackage,
 } from '../services/template-package';
-import { buildEnhancementCapabilityPorts } from '../ui/hooks/useEnhancementCapabilityPorts';
+import type { ModelCapabilityPort } from '../services/ai-authoring/ModelCapabilityPort';
 import { FormalSceneEnhancementPanel } from '../ui/FormalSceneEnhancementPanel';
 
 const mocks = vi.hoisted(() => ({
@@ -47,6 +47,10 @@ vi.mock('../ui/context/AppContext', () => ({
       aiProse: mocks.composition,
       templatePackages: mocks.templatePackages,
       semanticAuthoring: {},
+      fileAccess: {
+        readFile: async (path: string) => ({ path, data: JSON.stringify({ FileReferences: { Motions: { 'hero/wave01': [{ File: 'wave.motion3.json' }] } } }) }),
+        readAsset: async (path: string) => ({ path, data: '' }),
+      },
     },
   }),
   useDocumentStore: () => ({ version: mocks.documentVersion }),
@@ -93,7 +97,7 @@ function profilePackage() {
       schemaVersion: 1,
       characters: [{
         id: 'hero',
-        canonicalName: 'Hero',
+        aliases: ['Hero'],
         motions: [{ key: 'hero/wave01', description: '挥手' }],
       }],
     }],
@@ -104,34 +108,6 @@ afterEach(() => {
   vi.clearAllMocks();
   orchestratorMocks.constructorOptions = undefined;
   mocks.templatePackages = null;
-});
-
-describe('buildEnhancementCapabilityPorts', () => {
-  it('builds a performance profile provider from the template package catalog', () => {
-    const ports = buildEnhancementCapabilityPorts({
-      document: mocks.document,
-      templatePackages: new TemplatePackageCatalog([profilePackage()]),
-      modelCapabilities: {
-        'char-hero': { motions: ['hero/wave01'], expressions: [], ready: true },
-      },
-    });
-
-    expect(ports.profileProvider).not.toBeNull();
-    const resolution = ports.profileProvider!.resolveCharacter({ id: 'char-hero', name: 'Hero' });
-    expect(resolution.status).toBe('matched');
-    expect(ports.modelCapabilityPort.hasModelConfigured('char-hero')).toBe(true);
-    expect(ports.modelCapabilityPort.motionsForCharacter('char-hero')).toEqual(['hero/wave01']);
-    expect(ports.modelCapabilityPort.capabilitiesReadyForCharacter!('char-hero')).toBe(true);
-    expect(ports.cinematicCapabilityPort).toBeTruthy();
-  });
-
-  it('returns a null profile provider when the catalog exposes no performance profile', () => {
-    const ports = buildEnhancementCapabilityPorts({
-      document: mocks.document,
-      templatePackages: new TemplatePackageCatalog([]),
-    });
-    expect(ports.profileProvider).toBeNull();
-  });
 });
 
 describe('FormalSceneEnhancementPanel', () => {
@@ -146,20 +122,16 @@ describe('FormalSceneEnhancementPanel', () => {
     });
 
     const options = orchestratorMocks.constructorOptions! as {
-      modelCapabilities?: {
-        hasModelConfigured: (characterId: string) => boolean;
-        motionsForCharacter: (characterId: string) => readonly string[];
-      };
+      modelCapabilities: ModelCapabilityPort;
       cinematicCapabilities?: Record<string, unknown>;
-      profileProvider: { resolveCharacter: (identity: { id: string; name: string }) => { status: string } };
     };
-    expect(options.modelCapabilities).toBeTruthy();
-    expect(options.modelCapabilities?.hasModelConfigured('char-hero')).toBe(true);
-    expect(options.modelCapabilities?.motionsForCharacter('char-hero')).toEqual(['hero/wave01']);
+    const snapshot = await options.modelCapabilities.queryAt({
+      document: mocks.document,
+      locator: { kind: 'insert-statement', statementIndex: 0, time: 0, target: 'char-hero' },
+    });
+    expect(snapshot).toMatchObject({ status: 'ready', motions: [{ key: 'hero/wave01', description: '挥手' }] });
+    expect(mocks.characterAdapter.getModelDataFromPath).not.toHaveBeenCalled();
     expect(options.cinematicCapabilities).toBeUndefined();
-    expect(options.profileProvider).toBeTruthy();
-    const resolution = options.profileProvider.resolveCharacter({ id: 'char-hero', name: 'Hero' });
-    expect(resolution.status).toBe('matched');
     expect(screen.getByText('正式增强')).toBeTruthy();
     expect(screen.queryByText('电影感')).toBeNull();
     expect(screen.getByText('预览应用')).toBeTruthy();

@@ -1,3 +1,4 @@
+import { installCubism2ExternalPerformances } from './Cubism2ExternalPerformances';
 import type { Live2DRuntimeClock } from '../live2d/runtime/Live2DRuntimeClockCoordinator';
 import * as PIXI from 'pixi.js';
 import type { Live2DRuntimeDescriptor } from '../Live2DRuntimeResolver';
@@ -133,6 +134,7 @@ export class Cubism2PixiLive2DAdapter implements Live2DRuntimeAdapter {
         guardExternalGl(renderer, prepare);
       });
     }
+    installCubism2ExternalPerformances(model);
     return model;
   }
 

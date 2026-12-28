@@ -1,3 +1,5 @@
+import { PerformancePackageService } from '../live2d/PerformancePackageService';
+import type { IFileAccess } from '../io/IFileAccess';
 import * as fs from 'fs';
 import * as path from 'path';
 import { sceneDocumentCodec } from '../semantic-scene';
@@ -28,6 +30,17 @@ import {
   createProjectAgentOverviewPort,
   type ProjectAgentOverviewSource,
 } from '../project-agent-service/ProjectAgentOverviewPort';
+import { ResourceAuthoringIndexBuilder } from '../resource-authoring/ResourceAuthoringIndexBuilder';
+import { listResourceFiles } from '../resource-authoring/ResourceFileScanner';
+import { performanceFileKind } from '../resource-authoring/PerformanceFileKinds';
+import { discoverExternalPerformanceFiles } from '../live2d/ExternalPerformanceFiles';
+import { TemplateAssetResolver } from '../template-package/TemplateAssetResolver';
+import { templateMetadataMatchesId } from '../template-package/TemplatePackageManifest';
+import { Live2DPerformanceCatalog } from '../live2d/Live2DPerformanceCatalog';
+import { createModelCapabilityPort } from '../ai-authoring/ModelCapabilityPort';
+import { createProjectAgentPerformanceCatalogResolver } from '../project-agent-service/ProjectAgentPerformanceCatalogResolver';
+import { TemplatePackageDiscovery } from '../template-package/TemplatePackageDiscovery';
+import { createPerformanceProfileProviderFromTemplatePackages } from '../template-package/TemplatePerformanceProfileProvider';
 import { runProjectAgentSceneValidation } from '../project-agent-service/ProjectAgentSceneValidation';
 import { createProjectAgentAuthoringGate } from '../project-agent-service/ProjectAgentAuthoringGate';
 import { describeProjectAgentDialogueStyles } from '../project-agent-service/ProjectAgentDialogueStyles';
@@ -55,6 +68,9 @@ export interface StandaloneProjectAgentEngineOptions {
   readonly provider: StandaloneAgentProviderConfig;
   readonly accessMode?: ProjectAgentAccessMode;
   readonly externalMounts?: readonly ExternalLibraryMount[];
+  /** Optional shared user-library root (`<userData>`) for cross-project performance packages. */
+  readonly libraryRoot?: string;
+  readonly getLibraryRoot?: () => Promise<string | null> | string | null;
   readonly transport?: AiConversationTransport;
   readonly capabilityService?: ProjectAgentCapabilityService;
   readonly onStatus?: (status: ProjectAgentTaskStatusPayload) => void;
@@ -201,11 +217,40 @@ export class StandaloneProjectAgentEngine {
       getProjectRoot: () => options.projectDir,
       getExternalMounts,
     });
+    const performanceFiles = {
+      readFile: async (file: string) => ({ path: file, data: await fsAdapter.readTextFile(file) }),
+      stat: (file: string) => fsAdapter.stat(file),
+      join: (...parts: string[]) => fsAdapter.join(...parts),
+      dirname: async (file: string) => path.dirname(file),
+      exists: async (file: string) => (await fsAdapter.stat(file)) !== null,
+      readDir: async (directory: string) => Promise.all((await fsAdapter.readDir(directory)).map(async entry => ({
+        name: entry.name, isDirectory: entry.isDirectory, path: await fsAdapter.join(directory, entry.name),
+      }))),
+    };
+    const resolveLibraryRoot = async (): Promise<string | null> => {
+      const configured = await options.getLibraryRoot?.();
+      return configured ?? options.libraryRoot ?? null;
+    };
+    const templateDiscovery = new TemplatePackageDiscovery(performanceFiles);
+    const discoverPackages = async () => {
+      const libraryRoot = await resolveLibraryRoot();
+      return templateDiscovery.discoverFromLibraryRoots({
+        projectRoot: options.projectDir,
+        libraryRoots: [
+          options.projectDir,
+          ...(libraryRoot ? [libraryRoot] : []),
+          ...getExternalMounts().map(mount => mount.path),
+        ],
+      });
+    };
+    let discovered = await discoverPackages();
+    if (discovered.issues.length) return failed('invalid_template_packages', discovered.issues.map(issue => issue.message).join('; '));
+    let performanceProfiles = createPerformanceProfileProviderFromTemplatePackages(discovered.packages, metadata.templates?.enabledTemplateIds);
     const resourcePorts = createProjectAgentResourcePorts({
       fs: fsAdapter,
       getProject: () => projectState,
       getExternalMounts,
-      getTemplatePackages: () => [],
+      getTemplatePackages: () => discovered.packages,
     });
     const imagePort = createProjectAgentImageReadPort({
       fs: fsAdapter,
@@ -213,6 +258,56 @@ export class StandaloneProjectAgentEngine {
       getExternalMounts,
     });
 
+    const packageFiles: IFileAccess = {
+      ...performanceFiles,
+      readAsset: performanceFiles.readFile,
+      readBinaryFile: async file => ({ path: file, data: Uint8Array.from(await fs.promises.readFile(file)).buffer }),
+      writeFile: async (file, data) => { await fs.promises.writeFile(file, data); },
+      writeBinaryFile: async (file, data) => { await fs.promises.writeFile(file, new Uint8Array(data)); },
+      replaceFile: (source, target) => fs.promises.rename(source, target),
+      ensureDir: async directory => { await fs.promises.mkdir(directory, { recursive: true }); },
+      copyFile: (source, target) => fs.promises.copyFile(source, target),
+      realpath: file => fs.promises.realpath(file),
+      basename: async file => path.basename(file), extname: async file => path.extname(file),
+      showOpenDialog: async () => null, showSaveDialog: async () => null,
+    };
+    const performancePackages = new PerformancePackageService(packageFiles, {
+      getProjectRoot: () => projectState.rootPath,
+      getLibraryRoot: resolveLibraryRoot,
+      resolveForRead: resourcePorts.resolveForRead,
+      catalog: { getPackages: () => discovered.packages, refresh: async () => { discovered = await discoverPackages(); } },
+    });
+    const rawPerformanceCatalog = new Live2DPerformanceCatalog(performanceFiles, resourcePorts.resolveForRead, async include => {
+      const index = await new ResourceAuthoringIndexBuilder(performanceFiles).build(projectState, discovered.packages);
+      for (const mount of getExternalMounts()) {
+        for (const file of await listResourceFiles(performanceFiles, mount.path)) {
+          const key = performanceFileKind(file);
+          if (key) index.add({ key, namespace: 'project', portablePath: `@mount/${mount.id}/${file}`, source: 'convention' });
+        }
+      }
+      return discoverExternalPerformanceFiles(index.entries(), performanceFiles, async candidate => {
+        if (candidate.namespace === 'project') return resourcePorts.resolveForRead(candidate.portablePath);
+        const template = discovered.packages.find(pkg => templateMetadataMatchesId(pkg.manifest.template, candidate.namespace));
+        if (!template) throw new Error(`Template is unavailable: ${candidate.namespace}`);
+        return new TemplateAssetResolver(performanceFiles).resolveAsset(template, candidate.portablePath);
+      }, include);
+    }, performancePackages);
+    const performanceCatalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection' | 'resolveAuthoredSelection'> = {
+      async query(input) {
+        const fresh = await discoverPackages();
+        if (fresh.issues.length) throw new Error(fresh.issues.map(issue => issue.message).join('; '));
+        discovered = fresh;
+        performanceProfiles = createPerformanceProfileProviderFromTemplatePackages(fresh.packages, metadata.templates?.enabledTemplateIds);
+        return rawPerformanceCatalog.query({ ...input, profileProvider: performanceProfiles });
+      },
+      resolveAuthoredSelection: (snapshot, selection) => rawPerformanceCatalog.resolveAuthoredSelection(snapshot, selection),
+      resolveSelection: (snapshot, selection) => rawPerformanceCatalog.resolveSelection(snapshot, selection),
+    };
+    const performanceRevision = () => JSON.stringify([projectState.rootPath, metadata.projectId, metadata.assetRoots,
+      metadata.embeddedLibraryMounts, getExternalMounts(), metadata.templates?.enabledTemplateIds]);
+    const performanceCapabilities = createModelCapabilityPort(performanceCatalog, () => ({
+      profileProvider: performanceProfiles, sourceRevision: performanceRevision(),
+    }));
     const projectAgentReadPorts: ProjectAgentReadPorts = {
       overview: createProjectAgentOverviewPort({
         getSource: (): ProjectAgentOverviewSource => ({
@@ -256,6 +351,7 @@ export class StandaloneProjectAgentEngine {
         validate: createProjectAgentAuthoringGate({
           validateStructure: runProjectAgentSceneValidation,
           inspectResource: resourcePorts.resourceInspect.inspectResource,
+          performanceCapabilities,
         }),
       },
       authoring: {
@@ -285,6 +381,10 @@ export class StandaloneProjectAgentEngine {
       host,
       readPorts: projectAgentReadPorts,
       writePorts: projectAgentWritePorts,
+      performanceCatalog: createProjectAgentPerformanceCatalogResolver({
+        getSceneSnapshot: () => documentStore.getCurrentSceneDocumentSnapshot(), catalog: performanceCatalog,
+        profileProvider: performanceProfiles, sourceRevision: performanceRevision,
+      }),
       baseSystemPrompt,
       resolveProvider: () => ({
         endpoint: options.provider.endpoint,

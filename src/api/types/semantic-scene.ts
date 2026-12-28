@@ -925,6 +925,18 @@ export type PreparedCompiledAction = Omit<CompiledAction, 'params'> & {
 
 export type PreparedCompiledScene = Omit<CompiledScene, 'actions'> & {
   readonly kind: 'prepared-compiled-scene';
+  /** Authored selections resolve against the same generation as runtime resources. */
+  readonly live2dMotionSelections?: readonly {
+    readonly model: string;
+    readonly key: string;
+    readonly runtimeKey: string;
+    /** Optional regeneration source; register only when sampling is requested. */
+    readonly samplingResource?: import('../../engine/runtime/Live2DRuntimeContracts').Live2DPerformanceResource;
+  }[];
+  readonly live2dPerformances?: readonly {
+    readonly model: string;
+    readonly resource: import('../../engine/runtime/Live2DRuntimeContracts').Live2DPerformanceResource;
+  }[];
   readonly actions: readonly PreparedCompiledAction[];
 };
 

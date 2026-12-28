@@ -16,7 +16,7 @@ import {
 } from '../services/project-agent-standalone/StandaloneProjectAgentEngine';
 import { createProjectAgentBenchmarkScene } from '../services/project-agent-benchmark/ProjectAgentBenchmarkFixture';
 import { sceneDocumentCodec } from '../services/semantic-scene';
-import type { DialogueImagePresentation } from '../api/types/semantic-scene';
+import { SCENE_SCHEMA_VERSION, type CurrentSceneDocument, type DialogueImagePresentation } from '../api/types/semantic-scene';
 import { projectMetadataCodec } from '../services/project/ProjectMetadataCodec';
 
 const PROVIDER: StandaloneAgentProviderConfig = {
@@ -246,6 +246,64 @@ describe('StandaloneProjectAgentEngine.open', () => {
 });
 
 describe('StandaloneProjectAgentEngine rounds', () => {
+  it('refreshes project exact descriptions and gates writes after querying the outfit model', async () => {
+    const scene: CurrentSceneDocument = { schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'test-scene', meta: {
+      title: 'Position scene', characters: [{ id: 'a', name: 'A', model: 'figure/base.model3.json', variants: [{ name: 'outfit', model: 'figure/outfit.model3.json' }] }],
+    }, statements: [
+      { id: 'enter', time: 0, type: 'characterPresence', params: { mode: 'enter', id: 'a', model: 'figure/base.model3.json', durationSeconds: 0 } },
+      { id: 'leave', time: 0.5, type: 'characterPresence', params: { mode: 'exit', id: 'a', durationSeconds: 0 } },
+      { id: 'switch', time: 1, type: 'characterPresence', params: { mode: 'enter', id: 'a', model: 'figure/outfit.model3.json', durationSeconds: 0 } },
+      { id: 'late', time: 2, type: 'characterPerformance', params: { target: 'a', blink: { enabled: true } } },
+    ] };
+    const project = trackTempProject(createTempProject({ sceneDocument: scene }));
+    fs.mkdirSync(path.join(project.dir, 'figure'));
+    for (const name of ['base', 'outfit']) fs.writeFileSync(path.join(project.dir, `figure/${name}.model3.json`), JSON.stringify({ Version: 3,
+      FileReferences: { Moc: 'm.moc3', Textures: [], Motions: { [`${name}Only`]: [{ File: 'm.motion3.json' }] } },
+    }));
+    const annotationPath = path.join(project.dir, 'template', 'acting', 'manifest.v2.json');
+    fs.mkdirSync(path.dirname(annotationPath), { recursive: true });
+    const saveAnnotation = (description: string) => fs.writeFileSync(annotationPath, JSON.stringify({ manifestSchemaVersion: 2,
+      template: { id: 'project.acting', name: 'Acting', version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+      performanceAnnotations: [{ schemaVersion: 1, id: 'exact', name: 'Exact', annotations: [{ id: 'outfit', kind: 'motion',
+        resource: { kind: 'modelEntry', model: 'figure/outfit.model3.json', key: 'outfitOnly' }, description }] }],
+    }));
+    saveAnnotation('Original outfit explanation');
+    const query = { characterId: 'a', purpose: 'apply', position: { kind: 'statement', statementId: 'late' } };
+    const scripted = createScriptedTransport([
+      () => assistantTools([{ name: 'readScene', arguments: {} }, { name: 'searchCharacterCapabilities', arguments: query }]),
+      () => { saveAnnotation('Revised outfit explanation'); return assistantTools([{ name: 'searchCharacterCapabilities', arguments: { ...query, offset: 1 } }]); },
+      () => assistantTools([{ name: 'searchCharacterCapabilities', arguments: query }]),
+      () => assistantTools([{ name: 'applyAuthoringTransaction', arguments: { version: 1, operations: [
+        { kind: 'moveSourceItem', statementId: 'late', time: 0 },
+        { kind: 'updateStatement', statementId: 'late', patch: { params: { motion: { kind: 'resource', key: 'outfitOnly' } } } },
+      ] } }]),
+      () => assistantTools([{ name: 'updateStatement', arguments: { statementId: 'late', patch: { params: { motion: { kind: 'resource', key: 'outfitOnly' } } } } }]),
+      () => assistantText('Complete'),
+    ]);
+    const requests: AiConversationRequest[] = [];
+    const transport: AiConversationTransport = { complete: async request => {
+      if (!isCapabilityProbe(request)) requests.push(structuredClone(request));
+      return scripted.complete(request);
+    } };
+    const engine = await StandaloneProjectAgentEngine.open({ projectDir: project.dir, sceneRelPath: project.sceneRelPath,
+      journalDirectory: path.join(project.dir, 'journal'), provider: PROVIDER, transport });
+    if (!(engine instanceof StandaloneProjectAgentEngine)) throw new Error(JSON.stringify(engine));
+    try {
+      const result = await engine.run('Update the late outfit motion');
+      expect(result.committedReceipts).toHaveLength(1);
+      const toolResults = requests.at(-1)!.messages.filter(message => message.role === 'tool').map(message => ({ name: message.name,
+        payload: message.content.find(block => block.type === 'json')?.value,
+      }));
+      expect(toolResults).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'searchCharacterCapabilities', payload: expect.objectContaining({ ok: true, data: expect.objectContaining({ entries: [expect.objectContaining({ model: 'figure/outfit.model3.json', description: 'Revised outfit explanation' })] }) }) }),
+        expect.objectContaining({ name: 'searchCharacterCapabilities', payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'pagination_changed' }) }) }),
+        expect.objectContaining({ name: 'applyAuthoringTransaction', payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'resource_validation_failed' }) }) }),
+      ]));
+      const saved = sceneDocumentCodec.parseAndValidate(readSceneDocument(project.dir, project.sceneRelPath));
+      expect(saved.statements.find(statement => statement.id === 'late')).toMatchObject({ time: 2, params: { target: 'a', motion: { kind: 'resource', key: 'outfitOnly' } } });
+    } finally { engine.close(); }
+  });
+
   it('uses the saved project image snapshot without loading its template package', async () => {
     const project = trackTempProject(createTempProject());
     const metadata = projectMetadataCodec.parseKnownProjection(JSON.parse(fs.readFileSync(project.projectFilePath, 'utf-8')));
@@ -604,5 +662,112 @@ describe('StandaloneProjectAgentEngine rounds', () => {
     expect(fs.readdirSync(journalB)).toHaveLength(1);
     engineA.close();
     engineB.close();
+  });
+
+  it('discovers unadopted shared user-library performance packages when libraryRoot is configured', async () => {
+    const libraryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-shared-lib-'));
+    try {
+      const modelRel = 'figure/hero/hero.model3.json';
+      const baseScene = createProjectAgentBenchmarkScene();
+      const scene: CurrentSceneDocument = {
+        ...baseScene,
+        meta: {
+          ...baseScene.meta,
+          characters: [{ id: 'hero', name: 'Hero', model: modelRel }],
+        },
+        statements: [
+          { id: 'act', time: 0, type: 'characterPerformance', params: { target: 'hero', motion: '' } },
+        ],
+      };
+      const project = trackTempProject(createTempProject({ sceneDocument: scene }));
+      const modelAbs = path.join(project.dir, modelRel);
+      fs.mkdirSync(path.dirname(modelAbs), { recursive: true });
+      fs.writeFileSync(modelAbs, JSON.stringify({
+        Version: 3,
+        FileReferences: { Moc: 'hero.moc3', Textures: [], Motions: {} },
+      }), 'utf-8');
+
+      const pkgDir = path.join(libraryRoot, 'templates', 'shared-pack');
+      fs.mkdirSync(path.join(pkgDir, 'resources'), { recursive: true });
+      const motionJson = JSON.stringify({
+        Version: 3,
+        Meta: { Duration: 1.5, FadeInTime: 0.2, FadeOutTime: 0.2 },
+        Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1.5, 10] }],
+      });
+      fs.writeFileSync(path.join(pkgDir, 'resources', 'wave.motion3.json'), motionJson, 'utf-8');
+      fs.writeFileSync(path.join(pkgDir, 'manifest.v2.json'), JSON.stringify({
+        manifestSchemaVersion: 2,
+        template: { id: 'shared-pack', name: '共享动作包', version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+        assets: { index: [{ id: 'resources/wave.motion3.json', path: 'resources/wave.motion3.json' }] },
+        performanceResources: {
+          schemaVersion: 1,
+          roles: [{ name: 'Hero' }],
+          entries: [{
+            id: 'entry-wave',
+            kind: 'motion',
+            name: 'wave',
+            sourceKey: 'Hero/wave',
+            owner: 'Hero',
+            description: '热情挥手',
+            files: [{ file: 'resources/wave.motion3.json', format: 'cubism3-motion', parameterIds: ['ParamAngleX'], durationSeconds: 1.5, fadeInSeconds: 0.2, fadeOutSeconds: 0.2 }],
+          }],
+        },
+      }), 'utf-8');
+
+      const scripted = createScriptedTransport([
+        () => assistantTools([{ name: 'searchCharacterCapabilities', arguments: { characterId: 'hero', kind: 'motion' } }]),
+        () => assistantText('已发现共享动作包'),
+      ]);
+      const requests: AiConversationRequest[] = [];
+      const transport: AiConversationTransport = {
+        async complete(request) {
+          if (!isCapabilityProbe(request)) requests.push(structuredClone(request));
+          return scripted.complete(request);
+        },
+      };
+      const engine = await StandaloneProjectAgentEngine.open({
+        projectDir: project.dir,
+        sceneRelPath: project.sceneRelPath,
+        journalDirectory: path.join(project.dir, 'journal'),
+        libraryRoot,
+        provider: PROVIDER,
+        transport,
+      });
+      expect(engine).toBeInstanceOf(StandaloneProjectAgentEngine);
+      if (!(engine instanceof StandaloneProjectAgentEngine)) return;
+      try {
+        await engine.run('列出角色动作');
+        const toolResults = requests.at(-1)!.messages
+          .filter(message => message.role === 'tool')
+          .map(message => ({
+            name: message.name,
+            payload: message.content.find(block => block.type === 'json')?.value,
+          }));
+        expect(toolResults).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            name: 'searchCharacterCapabilities',
+            payload: expect.objectContaining({
+              ok: true,
+              data: expect.objectContaining({
+                entries: expect.arrayContaining([
+                  expect.objectContaining({
+                    kind: 'motion',
+                    key: 'shared-pack@Hero:wave',
+                    description: '热情挥手',
+                    source: 'package',
+                    owner: 'Hero',
+                    packageName: '共享动作包',
+                  }),
+                ]),
+              }),
+            }),
+          }),
+        ]));
+      } finally {
+        engine.close();
+      }
+    } finally {
+      fs.rmSync(libraryRoot, { recursive: true, force: true });
+    }
   });
 });

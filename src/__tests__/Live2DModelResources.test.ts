@@ -1,16 +1,128 @@
 import { createLive2DModelHandle } from '../engine/live2d/runtime/Live2DRuntimeControlModule';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WmdlConfigRegistry } from '../engine/WmdlConfigRegistry';
 import { Live2DModelResources } from '../engine/Live2DModelResources';
 import * as sdk from '../engine/CubismPixiSdk';
 import * as runtimeAdapter from '../engine/Live2DRuntimeAdapter';
 import { mockControls, mockAdapter } from './helpers/mockLive2DRuntimeAdapter';
 import { Container, ObservablePoint } from 'pixi.js';
+import type { Live2DPerformanceResource } from '../engine/runtime/Live2DRuntimeContracts';
 
 describe('Live2DModelResources', () => {
   afterEach(() => {
     delete (global as any).window;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([true, false])('defers regeneration registration until sampling, then cleans up (source available: %s)', async available => {
+    vi.stubGlobal('window', { aeonStageryAPI: { fs: { readTextFile: async () => ({ success: true, data: '{"model":"hero.moc"}' }) } } });
+    const controls = mockControls({
+      getParameterMetadata: () => [{ id: 'PARAM_ANGLE_X', index: 0, source: 'runtime' }],
+      registerExternalMotion: vi.fn(async () => {
+        if (!available) throw new Error('Source motion file deleted');
+        return { status: 'compatible' as const, missingParameterIds: [], ignoredParameterIds: [], diagnostics: [] };
+      }),
+    });
+    const adapter = mockAdapter({ createTestControls: () => controls, createModel: async () =>
+      Object.assign(new Container(), { anchor: new ObservablePoint({ _onUpdate: () => {} }) }) });
+    const resources = new Live2DModelResources(() => 'D:/project', () => adapter);
+    const resource: Live2DPerformanceResource = { runtimeKey: '@performance/motion/derived', kind: 'motion', runtimeFamily: 'cubism2',
+      asset: { source: 'wave.mtn', runtimeUri: 'asset://wave.mtn' }, metadata: { requiredParameterIds: ['PARAM_ANGLE_X'] } };
+    await resources.configurePerformances([], [{ model: 'hero.json', key: 'wave', runtimeKey: resource.runtimeKey, samplingResource: resource }]);
+    try {
+      await resources.loadCharacter('hero', 'hero.json', async loaded => {
+        expect(controls.registerExternalMotion).not.toHaveBeenCalled();
+        if (available) {
+          expect(await resources.prepareMotionSampling(loaded.model, 'hero.json', 'wave')).toBe(resource.runtimeKey);
+          expect(await resources.prepareMotionSampling(loaded.model, 'hero.json', 'wave')).toBe(resource.runtimeKey);
+        } else await expect(resources.prepareMotionSampling(loaded.model, 'hero.json', 'wave')).rejects.toThrow('Source motion file deleted');
+        expect(controls.registerExternalMotion).toHaveBeenCalledTimes(1);
+        loaded.release();
+      });
+      expect(controls.unregisterExternalPerformance).toHaveBeenCalledWith(expect.anything(), resource.runtimeKey);
+      expect(resources.getPerformanceReports()).toEqual([]);
+    } finally { resources.close(); }
+  });
+
+  it.each(['stage', 'bake'] as const)('registers package resources only on the WMDL main model and removes them before %s pool reuse', async purpose => {
+    vi.stubGlobal('window', { aeonStageryAPI: { fs: { readTextFile: async (file: string) => ({ success: true,
+      data: JSON.stringify(file.endsWith('.wmdl') ? { modelRelativePath: 'main/model.json', subModels: [{ modelRelativePath: 'face/model.json' }] } : { model: 'hero.moc' }),
+    }) } } });
+    const controls = mockControls({ getParameterMetadata: vi.fn(() => [{ id: 'PARAM_ANGLE_X', index: 0, source: 'runtime' as const }]) });
+    const created: Container[] = [];
+    const adapter = mockAdapter({ createTestControls: () => controls, createModel: async () => {
+      const model = Object.assign(new Container(), { anchor: new ObservablePoint({ _onUpdate: () => {} }, 0, 0), autoUpdate: false });
+      created.push(model);
+      return model;
+    } });
+    const resources = new Live2DModelResources(() => 'D:/project', () => adapter, purpose);
+    const configs = new WmdlConfigRegistry();
+    configs.register('actor.wmdl', { modelRelativePath: 'main/model.json', subModels: [{ modelRelativePath: 'face/model.json' }] });
+    resources.setWmdlConfigRegistry(configs);
+    await resources.configurePerformances([{ model: 'actor.wmdl', resource: {
+      runtimeKey: '@performance/motion/wave', kind: 'motion', runtimeFamily: 'cubism2',
+      asset: { source: 'wave.mtn', runtimeUri: 'asset://wave.mtn' }, metadata: { requiredParameterIds: ['PARAM_ANGLE_X', 'MISSING'], allowPartial: true },
+    } }]);
+    await resources.loadCharacter('actor', 'actor.wmdl', async loaded => {
+      expect(controls.registerExternalMotion).toHaveBeenCalledTimes(1);
+      expect(controls.registerExternalMotion).toHaveBeenCalledWith(created[0], '@performance/motion/wave', expect.anything(), expect.anything());
+      expect(resources.getPerformanceReports()[0].compatibility).toMatchObject({ status: 'partial', missingParameterIds: ['MISSING'] });
+      loaded.release();
+    });
+    expect(controls.unregisterExternalPerformance).toHaveBeenCalledWith(created[0], '@performance/motion/wave');
+    expect(resources.getPerformanceReports()).toEqual([]);
+    await resources.configurePerformances([]);
+    await resources.loadCharacter('next', 'actor.wmdl', async loaded => { loaded.release(); });
+    expect(created).toHaveLength(2);
+    expect(controls.registerExternalMotion).toHaveBeenCalledTimes(1);
+    resources.close();
+  });
+
+  it('skips incompatible zero-overlap resources without failing model load or wiping healthy registrations', async () => {
+    vi.stubGlobal('window', { aeonStageryAPI: { fs: { readTextFile: async () => ({ success: true, data: '{"model":"hero.moc"}' }) } } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const controls = mockControls({
+      getParameterMetadata: () => [{ id: 'PARAM_ANGLE_X', index: 0, source: 'runtime' }],
+    });
+    const adapter = mockAdapter({
+      createTestControls: () => controls,
+      createModel: async () => Object.assign(new Container(), { anchor: new ObservablePoint({ _onUpdate: () => {} }, 0, 0) }),
+    });
+    const resources = new Live2DModelResources(() => 'D:/project', () => adapter);
+    const incompatibleResource: Live2DPerformanceResource = {
+      runtimeKey: '@performance/motion/no-overlap', kind: 'motion', runtimeFamily: 'cubism2',
+      asset: { source: 'incompatible.mtn', runtimeUri: 'asset://incompatible.mtn' },
+      metadata: { requiredParameterIds: ['PARAM_ONLY_ON_MODEL_A'], allowPartial: true },
+    };
+    const partialResource: Live2DPerformanceResource = {
+      runtimeKey: '@performance/motion/partial-ok', kind: 'motion', runtimeFamily: 'cubism2',
+      asset: { source: 'partial.mtn', runtimeUri: 'asset://partial.mtn' },
+      metadata: { requiredParameterIds: ['PARAM_ANGLE_X', 'PARAM_MISSING_ON_MODEL_B'], allowPartial: true },
+    };
+    await resources.configurePerformances([
+      { model: 'model-b.json', resource: incompatibleResource },
+      { model: 'model-b.json', resource: partialResource },
+    ]);
+    try {
+      let delivered = false;
+      await resources.loadCharacter('hero', 'model-b.json', async loaded => {
+        delivered = true;
+        expect(controls.registerExternalMotion).toHaveBeenCalledTimes(1);
+        expect(controls.registerExternalMotion).toHaveBeenCalledWith(
+          loaded.model, partialResource.runtimeKey, partialResource.asset, partialResource.metadata,
+        );
+        const reports = resources.getPerformanceReports();
+        expect(reports).toHaveLength(2);
+        expect(reports[0]).toMatchObject({ resource: { runtimeKey: incompatibleResource.runtimeKey }, registered: false, compatibility: { status: 'incompatible' } });
+        expect(reports[1]).toMatchObject({ resource: { runtimeKey: partialResource.runtimeKey }, registered: true, compatibility: { status: 'partial', missingParameterIds: ['PARAM_MISSING_ON_MODEL_B'] } });
+        loaded.release();
+      });
+      expect(delivered).toBe(true);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      resources.close();
+    }
   });
 
   it('resolves /figure paths against the configured base path before reading model data', async () => {
@@ -49,6 +161,30 @@ describe('Live2DModelResources', () => {
     expect(loader.pathToUrl('/figure/casual-2023/model.json')).toBe(
       'asset://localhost/D:/projects/demo/figure/casual-2023/model.json',
     );
+  });
+
+  it('adapts cold WMDL reads to legacy primary-model lists while preserving rich member sources', async () => {
+    const jsonFiles: Record<string, unknown> = {
+      'D:/project/figure/actor.wmdl': { modelRelativePath: 'main/model.json', subModels: [{ modelRelativePath: 'face/model.json' }] },
+      'D:/project/figure/main/model.json': { motions: { wave: [{}] }, expressions: [{ name: 'smile' }] },
+      'D:/project/figure/face/model.json': { motions: { wave: [{}], blink: [{}] } },
+    };
+    vi.stubGlobal('window', { aeonStageryAPI: { fs: {
+      readTextFile: async (path: string) => jsonFiles[path] === undefined
+        ? { success: false, error: `Missing ${path}` }
+        : { success: true, data: JSON.stringify(jsonFiles[path]) },
+    } } });
+    const loader = new Live2DModelResources(() => 'D:/project');
+
+    expect(await loader.getModelDataFromPath('figure/actor.wmdl')).toEqual({ motions: ['wave'], expressions: ['smile'] });
+    const sources = await loader.getModelPerformanceSources('figure/actor.wmdl');
+    expect(sources.status).toBe('ready');
+    expect(sources.entries.map(entry => entry.identity)).toEqual([
+      { model: 'figure/main/model.json', kind: 'motion', key: 'wave' },
+      { model: 'figure/main/model.json', kind: 'expression', key: 'smile' },
+      { model: 'figure/face/model.json', kind: 'motion', key: 'wave' },
+      { model: 'figure/face/model.json', kind: 'motion', key: 'blink' },
+    ]);
   });
 
   it.each([

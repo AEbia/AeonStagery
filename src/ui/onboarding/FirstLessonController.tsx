@@ -621,7 +621,7 @@ export const getGuidePresentation = (
       return {
         selector: '.searchable-select-overlay [role="listbox"][aria-label="可选项"]',
         title: '选择一个动作',
-        description: '选择一个非 idle 动作，作为角色在这一刻的表演。可以切换左侧分组或搜索动作名称。',
+        description: '选择一个非 idle 动作，作为角色在这一刻的表演。可以在上方搜索名称或说明，或切换动作包、模型自带与角色分组。',
         step: 9,
         padding: 3,
         allowWorkspaceInteraction: true,

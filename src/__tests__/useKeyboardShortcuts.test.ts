@@ -65,6 +65,21 @@ describe('shouldIgnoreGlobalShortcut 关键帧编辑器键盘所有权', () => {
 });
 
 describe('keyframe editor history shortcuts', () => {
+  it.each(['performance-workbench-overlay', 'performance-workbench__confirmation-overlay'])('keeps scene history and save out of %s', className => {
+    const onUndo = vi.fn(); const onRedo = vi.fn(); const onSave = vi.fn();
+    renderHook(() => useKeyboardShortcuts({ initialized: true, onUndo, onRedo, onSave,
+      onPlayPause: vi.fn(), onStageReset: vi.fn(), onFrameStep: vi.fn() }));
+    const overlay = document.createElement('div'); overlay.className = className;
+    const dialog = document.createElement('div'); dialog.tabIndex = -1;
+    overlay.appendChild(dialog); document.body.appendChild(overlay);
+    const local = vi.fn(); dialog.addEventListener('keydown', local);
+    fireEvent.keyDown(dialog, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    fireEvent.keyDown(dialog, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(dialog, { key: 's', code: 'KeyS', ctrlKey: true });
+    expect(local).toHaveBeenCalledTimes(3);
+    expect(onUndo).not.toHaveBeenCalled(); expect(onRedo).not.toHaveBeenCalled(); expect(onSave).not.toHaveBeenCalled();
+  });
+
   it.each(['panel', 'timeline'])('dispatches Ctrl+Z once from the %s editor', (layout) => {
     const { editor, onUndo } = setupShortcuts();
     if (layout === 'timeline') {

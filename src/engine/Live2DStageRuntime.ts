@@ -168,6 +168,7 @@ export class Live2DStageRuntime {
     id: string,
     modelJsonPath: string,
     config: CharacterConfig = {},
+    sourceModel = modelJsonPath,
     applyPlaybackState?: () => boolean,
   ): Promise<void> {
     const targetMap = this.characters;
@@ -268,6 +269,7 @@ export class Live2DStageRuntime {
             id,
             model,
             modelPath: modelJsonPath,
+            sourceModel,
             modelUrl,
             releaseModel: release,
             runtime,
@@ -337,7 +339,7 @@ export class Live2DStageRuntime {
           this.rollbackEntrance(id, staging);
           throw error;
         }
-      }, () => stageManager.getApp().renderer);
+      }, () => stageManager.getApp().renderer, sourceModel);
   }
 
   private syncCurrentCamera(): { position: Vec2; zoom: number } | null {

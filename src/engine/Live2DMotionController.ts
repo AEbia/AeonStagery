@@ -234,7 +234,7 @@ export class Live2DMotionController {
 
       const normalizedRequestedKey = motionKey.trim();
       const availableGroups = runtime.motion.getAvailableMotions();
-      if (!availableGroups.includes(normalizedRequestedKey)) {
+      if (!availableGroups.includes(motionKey) && !availableGroups.includes(normalizedRequestedKey)) {
         const leaf = normalizedRequestedKey.split('/').at(-1) ?? normalizedRequestedKey;
         const matches = availableGroups.filter((group) => (group.split('/').at(-1) ?? group) === leaf);
         if (matches.length === 1) motionKey = matches[0];

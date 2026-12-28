@@ -1,3 +1,5 @@
+import { PerformancePackageService } from '../services/live2d/PerformancePackageService';
+import { preparePerformancePackages } from '../services/live2d/PerformancePackagePreparation';
 import { DocumentStore } from '../ui/store/DocumentStore';
 import { PlaybackStore } from '../ui/store/PlaybackStore';
 import { EditorStore } from '../ui/store/EditorStore';
@@ -25,6 +27,7 @@ import { preBakeDaemon } from './daemons/PreBakeDaemon';
 import { ProjectResourceService } from '../services/io/ProjectResourceService';
 import { ResourceAuthoringService } from '../services/resource-authoring';
 import { ProjectPathResolver } from '../services/io/ProjectPathResolver';
+import { resolveLocalModelReadPath } from '../services/io/localModelReadPath';
 import type { DocumentFilePathPort, EditorSaveStatusPort } from '../services/document/DocumentProjectionPorts';
 import { LibraryRoots } from '../services/io/LibraryRoots';
 import { LibraryCatalog } from '../services/io/LibraryCatalog';
@@ -52,7 +55,6 @@ import {
   BUILTIN_TEMPLATE_PACKAGES,
   TemplatePackageCatalog,
   TemplatePackageDiscovery,
-  TemplatePerformanceProfileAuthoringService,
 } from '../services/template-package';
 import {
   createLazyPerformanceProfileProvider,
@@ -101,6 +103,8 @@ import {
   resolveProjectAgentModelSelection,
 } from '../services/ai-conversation/ProjectAgentCapabilities';
 import { createEditorProjectAgentService } from '../services/project-agent-service/createEditorProjectAgentService';
+import { createModelCapabilityPort } from '../services/ai-authoring/ModelCapabilityPort';
+import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
 import { createProjectAgentPerformanceCatalogResolver } from '../services/project-agent-service/ProjectAgentPerformanceCatalogResolver';
 import { runProjectAgentSceneValidation } from '../services/project-agent-service/ProjectAgentSceneValidation';
 import { createProjectAgentAuthoringGate } from '../services/project-agent-service/ProjectAgentAuthoringGate';
@@ -278,13 +282,14 @@ export interface BootstrapContext {
     projectWorkspace: ProjectWorkspaceService;
     projectResources: ProjectResourceService;
     resourceAuthoring: ResourceAuthoringService;
+    performancePackages: PerformancePackageService;
+    getPerformanceReports?: () => readonly import('./runtime/Live2DRuntimeContracts').PreparedPerformance[];
     templateResourceFiles: TemplateResourceFileService;
     projectDependencies: ProjectDependencyComposition;
     libraryRoots: LibraryRoots;
     libraryCatalog: LibraryCatalog;
     voiceAuthoring: VoiceAuthoringService;
     templatePackages: TemplatePackageCatalog;
-    templatePerformanceProfiles: TemplatePerformanceProfileAuthoringService;
     semanticDocument: SemanticDocumentCoordinator;
     semanticAuthoring: SemanticAuthoringApplicationService;
     customMotionEditing: CustomMotionEditing;
@@ -336,15 +341,6 @@ export function bootstrap(options?: {
 
   const electronCapability = getWindowElectronCapability();
   const fileAccess = createFileAccessForCapability(electronCapability);
-  const templatePerformanceProfiles = new TemplatePerformanceProfileAuthoringService(
-    fileAccess,
-    templatePackageCatalog,
-    {
-      getAuthoringRoot: electronCapability
-        ? () => electronCapability.app.getUserDataPath()
-        : undefined,
-    },
-  );
   const projectResources = new ProjectResourceService(
     fileAccess,
     new ProjectPathResolver(electronCapability),
@@ -358,6 +354,20 @@ export function bootstrap(options?: {
     templatePackageCatalog,
   );
   
+  const performancePackages = new PerformancePackageService(fileAccess, {
+    getProjectRoot: () => projectSession.getCurrentProject()?.rootPath ?? null,
+    getLibraryRoot: electronCapability
+      ? () => electronCapability.app.getUserDataPath()
+      : undefined,
+    resolveForRead: reference => resolveLocalModelReadPath(reference, fileAccess, projectResources),
+    catalog: templatePackageCatalog,
+    onChanged: async () => {
+      resourceAuthoring.invalidate();
+      const source = documentStore.getCurrentSceneDocumentSnapshot();
+      if (source) await semanticDocumentCoordinator.applyDocument(source, documentStore.filePath ?? undefined);
+    },
+  });
+
   // Synchronously instantiate a clean WmdlConfigRegistry instance per session
   const wmdlConfigRegistry = new WmdlConfigRegistry();
 
@@ -371,7 +381,21 @@ export function bootstrap(options?: {
 
   const semanticPipeline = new SemanticScenePipeline({
     resolveAsset: (source, assetContext) => sceneAssets.resolveSemanticRuntimeAsset(source, assetContext),
-    prepareSource: (source) => sceneAssets.normalizeSemanticSource(source),
+    createPreparation: async () => {
+      const session = await performancePackages.createReadSession();
+      return {
+        prepareSource: source => sceneAssets.normalizeSemanticSource(source, session.manifests.length || Object.keys(session.state.modelOwners).length
+          ? async (model, key) => {
+            const selected = await performancePackages.resolve(model, 'motion', key, session);
+            // Native playback spans the composition; keep its existing maximum
+            // constituent duration. Package resources play on the main model.
+            return selected.external ? selected.file.durationSeconds : { nativeKey: selected.sourceKey };
+          }
+          : undefined),
+        preparePerformances: (source, prepared) => preparePerformancePackages(performancePackages, source, prepared,
+          reference => sceneAssets.resolveSemanticRuntimeAsset(reference, { action: prepared.actions[0], paramPath: 'performance' }), session),
+      };
+    },
   });
   const stageAdapter = new StageAdapter();
   let activeVideoFormat = DEFAULT_VIDEO_FORMAT;
@@ -565,6 +589,21 @@ export function bootstrap(options?: {
     getProject: () => projectSession.getCurrentProject(),
     getExternalMounts: () => settingsManager.get('externalLibraryMounts') ?? [],
   });
+  const projectAgentPerformanceCatalog = new Live2DPerformanceCatalog(fileAccess,
+    reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include), performancePackages);
+  const projectAgentPerformanceProfiles = createLazyPerformanceProfileProvider(() =>
+    createPerformanceProfileProviderFromTemplatePackages(templatePackageCatalog.getPackages(),
+      projectSession.getCurrentProject()?.metadata.templates?.enabledTemplateIds));
+  const projectAgentPerformanceRevision = () => JSON.stringify([
+    projectSession.getCurrentProject()?.rootPath,
+    projectSession.getCurrentProject()?.metadata.projectId, projectSession.getCurrentProject()?.metadata.assetRoots,
+    projectSession.getCurrentProject()?.metadata.embeddedLibraryMounts,
+    settingsManager.get('externalLibraryMounts'), settingsManager.get('projectExternalLibraryBindings'),
+    projectSession.getCurrentProject()?.metadata.templates?.enabledTemplateIds,
+  ]);
+  const projectAgentPerformanceCapabilities = createModelCapabilityPort(projectAgentPerformanceCatalog, () => ({
+    profileProvider: projectAgentPerformanceProfiles, sourceRevision: projectAgentPerformanceRevision(),
+  }));
   const projectAgentReadPorts: ProjectAgentReadPorts = {
     overview: createProjectAgentOverviewPort({
       getSource: (): ProjectAgentOverviewSource => {
@@ -620,6 +659,7 @@ export function bootstrap(options?: {
       validate: createProjectAgentAuthoringGate({
         validateStructure: runProjectAgentSceneValidation,
         inspectResource: projectAgentResourcePorts.resourceInspect.inspectResource,
+        performanceCapabilities: projectAgentPerformanceCapabilities,
       }),
     },
     authoring: {
@@ -672,47 +712,12 @@ export function bootstrap(options?: {
       // expressions intersection, refreshed at start/compaction/resume/fingerprint.
       performanceCatalog: createProjectAgentPerformanceCatalogResolver({
         getSceneSnapshot: () => documentStore.getCurrentSceneDocumentSnapshot(),
-        loadModelCapabilities: async (characters) => {
-          const entries = await Promise.all(characters.map(async (character) => {
-            const paths = [character.model, ...(character.variantModels ?? [])]
-              .filter((model): model is string => typeof model === 'string' && model.trim() !== '');
-            const motions = new Set<string>();
-            const expressions = new Set<string>();
-            const primaryMotions = new Set<string>();
-            const primaryExpressions = new Set<string>();
-            for (let index = 0; index < paths.length; index += 1) {
-              const isPrimary = index === 0;
-              try {
-                const data = await characterAdapter.getModelDataFromPath(paths[index]);
-                for (const motion of data.motions) {
-                  motions.add(motion);
-                  if (isPrimary) primaryMotions.add(motion);
-                }
-                for (const expression of data.expressions) {
-                  expressions.add(expression);
-                  if (isPrimary) primaryExpressions.add(expression);
-                }
-              } catch {
-                // A missing/unreadable sub-model must not block the whole character.
-              }
-            }
-            return [character.id, {
-              motions: [...motions],
-              expressions: [...expressions],
-              primaryMotions: [...primaryMotions],
-              primaryExpressions: [...primaryExpressions],
-            }] as const;
-          }));
-          return Object.fromEntries(entries);
-        },
+        catalog: projectAgentPerformanceCatalog,
+        sourceRevision: projectAgentPerformanceRevision,
         // The agent's bounded performance catalog resolves the profile
         // provider lazily so template enablement follows the CURRENT project's
         // configuration even when the provider outlives a project switch.
-        profileProvider: createLazyPerformanceProfileProvider(() =>
-          createPerformanceProfileProviderFromTemplatePackages(
-            templatePackageCatalog.getPackages(),
-            projectSession.getCurrentProject()?.metadata.templates?.enabledTemplateIds,
-          )),
+        profileProvider: projectAgentPerformanceProfiles,
       }),
       // The agent's authoritative commits flow through the SAME mutation
       // queue as human authoring with an exact DocumentStore version check.
@@ -1018,6 +1023,9 @@ export function bootstrap(options?: {
   const disposeTemplateDiscovery = libraryRoots.subscribe(() => {
     void refreshDiscoveredTemplates();
   });
+  const disposePerformancePackageUpdates = templatePackageCatalog.subscribe(() => {
+    void performancePackages.refreshInstalledPackages().catch(error => console.error('[performance-packages] Update failed:', error));
+  });
   templatePackageCatalog.setRefreshHandler(refreshDiscoveredTemplates);
   void templatePackageCatalog.refresh();
   // Inject wmdlConfigRegistry directly to Live2DManager and PreBakeDaemon
@@ -1079,7 +1087,7 @@ export function bootstrap(options?: {
     validationStore,
     projectResources,
     () => getScriptEngine()?.getBasePath() ?? '',
-    (modelPath: string) => characterAdapter.getModelDataFromPath(modelPath),
+    new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference), undefined, performancePackages),
     projectSession,
   );
   validationDaemon.start();
@@ -1167,13 +1175,14 @@ export function bootstrap(options?: {
       projectWorkspace,
       projectResources,
       resourceAuthoring,
+      performancePackages,
+      getPerformanceReports: () => getLive2DManager()?.getPerformanceReports() ?? [],
       projectDependencies,
       libraryRoots,
       libraryCatalog,
       templateResourceFiles,
       voiceAuthoring,
       templatePackages: templatePackageCatalog,
-      templatePerformanceProfiles,
       semanticDocument: semanticDocumentCoordinator,
       semanticAuthoring,
       customMotionEditing,
@@ -1211,13 +1220,14 @@ export function bootstrap(options?: {
       projectWorkspace,
       projectResources,
       resourceAuthoring,
+      performancePackages,
+      getPerformanceReports: () => getLive2DManager()?.getPerformanceReports() ?? [],
       projectDependencies,
       libraryRoots,
       libraryCatalog,
       templateResourceFiles,
       voiceAuthoring,
       templatePackages: templatePackageCatalog,
-      templatePerformanceProfiles,
       semanticDocument: semanticDocumentCoordinator,
       semanticAuthoring,
       customMotionEditing,
@@ -1245,6 +1255,7 @@ export function bootstrap(options?: {
       disposeAiProseProviderSettings();
       disposeAiProseReadingSpeed();
       disposeTemplateDiscovery();
+      disposePerformancePackageUpdates();
       disposeDaemon();
       validationDaemon.dispose();
       disposeProjectDependencyReset();

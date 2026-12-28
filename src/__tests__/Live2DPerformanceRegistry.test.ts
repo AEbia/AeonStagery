@@ -73,4 +73,14 @@ describe('Live2DPerformanceRegistry', () => {
     expect(partial.registered).toBe(true);
     expect(partial.compatibility.status).toBe('partial');
   });
+  it('rejects zero executable parameters even with partial registration and unregisters a rejected SDK report', async () => {
+    const controls = mockControls({ getParameterMetadata: vi.fn(() => [{ id: 'PRESENT', index: 0, source: 'runtime' as const }]) });
+    const { registry } = bindRuntime('cubism3-plus', controls);
+    expect(await registry.prepare('anon', resource({ metadata: { requiredParameterIds: ['MISSING'], allowPartial: true } }))).toMatchObject({ registered: false, compatibility: { missingParameterIds: ['MISSING'] } });
+    expect(controls.registerExternalMotion).not.toHaveBeenCalled();
+    vi.mocked(controls.registerExternalMotion).mockResolvedValue({ status: 'partial', missingParameterIds: ['PRESENT'], ignoredParameterIds: [], diagnostics: [] });
+    expect(await registry.prepare('anon', resource({ metadata: { requiredParameterIds: ['PRESENT'], allowPartial: true } }))).toMatchObject({ registered: false });
+    expect(controls.unregisterExternalPerformance).toHaveBeenCalledOnce();
+  });
+
 });

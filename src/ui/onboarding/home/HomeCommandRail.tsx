@@ -1,19 +1,21 @@
-import { IconFolder, IconPlus, IconTarget, IconUsers } from '../../icons';
+import { IconActivity, IconFolder, IconPlus, IconTarget, IconUsers } from '../../icons';
 import { Tooltip } from '../../Tooltip';
 
-export function HomeCommandRail({ activeTarget, busy = false, onGoHome, onCreate, onOpen, onCollaborate, onStartTutorial }: {
+export function HomeCommandRail({ activeTarget, busy = false, onGoHome, onCreate, onOpen, onCollaborate, onOpenPerformanceWorkbench, onStartTutorial }: {
   activeTarget?: 'create' | 'collaboration';
   busy?: boolean;
   onGoHome: () => void;
   onCreate: () => void;
   onOpen: () => void | Promise<void>;
   onCollaborate: () => void;
+  onOpenPerformanceWorkbench?: () => void;
   onStartTutorial: () => void;
 }) {
   const commands = [
     { title: '新建项目', description: '创建项目目录', icon: IconPlus, action: onCreate, target: 'create', style: 'primary' },
     { title: '打开项目', description: '选择项目目录或 project.json', icon: IconFolder, action: onOpen },
     { title: '协作', description: '主持或加入实时协作房间', icon: IconUsers, action: onCollaborate, target: 'collaboration' },
+    ...(onOpenPerformanceWorkbench ? [{ title: 'Live2D 动作', description: '管理跨项目共享的 Live2D 动作包', icon: IconActivity, action: onOpenPerformanceWorkbench }] : []),
     { title: '开始教程', description: '跟着第一课完成一个镜头', icon: IconTarget, action: onStartTutorial, style: 'tutorial' },
   ];
   return <aside className="ph-command-rail" aria-label="制作命令">

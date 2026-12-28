@@ -210,8 +210,13 @@ export function projectDraftSemanticScene(
     throw new Error('Draft semantic projection requires a ready character binding plan');
   }
 
+  // These ids belong only to the read projection. Stable ids keep position-based
+  // catalog revisions comparable when a saved draft is reopened or resumed.
+  let projectionOrdinal = 0;
+  const idGenerator = input.statementIdGenerator
+    ?? ((prefix: string) => `${prefix}_draft_projection_${++projectionOrdinal}`);
   const factory = new SceneStatementFactory({
-    idGenerator: input.statementIdGenerator,
+    idGenerator,
   });
   const usedIds = new Set(input.baseDocument.statements.map((statement) => statement.id));
   const confirmed = new Set(input.confirmedMainCharacters);
@@ -250,7 +255,7 @@ export function projectDraftSemanticScene(
   // projection baseline matches the apply-time baseline (pre-existing formal
   // dialogues are never backfilled by the AI prose apply path).
   const withPlaceholders = materializePerformancePlaceholders(raw, {
-    idGenerator: input.statementIdGenerator,
+    idGenerator,
     targetStatementIds: new Set(statements.map((statement) => statement.id)),
   });
 

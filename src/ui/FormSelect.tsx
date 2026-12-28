@@ -8,6 +8,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { IconCheck, IconChevronDown } from './icons';
@@ -36,6 +37,7 @@ export interface FormSelectProps {
   title?: string;
   'aria-label'?: string;
   'data-testid'?: string;
+  portalContainerRef?: RefObject<HTMLElement | null>;
 }
 
 type MenuPlacement = 'above' | 'below';
@@ -69,6 +71,7 @@ export function FormSelect({
   title,
   'aria-label': ariaLabel,
   'data-testid': dataTestId,
+  portalContainerRef,
 }: FormSelectProps) {
   const generatedId = useId();
   const controlId = id ?? `form-select-${generatedId}`;
@@ -430,7 +433,7 @@ export function FormSelect({
         </>
       ) : renderOptions(options.map((_, index) => index), true)}
     </div>,
-    document.body,
+    portalContainerRef?.current ?? document.body,
   ) : null;
 
   return (

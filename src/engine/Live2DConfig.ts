@@ -195,6 +195,8 @@ export interface CharacterEntry {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Snapshot capture probes version-specific Cubism model/motion internals; an invented common SDK shape would hide those differences.
   model: any;
   modelPath: string;
+  /** Stable authored model reference, independent of its resolved runtime URL. */
+  sourceModel?: string;
   modelUrl: string;
   runtime: Live2DRuntimeDescriptor;
   adapterId: Live2DAdapterId;

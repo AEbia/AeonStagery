@@ -159,6 +159,54 @@ describe('performance preview runtime and ownership', () => {
     expect(renderers.destroy).toHaveBeenCalledTimes(1);
   });
 
+  it('supports pause/resume and reports elapsed and total motion duration', async () => {
+    const controls = mockControls({ getMotionDuration: vi.fn(() => 2.5) });
+    const adapter = mockAdapter({ createModel: vi.fn(async () => createModel()), createTestControls: () => controls });
+    vi.spyOn(runtime, 'getLive2DRuntimeAdapter').mockReturnValue(adapter);
+    const updates: Array<{ elapsedSeconds: number; durationSeconds?: number; paused: boolean }> = [];
+    const preview = new Live2DPerformancePreview(document.createElement('div'), 'asset://localhost/project/model.json', progress => updates.push(progress));
+    previews.push(preview);
+
+    await preview.play('motion', 'wave');
+    expect(preview.getPlaybackProgress()).toEqual({ elapsedSeconds: 0, durationSeconds: 2.5, paused: false });
+    expect(updates.at(-1)).toEqual({ elapsedSeconds: 0, durationSeconds: 2.5, paused: false });
+
+    preview.setPaused(true);
+    expect(renderers.stop).toHaveBeenCalled();
+    expect(preview.getPlaybackProgress().paused).toBe(true);
+
+    preview.setPaused(false);
+    expect(renderers.start).toHaveBeenCalledTimes(2);
+    expect(preview.getPlaybackProgress().paused).toBe(false);
+
+    // Once elapsedSeconds reaches durationSeconds, further ticker frames must not flood onProgress.
+    const ticker = renderers.tickers.at(-1)!;
+    ticker.lastTime = 0;
+    for (let frame = 1; frame <= 60; frame++) ticker.update(frame * 50);
+    expect(preview.getPlaybackProgress().elapsedSeconds).toBe(2.5);
+    const countAtFinish = updates.length;
+    for (let frame = 61; frame <= 120; frame++) ticker.update(frame * 50);
+    expect(updates.length).toBe(countAtFinish);
+  });
+
+  it('surfaces compatibility diagnostics instead of not-found when an external resource has zero overlapping parameters', async () => {
+    const controls = mockControls({ getParameterValues: vi.fn(() => [{ index: 0, name: 'ParamBodyAngleX', value: 0 }]) });
+    const adapter = mockAdapter({ createModel: vi.fn(async () => createModel()), createTestControls: () => controls });
+    vi.spyOn(runtime, 'getLive2DRuntimeAdapter').mockReturnValue(adapter);
+    const preview = createPreview('asset://localhost/project/model.json');
+
+    await expect(preview.play('motion', 'wave', {
+      runtimeKey: '@performance/pkg/wave',
+      kind: 'motion',
+      runtimeFamily: 'cubism2',
+      asset: { source: 'wave.mtn', runtimeUri: 'asset://localhost/project/wave.mtn' },
+      metadata: {
+        allowPartial: true,
+        requiredParameterIds: ['ParamAngleX'],
+      },
+    })).rejects.toThrow(/compatible|parameter|参数/i);
+  });
+
   it('refits the model when its preview viewport shrinks and stops listening after disposal', async () => {
     const model = createModel();
     const adapter = mockAdapter({ createModel: vi.fn(async () => model), createTestControls: () => mockControls() });

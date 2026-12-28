@@ -110,11 +110,19 @@ export class BakeEngine {
   // ── Public API ────────────────────────────────────────────────────────
 
 
+  getPerformanceReports(): readonly import('./runtime/Live2DRuntimeContracts').PreparedPerformance[] {
+    return this.modelResources.getPerformanceReports();
+  }
+
   async bakePrepared(
     scene: PreparedCompiledScene,
     resolvedModelPaths: Map<string, string>,
     token: number,
   ): Promise<BakeResult> {
+    await this.modelResources.configurePerformances(
+      scene.live2dPerformances ?? [],
+      scene.live2dMotionSelections ?? [],
+    );
     const step = settingsManager.get('bakePrecision');
     return this.bakeRuntimeRange(
       preparedSceneToRuntimeTimelineScene(scene),
@@ -139,6 +147,10 @@ export class BakeEngine {
     seedSnapshot?: Snapshot,
     silent = false,
   ): Promise<BakeResult> {
+    await this.modelResources.configurePerformances(
+      scene.live2dPerformances ?? [],
+      scene.live2dMotionSelections ?? [],
+    );
     return this.bakeRuntimeRange(
       preparedSceneToRuntimeTimelineScene(scene),
       buildPreparedBakeModelPathMap(scene, resolvedModelPaths),
@@ -582,12 +594,20 @@ export class BakeEngine {
 
     const host: BakeMotionRuntimeHost = {
       fps,
-      sampleMotion: (charId, motionKey, options) => {
+      sampleMotion: async (charId, motionKey, options) => {
         const entry = this.models.get(charId);
         if (!entry || !this.isEntryCurrent(entry, isCurrent)) {
-          return Promise.resolve({ status: 'unsupported' as const, diagnostics: ['Bake model is no longer current.'] });
+          return { status: 'unsupported' as const, diagnostics: ['Bake model is no longer current.'] };
         }
-        return entry.runtimeHandle.motion.sampleMotion(motionKey, options);
+        const runtimeKey = await this.modelResources.prepareMotionSampling(
+          entry.displayObject as unknown as import('./Live2DModelResources').Live2DResourceModel,
+          entry.modelKey,
+          motionKey,
+        );
+        if (!this.isEntryCurrent(entry, isCurrent)) {
+          return { status: 'unsupported' as const, diagnostics: ['Bake model is no longer current.'] };
+        }
+        return entry.runtimeHandle.motion.sampleMotion(runtimeKey, options);
       },
       preloadMotion: (charId, motionKey) => this.preloadMotion(charId, motionKey, isCurrent),
       getBaseValues: (charId, parameterIds, excludeParameterIds) => {

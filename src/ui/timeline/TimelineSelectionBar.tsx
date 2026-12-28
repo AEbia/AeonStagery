@@ -8,6 +8,7 @@ import {
 import { FormSelect } from '../FormSelect';
 import { getActionDisplayLabel, getTrackColorForAction } from './TrackComponents';
 import { getEnvironmentActionLayerId } from './environmentPresentation';
+import { formatPerformanceTriggerLabel } from '../live2d/performanceBrowserModel';
 
 const CAMERA_MOVE_LABELS: Record<string, string> = {
   push: '推镜',
@@ -32,10 +33,12 @@ const CAMERA_EASING_LABELS: Record<string, string> = {
 };
 
 function motionKeyLabel(value: unknown): string {
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') return formatPerformanceTriggerLabel(value);
   if (value && typeof value === 'object') {
     const candidate = value as { kind?: unknown; key?: unknown };
-    if (candidate.kind === 'resource' && typeof candidate.key === 'string') return candidate.key;
+    if (candidate.kind === 'resource' && typeof candidate.key === 'string') {
+      return formatPerformanceTriggerLabel(candidate.key);
+    }
     if (candidate.kind === 'custom') return '自定义动作';
   }
   return '';
@@ -196,7 +199,7 @@ function getActionSummary(action: TimelineAction): string {
     return motionLabel ? `动作: ${motionLabel}` : '动作';
   }
   if (action.action === 'setExpression' && action.params.expression) {
-    return `表情: ${action.params.expression}`;
+    return `表情: ${formatPerformanceTriggerLabel(String(action.params.expression))}`;
   }
   if (action.action === 'cameraMotion') {
     const move = typeof action.params.move === 'string'

@@ -1,5 +1,7 @@
 # TODO / 待办
 
+KSM-0004 对应的下列进展和 Live2D 后续项保留历史快照，不作为当前 Live2D 实施清单。基于当前代码的资源目录与 AI 动作说明统一契约见 [ADR-0039](../adr/0039-live2d-performance-catalog.md)（accepted，已实现）；精确标注版本与保真见 [ADR-0040](../adr/0040-performance-annotation-artifact.md)。
+
 ## Template System Deferred Work
 
 Semantic preset preview is complete for `statementPreset`, `dialoguePreset`, and `timelineFragment`. Dialogue preset previews include companions, and confirmation submits the same materialized drafts shown in the preview.

@@ -1,6 +1,6 @@
 # ADR Status
 
-本文件是 ADR 新鲜度索引，也是 ADR 编号的唯一权威目录。最后翻新：2026-10-27。
+本文件是 ADR 新鲜度索引，也是 ADR 编号的唯一权威目录。最后翻新：2026-11-04。
 
 历史 ADR 保留原始决策语境，但不再默认代表当前实现。查当前架构时，先读下面的 freshness anchors；只有需要理解迁移背景时再读 archived / historical 文档。
 
@@ -48,6 +48,15 @@
 | [0037 项目画布与原生分辨率导出](adr/0037-project-video-format-and-native-resolution-export.md) | current, implemented | 项目输出像素、逻辑画布、独立预览质量、导出覆盖、帧率步进及流式转码混音、磁盘空间与输出生命周期契约的权威入口。 |
 | [0038 统一摄像机求值](adr/0038-unified-camera-evaluation.md) | current, partially implemented | 正式时间线按场景时间求值；运镜黑边按可见环境层的实际几何覆盖并集诊断，高频编辑复用覆盖输入未变的任务与结果，并限制图片加载并发和采样批次耗时。临时预览保留独立 `CameraController` 状态，角色跟随使用活动舞台锚点，Cubism 3+ 按 DisplayInfo 部件语义与层级排除乐器对身体锚点的影响；seek 和导出不重建历史角色姿态。 |
 
+| [0041 Live2D performance packages and contextual short names](adr/0041-live2d-performance-packages.md) | current, implemented | 模型声明提取、内容去重、社区 ZIP、本机跨项目共享动作包库与按需项目副本物化、模型归属与动态短名、包内角色与模型资源收录、顶栏动作包编辑器（支持无项目创建与编辑）、前缀批选与按资源名倒数第二段自动建角、独立预览演员、项目编辑保护与版本恢复、Stage/Seek/Bake 外部资源注册和统一 AI/Agent 能力目录的权威入口；单个表演资源不可用时跳过对应运行时动作，保留源语句并允许继续编辑。 |
+
+## Proposed Decisions
+
+| ADR | Status | Current Reading |
+| --- | --- | --- |
+| [0039 Live2D 动作资源与 AI 语义统一](adr/0039-live2d-performance-catalog.md) | accepted, implemented | 共享目录已统一 Inspector、AI 增强/恢复、编辑器及独立 Agent、后台诊断；独立文件仅浏览，精确标注使用独立 artifact；保留现有 scene 与播放契约。 |
+| [0040 Exact performance annotation artifact](adr/0040-performance-annotation-artifact.md) | accepted, implemented | 独立 schema v1 标注文档嵌入 manifest v2，按确切模型/文件身份绑定；支持说明包、项目覆盖、未安装草稿与未知字段保真。 |
+
 ## Historical / Superseded
 
 | ADR | Status | Current Reading |
@@ -59,6 +68,8 @@
 | [0005 Timeline Structural Authoring](adr/0005-timeline-structural-authoring.md) | partially superseded by ADR-0018 and KSM-0003 | structural authoring 的 typed intent / receipt / all-or-nothing 事务语义仍是历史基础；当前 public authoring Interface 是 semantic statement authoring。 |
 | [0027 Live2D Parameter Animation Authoring](adr/0027-live2d-parameter-animation-authoring.md) | superseded by ADR-0029 | 原始帧末 Parameter Clip 设计已由 ADR-0029 取代；`live2dParameterClip` family 与 `applyLive2DParameterClip` runtime action 已删除，其 schema v3 计划不属于当前契约。 |
 | [KSM-0002 Template UI Entry Points Draft](ksm-adr/ksm-0002-template-ui-entry-points-draft.md) | archived draft | 第一轮 template UI 产品方向草案；当前已实现契约见 `docs/en/template-system.md`、`docs/cn/template-system.md` 与 KSM-0001。 |
+| [KSM-0004 Contextual Short Resource Names](ksm-adr/ksm-0004-contextual-short-resource-names.md) | historical, outdated draft | 保留短资源名的历史诉求；版本、实施状态和 Live2D 接入顺序不作现行依据。当前共享目录见 ADR-0039，Live2D 短名与动作包采用/播放见 ADR-0041。 |
+| [KSM-0005 Live2D Performance Resources and Parameter Curves](ksm-adr/ksm-0005-live2d-performance-resources-and-parameter-curves.md) | historical, outdated draft | 原参数叠加轨道与 scene v3 方案已过时；现行 Custom Motion 契约见 ADR-0029，非播放侧统一契约见 ADR-0039（accepted, implemented）。 |
 
 ## Pruned
 

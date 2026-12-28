@@ -61,6 +61,7 @@ export interface ProjectHomeProps {
   onHostExistingCollaboration: (payload: { displayName: string; port: number; allowNetwork?: boolean; password?: string }) => void | Promise<void>;
   onJoinCollaboration: (payload: { endpoint: string; displayName: string; rootPath: string; password?: string }) => void | Promise<void>;
   onStopCollaborationServer: () => void | Promise<void>;
+  onOpenPerformanceWorkbench?: () => void;
   onStartTutorial: () => void;
   onChooseExternalLibrary: () => void | Promise<void>;
   onReplaceExternalLibrary: (index: number) => void | Promise<void>;
@@ -111,6 +112,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
   onHostExistingCollaboration,
   onJoinCollaboration,
   onStopCollaborationServer,
+  onOpenPerformanceWorkbench,
   onStartTutorial,
   onChooseExternalLibrary,
   onReplaceExternalLibrary,
@@ -241,7 +243,7 @@ export const ProjectHome: React.FC<ProjectHomeProps> = ({
     busy={isProjectWorkflowBusy}
     rail={<HomeCommandRail activeTarget={mode === 'create' ? 'create' : mode === 'collaboration' ? 'collaboration' : undefined}
       busy={isProjectWorkflowBusy} onGoHome={() => navigateHomeTo('start')} onCreate={() => navigateHomeTo('create-form')} onOpen={handleOpenProject}
-      onCollaborate={() => navigateHomeTo('collab-menu')} onStartTutorial={onStartTutorial} />}
+      onCollaborate={() => navigateHomeTo('collab-menu')} onOpenPerformanceWorkbench={onOpenPerformanceWorkbench} onStartTutorial={onStartTutorial} />}
     sources={<SourceDock paths={externalLibraryPaths} shouldPrompt={shouldPromptExternalLibrary}
       isBusy={isChoosingLibrary} disabled={isProjectWorkflowBusy} onAdd={handleChooseExternalLibrary} onReplace={handleReplaceExternalLibrary}
       onRemove={handleRemoveExternalLibrary} onSkip={handleSkipExternalLibrary} />}>

@@ -190,9 +190,9 @@ describe('character entrance and custom motion at the same time', () => {
     let finishWarmup!: () => void;
     vi.mocked(controls.flushIdleState).mockReturnValueOnce(new Promise<void>(resolve => { finishWarmup = resolve; }));
     const model = 'figure/char1/model.model.json';
-    const first = manager.addCharacter('char1', model, {}, () => false);
+    const first = manager.addCharacter('char1', model, {}, model, () => false);
     await vi.waitFor(() => expect(controls.flushIdleState).toHaveBeenCalledOnce());
-    const next = manager.addCharacter('char1', model, { position: [0.8, 0.9] }, kind === 'playback' ? () => true : undefined);
+    const next = manager.addCharacter('char1', model, { position: [0.8, 0.9] }, model, kind === 'playback' ? () => true : undefined);
     finishWarmup();
     await Promise.all([first, next]);
     expect(manager.getCharacterInfo('char1')?.config.position).toEqual([0.8, 0.9]);
