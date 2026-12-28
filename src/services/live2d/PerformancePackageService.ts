@@ -400,7 +400,7 @@ export class PerformancePackageService {
         const destination = await this.files.join(input.destination, file);
         await this.files.ensureDir(await this.files.dirname(destination));
         await this.files.writeFile(destination, preparedText); files.add(file);
-        const name = resource.reference.split('/').at(-1)!.replace(/\.(?:motion3|exp3|exp)\.json$|\.mtn$/i, '');
+        const name = resource.reference.split(/[\\/]/).at(-1)!.replace(/\.(?:motion3|exp3|exp)\.json$|\.mtn$/i, '');
         entries.push({ id: `${resource.kind}:${resource.reference}`, kind: resource.kind, name, sourceKey: resource.reference,
           ...(input.owner ? { owner: input.owner } : {}), description: resource.description,
           files: [{ ...metadata, file }] });

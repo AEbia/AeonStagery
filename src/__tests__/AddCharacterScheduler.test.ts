@@ -58,7 +58,7 @@ describe('scheduleAddCharacter', () => {
       const action = scene.timeline[0];
       scheduleAddCharacter(ctx, { time: action.time, params: { id: 'char1', model: runtimeUri, sourceModel: action.params.sourceModel } });
       ctx.tl.seek(2, false);
-      expect(live2DMocks.addCharacter).toHaveBeenCalledWith('char1', runtimeUri, expect.anything(), sourceModel);
+      expect(live2DMocks.addCharacter).toHaveBeenCalledWith('char1', runtimeUri, expect.anything(), sourceModel, undefined);
       ctx.tl.kill();
     });
 
