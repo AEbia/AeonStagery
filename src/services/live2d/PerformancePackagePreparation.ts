@@ -1,5 +1,6 @@
 import type { CurrentSceneDocument, PreparedCompiledScene } from '../../api/types/semantic-scene';
 import type { Live2DPerformanceResource } from '../../engine/runtime/Live2DRuntimeContracts';
+import type { TemplatePackageManifest } from '../template-package/TemplatePackageManifest';
 import { PerformanceSceneContext } from './PerformanceSceneContext';
 import { PerformancePackageResolutionError, type PerformancePackageReadSession, type PerformancePackageSelection, type PerformancePackageService } from './PerformancePackageService';
 
@@ -12,8 +13,9 @@ export async function preparePerformancePackages(
   session: PerformancePackageReadSession | undefined = undefined,
 ): Promise<PreparedCompiledScene> {
   session ??= await packages.createReadSession();
-  if (!session.state.packages.length && !Object.keys(session.state.modelOwners).length) return prepared;
+  if (!session.manifests.length && !Object.keys(session.state.modelOwners).length) return prepared;
   const context = new PerformanceSceneContext(source);
+  const materialized = new Map<string, { readonly root: string; readonly manifest: TemplatePackageManifest }>();
   const resources = new Map<string, { model: string; resource: Live2DPerformanceResource }>();
   const motionSelections = new Map<string, NonNullable<PreparedCompiledScene['live2dMotionSelections']>[number]>();
   const actions = [];
@@ -53,9 +55,37 @@ export async function preparePerformancePackages(
       console.warn(`[Live2D] Cannot prepare performance ${position.value.model}/${key}`, error);
       continue;
     }
+    let effectiveReference = selected.reference;
+    let isProjectCopy = !selected.external || selected.packageScope !== 'library';
+    if (selected.external && selected.packageScope === 'library' && session.projectRoot && selected.packageRoot && selected.namespace && typeof packages.ensureAdopted === 'function') {
+      try {
+        let adoptedInfo = materialized.get(selected.namespace);
+        if (!adoptedInfo) {
+          const { adopted, manifest } = await packages.ensureAdopted(selected.namespace, selected.packageRoot, session.projectRoot);
+          adoptedInfo = {
+            root: adopted.manifest.slice(0, adopted.manifest.lastIndexOf('/')),
+            manifest,
+          };
+          materialized.set(selected.namespace, adoptedInfo);
+        }
+        const adoptedEntry = adoptedInfo.manifest.performanceResources?.entries.find(entry => entry.id === selected.entryId);
+        const adoptedFile = adoptedEntry?.files[0]?.file ?? selected.file.file;
+        effectiveReference = `${adoptedInfo.root}/${adoptedFile}`;
+        isProjectCopy = true;
+      } catch (error) {
+        if (error instanceof PerformancePackageResolutionError && error.code === 'stale-session') throw error;
+        if (derivedKey) actions.push(action);
+        console.warn(`[Live2D] Cannot materialize performance package ${selected.namespace}`, error);
+        continue;
+      }
+    }
     // Runtime keys include content-generation references so a package upgrade
     // invalidates timeline signatures, Seek snapshots and Bake caches together.
-    const runtimeKey = selected.external ? `@performance/${selected.kind}/${encodeURIComponent(selected.entryId)}/${selected.reference}` : selected.sourceKey;
+    const runtimeKey = selected.external
+      ? isProjectCopy
+        ? `@performance/${selected.kind}/${encodeURIComponent(selected.entryId)}/${effectiveReference}`
+        : `@performance/${selected.kind}/${encodeURIComponent(selected.entryId)}/${selected.packageVersion ?? ''}/${effectiveReference}`
+      : selected.sourceKey;
     let samplingResource: Live2DPerformanceResource | undefined;
     if (selected.external) {
       if (!selected.file.parameterIds.length) {
@@ -65,17 +95,17 @@ export async function preparePerformancePackages(
       }
       let runtimeUri: string;
       try {
-        runtimeUri = await resolveRuntimeUri(selected.reference);
+        runtimeUri = await resolveRuntimeUri(effectiveReference);
         if (!runtimeUri.trim()) throw new Error('Performance resolver returned an empty runtime URI');
       }
       catch (error) {
         if (derivedKey) actions.push(action);
-        console.warn(`[Live2D] Cannot prepare performance asset ${selected.reference}`, error);
+        console.warn(`[Live2D] Cannot prepare performance asset ${effectiveReference}`, error);
         continue;
       }
       const resource: Live2DPerformanceResource = {
         runtimeKey, kind: selected.kind, runtimeFamily: selected.runtimeFamily,
-        asset: { source: selected.reference, runtimeUri },
+        asset: { source: effectiveReference, runtimeUri },
         metadata: { requiredParameterIds: [...selected.file.parameterIds], allowPartial: true,
           fadeIn: selected.file.fadeInSeconds, fadeOut: selected.file.fadeOutSeconds },
       };

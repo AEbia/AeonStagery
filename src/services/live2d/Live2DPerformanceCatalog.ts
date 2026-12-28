@@ -1,5 +1,7 @@
 import { roleBindingKey } from './RolePerformance';
 import { PerformancePackageResolutionError, type PerformancePackageService, type PerformancePackageCapability, type PerformancePackageReadSession } from './PerformancePackageService';
+
+export type PerformanceCatalogPackageEntry = PerformancePackageCapability;
 import type { PerformanceAnnotation, PerformanceAnnotationSource } from './PerformanceAnnotations';
 import type { CharacterMotionOutput } from '../../api/types/semantic-scene';
 import type { PerformanceProfileProvider } from '../ai-authoring/performance/PerformanceProfileProvider';
@@ -321,7 +323,7 @@ export class Live2DPerformanceCatalog {
       return [{ annotation, source: { scope: source.scope, templateId: source.templateId, namespace: source.namespace }, status: 'unresolved' as const }];
     }));
     const packageEntries: PerformancePackageCapability[] = [];
-    if (packageSession && this.performancePackages && (packageSession.state.packages.length || Object.keys(packageSession.state.modelOwners).length)) {
+    if (packageSession && this.performancePackages && (packageSession.manifests.length || Object.keys(packageSession.state.modelOwners).length)) {
       for (const result of displayedReads) {
         if (result.status !== 'ready') continue;
         const model = result.model;
@@ -394,11 +396,16 @@ export class Live2DPerformanceCatalog {
     const listed = this.resolveSelection(snapshot, selection);
     if (listed.ok || listed.reason !== 'resource-not-found' || selection.kind !== 'saved' || !this.performancePackages || !snapshot.position.ok || !snapshot.position.value.model) return listed;
     const session = (await this.readPackages())!;
-    if (!session.state.packages.length && !Object.keys(session.state.modelOwners).length) return listed;
+    if (!session.manifests.length && !Object.keys(session.state.modelOwners).length) return listed;
     try {
       const selected = await this.performancePackages.resolve(snapshot.position.value.model, selection.resourceKind, selection.key, session);
       if (selected.external && !selected.file.parameterIds.length) return { ok: false, reason: 'unsupported', revision: snapshot.revision };
-      const entry: PerformancePackageCapability = { kind: selected.kind, key: selected.key, sourceKey: selected.sourceKey, model: selected.model, namespace: selected.namespace ?? '', description: selected.description };
+      const entry: PerformancePackageCapability = {
+        kind: selected.kind, key: selected.key, sourceKey: selected.sourceKey, model: selected.model,
+        namespace: selected.namespace ?? '',
+        ...(selected.packageName ? { packageName: selected.packageName } : {}),
+        description: selected.description,
+      };
       return entry.kind === 'motion'
         ? { ok: true, kind: 'motion', value: { kind: 'resource', key: selection.key }, entry }
         : { ok: true, kind: 'expression', value: selection.key, entry };

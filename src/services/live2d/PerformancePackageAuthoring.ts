@@ -56,20 +56,32 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
   resolveForRead: (reference: string) => Promise<string>;
   previous?: TemplatePackageManifest;
   resolveExisting: (relative: string) => Promise<string>;
+  version?: string;
 }): Promise<TemplatePackageManifest> {
   packageId(input.id);
   if (!input.name.trim()) throw new Error('请填写动作包名称。');
   const name = packageString(input.name.trim());
   const roles = parsePerformancePackageRoles(input.roles.filter(role => role.name !== ''));
-  if (!input.roles.length) throw new Error('请先创建一个角色，再保存动作包。');
+  if (!roles.length && !input.entries.length) throw new Error('请先创建一个角色或添加动作，再保存动作包。');
   const names = new Set<string>();
   for (const entry of input.entries) {
-    if (entry.owner && !roles.some(role => role.name === entry.owner)) throw new Error('动作所属角色已变更，请重新选择。');
-    const identity = JSON.stringify([entry.owner, entry.kind, entry.sourceKey.split('/').at(-1)]);
+    const owner = entry.owner || undefined;
+    if (owner && !roles.some(role => role.name === owner)) throw new Error('动作所属角色已变更，请重新选择。');
+    const identity = JSON.stringify([owner, entry.kind, entry.sourceKey.split('/').at(-1)]);
     if (names.has(identity)) throw new Error('同一角色中有同名动作或表情，请移除重复项后保存。');
     names.add(identity);
   }
   const { files } = options;
+  const samePath = async (left: string, right: string): Promise<boolean> => {
+    const normalize = (value: string) => value.replace(/\\/g, '/');
+    if (normalize(left) === normalize(right)) return true;
+    if (!files.realpath) return false;
+    const [resolvedLeft, resolvedRight] = await Promise.all([
+      files.realpath(left).catch(() => left),
+      files.realpath(right).catch(() => right),
+    ]);
+    return normalize(resolvedLeft) === normalize(resolvedRight);
+  };
   const reader = new Live2DPerformanceSourceReader(files, options.resolveForRead);
   const sources = new Map<string, Promise<ReadonlyMap<string, Live2DPerformanceSource>>>();
   const readSource = (model: string) => {
@@ -93,14 +105,16 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
         const path = await (existing ? options.resolveExisting(reference) : options.resolveForRead(reference));
         const rawBytes = files.readBinaryFile ? new Uint8Array((await files.readBinaryFile(path)).data)
           : new TextEncoder().encode((await files.readFile(path)).data);
-        const { metadata, bytes, text } = preparePackageFile(rawBytes, kind, reference);
+        const { metadata, bytes, text, normalized } = preparePackageFile(rawBytes, kind, reference);
         const suffix = { 'cubism2-motion': 'mtn', 'cubism3-motion': 'motion3.json', 'cubism2-expression': 'exp.json', 'cubism3-expression': 'exp3.json' }[metadata.format];
         const file = `resources/${await performanceFileDigest(bytes)}.${suffix}`;
         if (!blobs.has(file)) {
           const destination = await files.join(options.destination, file);
-          await files.ensureDir(await files.dirname(destination));
-          if (files.writeBinaryFile) await files.writeBinaryFile(destination, bytes.slice().buffer);
-          else await files.writeFile(destination, text);
+          if (!(existing && !normalized && await samePath(path, destination))) {
+            await files.ensureDir(await files.dirname(destination));
+            if (files.writeBinaryFile) await files.writeBinaryFile(destination, bytes.slice().buffer);
+            else await files.writeFile(destination, text);
+          }
           blobs.add(file);
         }
         return { file, format: metadata.format, parameterIds: metadata.parameterIds,
@@ -139,11 +153,20 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
           });
         }
       }
-      const entry = { ...original, id: selected.id, kind: selected.kind, sourceKey: selected.sourceKey,
-        name: selected.sourceKey.slice(selected.sourceKey.lastIndexOf('/') + 1), description: selected.description, files: variants };
-      // Omitting owner preserves a public entry even when the previous entry was assigned.
+      const entry: Record<string, unknown> = {
+        ...original,
+        id: selected.id,
+        kind: selected.kind,
+        sourceKey: selected.sourceKey,
+        name: selected.sourceKey.slice(selected.sourceKey.lastIndexOf('/') + 1),
+        files: variants,
+      };
+      // Clearing optional fields deletes prior values instead of resurrecting them from `original`.
       delete entry.owner;
-      entries.push(selected.owner ? { ...entry, owner: selected.owner } : entry);
+      delete entry.description;
+      if (selected.owner) entry.owner = selected.owner;
+      if (selected.description !== undefined && selected.description !== '') entry.description = selected.description;
+      entries.push(entry as unknown as PerformancePackageEntry);
     } catch (cause) {
       throw new Error(`${selected.sourceKey}：${cause instanceof Error ? cause.message : String(cause)}`);
     }
@@ -151,14 +174,16 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
   const performancePaths = new Set(options.previous?.performanceResources?.entries.flatMap(entry => entry.files.map(file => file.file)) ?? []);
   const retainedAssets = (options.previous?.assets?.index ?? []).filter(asset => !performancePaths.has(asset.path));
   for (const asset of retainedAssets) {
+    const source = await options.resolveExisting(asset.path);
     const target = await files.join(options.destination, asset.path);
+    if (await samePath(source, target)) continue;
     await files.ensureDir(await files.dirname(target));
-    await files.copyFile(await options.resolveExisting(asset.path), target);
+    await files.copyFile(source, target);
   }
   return parseTemplatePackageManifest({
     ...options.previous, manifestSchemaVersion: 2,
     template: { ...options.previous?.template, id: input.id, name,
-      version: options.previous?.template.version ?? '1.0.0', compatibility: options.previous?.template.compatibility ?? { sceneSchemaVersion: 5 } },
+      version: options.version ?? options.previous?.template.version ?? '1.0.0', compatibility: options.previous?.template.compatibility ?? { sceneSchemaVersion: 5 } },
     assets: { ...options.previous?.assets, index: [...retainedAssets, ...[...blobs].sort().map(file => ({ id: file, path: file }))] },
     performanceResources: { ...options.previous?.performanceResources, schemaVersion: 1, roles, entries },
   });

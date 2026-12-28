@@ -340,24 +340,38 @@ export function useAppProjectWorkspace(contextValue: BootstrapContext, hasLoaded
     const isPerformancePackage = templatePackages.getPackages().some(pkg => (
       pkg.source.packageRoot === templatePackage.packageRoot && pkg.manifest.performanceResources
     ));
-    const adopted = project && isPerformancePackage && performancePackages
-      ? (await performancePackages.readState()).packages.some(item => item.id === templatePackage.id)
+    const performanceState = project && isPerformancePackage && performancePackages
+      ? await performancePackages.readState()
+      : null;
+    const adopted = performanceState
+      ? performanceState.packages.some(item => item.id === templatePackage.id)
       : false;
-    if (adopted && performancePackages) {
+    const activeInProject = project && isPerformancePackage && performancePackages
+      ? !(performanceState?.disabledPackageIds?.includes(templatePackage.id) ?? false)
+      : false;
+    if ((adopted || activeInProject) && performancePackages) {
       if (!fileAccess) throw new Error('文件服务不可用，无法核对场景引用。');
       const session = await performancePackages.createReadSession();
       const manifest = session.manifests.find(item => item.template.id === templatePackage.id);
-      const usages = await findProjectPerformanceUsages(project, hasLoadedScene ? semanticAuthoring.getDocumentSnapshot() : null,
-        fileAccess, templatePackage.id, manifest?.performanceResources?.entries ?? []);
-      if (usages.length) throw new Error(`请先替换场景中的资源引用：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
+      if (manifest) {
+        const usages = await findProjectPerformanceUsages(project, hasLoadedScene ? semanticAuthoring.getDocumentSnapshot() : null,
+          fileAccess, templatePackage.id, manifest.performanceResources?.entries ?? []);
+        if (usages.length) throw new Error(`请先替换场景中的资源引用：${usages.map(item => `${item.scene}（${item.count} 处）`).join('、')}`);
+      }
     }
     const result = await manager.deletePackage({ id: templatePackage.id, packageRoot: templatePackage.packageRoot });
     if (!result.success) {
       if (result.canceled) return;
       throw new Error(result.error ?? '请检查目录权限后重试');
     }
-    // The installed library and the adopted project copy have independent catalogs.
-    if (adopted && performancePackages) await performancePackages.removePackage(templatePackage.id);
+    // Clean up project adoption/ordering/disablement records if present.
+    if (project && isPerformancePackage && performancePackages && (
+      adopted
+      || performanceState?.disabledPackageIds?.includes(templatePackage.id)
+      || performanceState?.packageOrder?.includes(templatePackage.id)
+    )) {
+      await performancePackages.removePackage(templatePackage.id);
+    }
     if (project?.metadata.templates) {
       const removedIds = new Set([templatePackage.id, ...(templatePackage.aliases ?? [])]);
       const templates = project.metadata.templates;

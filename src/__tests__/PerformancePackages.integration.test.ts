@@ -534,7 +534,9 @@ describe('performance package service and scene integration', () => {
     const catalog = new Live2DPerformanceCatalog(nodeFiles, f.resolve, undefined, f.service);
     const capabilities = createModelCapabilityPort(catalog);
     const query = { document: bundle.source, locator: { kind: 'statement' as const, statementId: 'move' } };
-    expect((await capabilities.queryAt(query)).motions).toContainEqual({ key: 'wave', description: '礼貌地挥手' });
+    expect((await capabilities.queryAt(query)).motions).toEqual([
+      expect.objectContaining({ key: 'wave', description: '礼貌地挥手', source: 'package', owner: 'mygo/anon', packageName: 'shared' }),
+    ]);
     expect(await validatePerformanceResourceCapabilities(bundle.source, capabilities)).toEqual([]);
     for (const key of ['soyo:wave', 'mygo/soyo:wave', 'shared@wave', 'shared@soyo:wave']) {
       expect(await capabilities.resolveSelectionAt({ ...query, selection: { kind: 'saved', resourceKind: 'motion', key } })).toMatchObject({ ok: true });
@@ -886,5 +888,356 @@ describe('atomic package authoring', () => {
     } finally {
       settingsManager.set('autoConvertUnityExpressionBlend', true);
     }
+  });
+});
+
+describe('cross-project shared performance packages', () => {
+  async function sharedFixture() {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shared-performance-packages-')); roots.push(root);
+    const libraryRoot = path.join(root, 'user-data'); await fs.mkdir(libraryRoot, { recursive: true });
+    const projectA = path.join(root, 'project-a'); await fs.mkdir(projectA);
+    const projectB = path.join(root, 'project-b'); await fs.mkdir(projectB);
+    const source = path.join(root, 'source'); await fs.mkdir(source);
+    await fs.writeFile(path.join(source, 'wave.motion3.json'), motion(2));
+    await fs.writeFile(path.join(source, 'smile.exp3.json'), expression);
+    const sourceModel = path.join(source, 'model.model3.json');
+    await fs.writeFile(sourceModel, JSON.stringify({
+      Version: 3,
+      FileReferences: {
+        Moc: 'model.moc3',
+        Textures: [],
+        Motions: { 'mygo/anon/wave': [{ File: 'wave.motion3.json', FadeInTime: 0.25 }] },
+        Expressions: [{ Name: 'mygo/anon/smile', File: 'smile.exp3.json' }],
+      },
+    }));
+    await fs.writeFile(path.join(projectA, 'target.model3.json'), JSON.stringify({ Version: 3, FileReferences: { Moc: 'a.moc3', Textures: [] } }));
+    await fs.writeFile(path.join(projectB, 'target.model3.json'), JSON.stringify({ Version: 3, FileReferences: { Moc: 'b.moc3', Textures: [] } }));
+    let currentProject: string | null = projectA;
+    const resolve = async (reference: string) => {
+      if (path.isAbsolute(reference)) return reference;
+      if (!currentProject) throw new Error('No active project');
+      return path.join(currentProject, reference);
+    };
+    const catalog = new TemplatePackageCatalog();
+    const service = new PerformancePackageService(nodeFiles, {
+      getProjectRoot: () => currentProject,
+      getLibraryRoot: async () => libraryRoot,
+      resolveForRead: resolve,
+      catalog,
+    });
+    const read = await new Live2DPerformanceSourceReader(nodeFiles, resolve).read(sourceModel);
+    const draft: PerformancePackageDraft = {
+      id: 'shared-actions',
+      name: 'Shared actions',
+      roles: [{ name: 'anon' }],
+      entries: read.entries.map((entry, index) => ({
+        id: `entry-${index}`,
+        kind: entry.identity.kind,
+        sourceKey: entry.identity.key,
+        owner: 'anon',
+        description: `Meaning ${index}`,
+        source: { kind: 'model', model: sourceModel, resourceId: modelPerformanceSourceId(entry) },
+      })),
+    };
+    const setProject = (next: string | null) => { currentProject = next; };
+    return { root, libraryRoot, projectA, projectB, source, sourceModel, catalog, service, resolve, draft, setProject };
+  }
+
+  it('shares created packages across projects, materializes on scene use, survives library removal, and auto-syncs edits', async () => {
+    const f = await sharedFixture();
+    // Create package in Project A -> saved in shared library.
+    const created = await f.service.savePackage(f.draft);
+    expect(created.template.version).toBe('1.0.0');
+    expect(await nodeFiles.exists(path.join(f.libraryRoot, 'templates', 'shared-actions', 'manifest.v2.json'))).toBe(true);
+    // Not eagerly copied into Project A until actually used in a scene.
+    expect((await f.service.readState(f.projectA)).packages).toEqual([]);
+
+    // Switch to Project B -> immediately visible and selectable without manual adoption.
+    f.setProject(f.projectB);
+    const sessionB = await f.service.createReadSession();
+    expect(sessionB.manifests.map(item => item.template.id)).toEqual(['shared-actions']);
+    expect(await f.service.listForModel('target.model3.json', sessionB)).toContainEqual(
+      expect.objectContaining({ key: 'shared-actions@anon:wave', description: 'Meaning 0' }),
+    );
+    const docB: CurrentSceneDocument = {
+      schemaVersion: 5,
+      sceneId: 'scene-b',
+      meta: { title: 'Scene B', characters: [{ id: 'hero', name: 'anon', model: 'target.model3.json' }] },
+      statements: [{
+        id: 'act',
+        type: 'characterPerformance',
+        time: 0,
+        params: { target: 'hero', motion: { kind: 'resource', key: 'shared-actions@anon:wave' }, expression: 'shared-actions@anon:smile' },
+      }],
+    };
+    const pipelineB = new SemanticScenePipeline({
+      resolveAsset: async ref => `file://${await f.resolve(ref)}`,
+      preparePerformances: (source, prepared) => preparePerformancePackages(f.service, source, prepared, async ref => `file://${await f.resolve(ref)}`),
+    });
+    const preparedB = await pipelineB.processDocument(docB);
+    expect(preparedB.prepared.live2dPerformances).toHaveLength(2);
+    expect(preparedB.prepared.live2dPerformances?.every(item => item.resource.asset.source.startsWith('template/performance-packages/shared-actions/'))).toBe(true);
+    expect((await f.service.readState(f.projectB)).packages).toHaveLength(1);
+
+    // Edit in Project A (or without a project) -> bumps version to 1.0.1 -> Project B automatically upgrades.
+    f.setProject(null);
+    const homeSession = await f.service.createReadSession();
+    const homePkg = homeSession.packages![0];
+    const edit = performancePackageDraft(homePkg.manifest, homePkg.revision);
+    const updated = await f.service.savePackage({
+      ...edit,
+      entries: edit.entries.map(entry => entry.kind === 'motion' ? { ...entry, description: 'Updated across projects' } : entry),
+    });
+    expect(updated.template.version).toBe('1.0.1');
+
+    f.setProject(f.projectB);
+    const upgradedB = await f.service.createReadSession();
+    expect(upgradedB.state.packages[0].version).toBe('1.0.1');
+    expect(upgradedB.state.packages[0].previous?.version).toBe('1.0.0');
+    expect((await f.service.resolve('target.model3.json', 'motion', 'shared-actions@anon:wave', upgradedB)).description).toBe('Updated across projects');
+
+    // Remove the entire shared library and source models -> Project B stays playable from its materialized copy.
+    await fs.rm(f.libraryRoot, { recursive: true, force: true });
+    await fs.rm(f.source, { recursive: true, force: true });
+    const portableB = await pipelineB.processDocument(docB);
+    expect(portableB.prepared.live2dPerformances).toHaveLength(2);
+    const resolvedAfterDelete = await f.service.resolve('target.model3.json', 'motion', 'shared-actions@anon:wave');
+    expect(await fs.readFile(await f.resolve(resolvedAfterDelete.reference), 'utf8')).toBe(motion(2));
+  });
+
+  it('disables a shared package only in the current project and imports folders into the shared library', async () => {
+    const f = await sharedFixture();
+    const folder = path.join(f.root, 'external-pack');
+    await f.service.createFromModel({ model: f.sourceModel, destination: folder, id: 'imported-pack', name: 'Imported', version: '1.0.0' });
+    await f.service.importPackage(folder);
+    await fs.rm(folder, { recursive: true, force: true });
+
+    // Available in Project A and Project B.
+    expect((await f.service.createReadSession()).manifests.map(item => item.template.id)).toEqual(['imported-pack']);
+    await f.service.removePackage('imported-pack', { disableShared: true });
+    expect((await f.service.createReadSession()).manifests).toEqual([]);
+    expect((await f.service.createReadSession()).disabledLibraryPackages?.map(item => item.id)).toEqual(['imported-pack']);
+
+    // Still active in Project B.
+    f.setProject(f.projectB);
+    expect((await f.service.createReadSession()).manifests.map(item => item.template.id)).toEqual(['imported-pack']);
+
+    // Re-enabling in Project A restores access.
+    f.setProject(f.projectA);
+    await f.service.enablePackage('imported-pack');
+    expect((await f.service.createReadSession()).manifests.map(item => item.template.id)).toEqual(['imported-pack']);
+  });
+
+  it('allows saving public-only packages, removes cleared optional fields on re-save, surfaces packageName, and notifies bindModelOwner subscribers', async () => {
+    const f = await sharedFixture();
+    await expect(f.service.savePackage({
+      id: 'empty-pack', name: 'Empty', roles: [], entries: [],
+    })).rejects.toThrow();
+
+    const publicDraft: PerformancePackageDraft = {
+      id: 'public-only',
+      name: '公共日常动作',
+      roles: [],
+      entries: f.draft.entries.map(entry => ({ ...entry, owner: undefined })),
+    };
+    const saved = await f.service.savePackage(publicDraft);
+    expect(saved.performanceResources?.roles).toEqual([]);
+    expect(saved.performanceResources?.entries.every(entry => entry.owner === undefined)).toBe(true);
+
+    // Clearing description removes the field instead of resurrecting stale values from original.
+    const afterSaveSession = await f.service.createReadSession();
+    const savedPkg = afterSaveSession.packages!.find(item => item.id === 'public-only')!;
+    const clearedDraft = performancePackageDraft(savedPkg.manifest, savedPkg.revision);
+    const resaved = await f.service.savePackage({
+      ...clearedDraft,
+      entries: clearedDraft.entries.map(entry => ({ ...entry, owner: undefined, description: '' })),
+    });
+    expect(resaved.performanceResources?.entries.every(entry => !('description' in entry) && !('owner' in entry))).toBe(true);
+
+    // Human-readable packageName flows through listForModel, resolve, and Live2DPerformanceCatalog.
+    const listed = await f.service.listForModel('target.model3.json');
+    expect(listed).toContainEqual(expect.objectContaining({
+      key: 'wave', namespace: 'public-only', packageName: '公共日常动作',
+    }));
+    const resolved = await f.service.resolve('target.model3.json', 'motion', 'wave');
+    expect(resolved.packageName).toBe('公共日常动作');
+
+    // bindModelOwner persists, rejects invalid role chars, bumps revision, and invalidates catalog revision.
+    await expect(f.service.bindModelOwner('target.model3.json', 'bad:role')).rejects.toThrow();
+    const revisions: number[] = [];
+    const unsubscribe = f.service.subscribe(() => revisions.push(f.service.getRevision()));
+    const beforeRev = f.service.getRevision();
+    const catalog = new Live2DPerformanceCatalog(nodeFiles, f.resolve, undefined, f.service);
+    const doc: CurrentSceneDocument = {
+      schemaVersion: 5, sceneId: 'bind-check',
+      meta: { title: 'Bind', characters: [{ id: 'hero', name: 'Hero', model: 'target.model3.json' }] },
+      statements: [{ id: 'act', type: 'characterPerformance', time: 0, params: { target: 'hero', motion: '' } }],
+    };
+    const beforeSnap = await catalog.query({ context: new PerformanceSceneContext(doc), locator: { kind: 'statement', statementId: 'act' } });
+    await f.service.bindModelOwner('target.model3.json', 'anon');
+    unsubscribe();
+    expect(f.service.getRevision()).toBeGreaterThan(beforeRev);
+    expect(revisions.length).toBeGreaterThanOrEqual(1);
+    const afterSnap = await catalog.query({ context: new PerformanceSceneContext(doc), locator: { kind: 'statement', statementId: 'act' } });
+    expect(afterSnap.modelOwners?.['target.model3.json']).toBe('anon');
+    expect(afterSnap.revision).not.toBe(beforeSnap.revision);
+  });
+
+  it('scopes AI Enhancement capabilities by character role, deduplicates package vs native keys, and bounds prompt size', async () => {
+    const f = await sharedFixture();
+    const { serializeScopedPerformanceCatalogForPrompt } = await import('../services/ai-authoring/EnhancementPrompts');
+    const sourceModel = f.sourceModel;
+    await fs.writeFile(sourceModel, JSON.stringify({
+      Version: 3,
+      FileReferences: {
+        Moc: 'model.moc3',
+        Textures: [],
+        Motions: {
+          'mygo/anon/wave': [{ File: 'wave.motion3.json' }],
+          'mygo/soyo/bow': [{ File: 'wave.motion3.json' }],
+          'common/clap': [{ File: 'wave.motion3.json' }],
+          'native_only': [{ File: 'wave.motion3.json' }],
+        },
+      },
+    }));
+    const read = await new Live2DPerformanceSourceReader(nodeFiles, f.resolve).read(sourceModel);
+    const find = (key: string) => read.entries.find(item => item.identity.key === key)!;
+    await f.service.savePackage({
+      id: 'curated',
+      name: '精选日常动作',
+      roles: [{ name: 'mygo/anon' }, { name: 'mygo/soyo' }],
+      entries: [
+        { id: 'anon-wave', kind: 'motion', sourceKey: 'mygo/anon/wave', owner: 'mygo/anon', description: '开心挥手打招呼', source: { kind: 'model', model: sourceModel, resourceId: modelPerformanceSourceId(find('mygo/anon/wave')) } },
+        { id: 'soyo-bow', kind: 'motion', sourceKey: 'mygo/soyo/bow', owner: 'mygo/soyo', description: '礼貌鞠躬', source: { kind: 'model', model: sourceModel, resourceId: modelPerformanceSourceId(find('mygo/soyo/bow')) } },
+        { id: 'pub-clap', kind: 'motion', sourceKey: 'common/clap', owner: undefined, description: '鼓掌叫好', source: { kind: 'model', model: sourceModel, resourceId: modelPerformanceSourceId(find('common/clap')) } },
+      ],
+    });
+    // target model also declares the native source key + an uncovered native key.
+    await fs.writeFile(path.join(f.projectA, 'target.model3.json'), JSON.stringify({
+      Version: 3,
+      FileReferences: {
+        Moc: 'a.moc3',
+        Textures: [],
+        Motions: {
+          'mygo/anon/wave': [{ File: 'wave.motion3.json' }],
+          'native_only': [{ File: 'wave.motion3.json' }],
+        },
+      },
+    }));
+    await f.service.bindModelOwner('target.model3.json', 'mygo/anon');
+    const doc: CurrentSceneDocument = {
+      schemaVersion: 5, sceneId: 'ai-scope',
+      meta: { title: 'AI', characters: [{ id: 'anon', name: '爱音', model: 'target.model3.json' }] },
+      statements: [{ id: 'act', type: 'characterPerformance', time: 0, params: { target: 'anon', motion: '' } }],
+    };
+    const catalog = new Live2DPerformanceCatalog(nodeFiles, f.resolve, undefined, f.service);
+    const port = createModelCapabilityPort(catalog);
+    const queried = await port.queryAt({ document: doc, locator: { kind: 'statement', statementId: 'act' } });
+    // Includes anon's curated package entry + public entry + uncovered native_only;
+    // excludes unrelated role (soyo-bow) and deduplicates raw native mygo/anon/wave.
+    expect(queried.motions.map(item => item.key)).toEqual(['curated@mygo/anon:wave', 'clap', 'native_only']);
+    expect(queried.motions[0]).toMatchObject({ source: 'package', owner: 'mygo/anon', packageName: '精选日常动作', description: '开心挥手打招呼' });
+    expect(queried.motions[1]).toMatchObject({ source: 'package', packageName: '精选日常动作', description: '鼓掌叫好' });
+    expect(queried.motions[2]).toMatchObject({ source: 'native' });
+
+    // Bounded prompt serializer keeps described package entries ahead of thousands of undescribed native motions.
+    const hugePromptJson = serializeScopedPerformanceCatalogForPrompt({
+      version: 2,
+      revision: 'rev',
+      lookAtTargets: ['anon'],
+      reactionTargets: ['anon'],
+      diagnostics: [],
+      groups: [{
+        characterId: 'anon',
+        name: '爱音',
+        model: 'target.model3.json',
+        status: 'ready',
+        fieldLevelDegrade: false,
+        lines: [],
+        ranges: [],
+        motions: [
+          ...Array.from({ length: 1500 }, (_, i) => ({ key: `raw/motion_${i}`, source: 'native' as const })),
+          { key: 'curated@anon:wave', description: '开心挥手', source: 'package' as const, owner: 'anon', packageName: '精选日常动作' },
+        ],
+        expressions: [],
+      }],
+    }, 4096);
+    expect(new TextEncoder().encode(hugePromptJson).byteLength).toBeLessThanOrEqual(4096);
+    const parsed = JSON.parse(hugePromptJson);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.groups[0].motions[0]).toMatchObject({ key: 'curated@anon:wave', description: '开心挥手' });
+    expect(parsed.groups[0].omittedMotions).toBeGreaterThan(0);
+  });
+
+  it('keeps unrelated bare native motions, canonical native prefixes, and flat roles under hierarchical modelOwners in AI Enhancement', async () => {
+    const { ownerMatchesTarget } = await import('../services/ai-authoring/ModelCapabilityPort');
+    expect(ownerMatchesTarget('anon', 'mygo/anon')).toBe(true);
+    expect(ownerMatchesTarget('mygo/anon', 'anon')).toBe(true);
+    expect(ownerMatchesTarget('bandA/anon', 'bandB/anon')).toBe(false);
+
+    const f = await sharedFixture();
+    await fs.writeFile(f.sourceModel, JSON.stringify({
+      Version: 3,
+      FileReferences: {
+        Moc: 'model.moc3',
+        Textures: [],
+        Motions: {
+          Idle: [{ File: 'wave.motion3.json' }],
+          'bandB/anon/jump': [{ File: 'wave.motion3.json' }],
+        },
+      },
+    }));
+    const read = await new Live2DPerformanceSourceReader(nodeFiles, f.resolve).read(f.sourceModel);
+    const find = (key: string) => read.entries.find(item => item.identity.key === key)!;
+    await f.service.savePackage({
+      id: 'mixed',
+      name: '混合角色包',
+      roles: [{ name: 'Hero' }, { name: 'anon' }, { name: 'bandB/anon' }],
+      entries: [
+        { id: 'hero-idle', kind: 'motion', sourceKey: 'Idle', owner: 'Hero', description: 'Hero idle', source: { kind: 'model', model: f.sourceModel, resourceId: modelPerformanceSourceId(find('Idle')) } },
+        { id: 'flat-anon-idle', kind: 'motion', sourceKey: 'Idle', owner: 'anon', description: 'Anon flat idle', source: { kind: 'model', model: f.sourceModel, resourceId: modelPerformanceSourceId(find('Idle')) } },
+        { id: 'other-band-anon', kind: 'motion', sourceKey: 'bandB/anon/jump', owner: 'bandB/anon', description: 'Other band jump', source: { kind: 'model', model: f.sourceModel, resourceId: modelPerformanceSourceId(find('bandB/anon/jump')) } },
+      ],
+    });
+
+    // Villain has bare native 'Idle' and no matching package owner -> must NOT lose native 'Idle'.
+    await fs.writeFile(path.join(f.projectA, 'villain.model3.json'), JSON.stringify({
+      Version: 3,
+      FileReferences: { Moc: 'v.moc3', Textures: [], Motions: { Idle: [{ File: 'wave.motion3.json' }] } },
+    }));
+    // Anon is bound to hierarchical 'mygo/anon' and declares an uncovered 'mygo/anon/native_idle'.
+    await fs.writeFile(path.join(f.projectA, 'anon.model3.json'), JSON.stringify({
+      Version: 3,
+      FileReferences: { Moc: 'a.moc3', Textures: [], Motions: { 'mygo/anon/native_idle': [{ File: 'wave.motion3.json' }] } },
+    }));
+    await f.service.bindModelOwner('anon.model3.json', 'mygo/anon');
+
+    const doc: CurrentSceneDocument = {
+      schemaVersion: 5,
+      sceneId: 'ai-edge',
+      meta: {
+        title: 'AI Edge',
+        characters: [
+          { id: 'villain', name: 'Villain', model: 'villain.model3.json' },
+          { id: 'anon', name: 'Anon', model: 'anon.model3.json' },
+        ],
+      },
+      statements: [
+        { id: 'act-villain', type: 'characterPerformance', time: 0, params: { target: 'villain', motion: '' } },
+        { id: 'act-anon', type: 'characterPerformance', time: 1, params: { target: 'anon', motion: '' } },
+      ],
+    };
+    const catalog = new Live2DPerformanceCatalog(nodeFiles, f.resolve, undefined, f.service);
+    const port = createModelCapabilityPort(catalog);
+
+    const villainCaps = await port.queryAt({ document: doc, locator: { kind: 'statement', statementId: 'act-villain' } });
+    expect(villainCaps.motions).toContainEqual(expect.objectContaining({ key: 'Idle', source: 'native' }));
+
+    const anonCaps = await port.queryAt({ document: doc, locator: { kind: 'statement', statementId: 'act-anon' } });
+    // Flat role 'anon' matches hierarchical modelOwner 'mygo/anon'; 'bandB/anon' is isolated;
+    // uncovered native 'mygo/anon/native_idle' keeps its canonical prefix instead of stripping to 'native_idle'.
+    expect(anonCaps.motions.map(item => item.key)).toEqual(['mixed@anon:Idle', 'mygo/anon/native_idle']);
+    expect(anonCaps.motions[0]).toMatchObject({ source: 'package', owner: 'anon', description: 'Anon flat idle' });
+    expect(anonCaps.motions[1]).toMatchObject({ key: 'mygo/anon/native_idle', source: 'native' });
   });
 });

@@ -386,6 +386,9 @@ export function bootstrap(options?: {
   
   const performancePackages = new PerformancePackageService(fileAccess, {
     getProjectRoot: () => projectSession.getCurrentProject()?.rootPath ?? null,
+    getLibraryRoot: electronCapability
+      ? () => electronCapability.app.getUserDataPath()
+      : undefined,
     resolveForRead: reference => resolveLocalModelReadPath(reference, fileAccess, projectResources),
     catalog: templatePackageCatalog,
     onChanged: async () => {
@@ -411,7 +414,7 @@ export function bootstrap(options?: {
     createPreparation: async () => {
       const session = await performancePackages.createReadSession();
       return {
-        prepareSource: source => sceneAssets.normalizeSemanticSource(source, session.state.packages.length || Object.keys(session.state.modelOwners).length
+        prepareSource: source => sceneAssets.normalizeSemanticSource(source, session.manifests.length || Object.keys(session.state.modelOwners).length
           ? async (model, key) => {
             const selected = await performancePackages.resolve(model, 'motion', key, session);
             // Native playback spans the composition; keep its existing maximum
