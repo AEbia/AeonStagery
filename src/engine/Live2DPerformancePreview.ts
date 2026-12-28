@@ -10,6 +10,12 @@ import {
 } from './live2d/runtime/Live2DRuntimeControlModule';
 import type { Live2DPerformanceKind, Live2DPerformanceResource, PerformanceCompatibility } from './runtime/Live2DRuntimeContracts';
 
+export interface Live2DPreviewProgress {
+  readonly elapsedSeconds: number;
+  readonly durationSeconds?: number;
+  readonly paused: boolean;
+}
+
 export class Live2DPerformancePreview {
   // Absolute URLs are resolved by the editor before crossing into this realm.
   private readonly resources = new Live2DModelResources(() => '', undefined, 'bake');
@@ -19,6 +25,11 @@ export class Live2DPerformancePreview {
   private disposed = false;
   private initialized = false;
   private version = 0;
+  private paused = false;
+  private activeKind: Live2DPerformanceKind | null = null;
+  private elapsedSeconds = 0;
+  private durationSeconds: number | undefined;
+  private lastReportedAtMs = -Infinity;
   private fitModel: (() => void) | null = null;
 
   private readonly resize = () => {
@@ -27,17 +38,57 @@ export class Live2DPerformancePreview {
     this.fitModel?.();
   };
 
-  constructor(private readonly host: HTMLElement, private readonly modelUrl: string) {}
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly modelUrl: string,
+    private readonly onProgress?: (progress: Live2DPreviewProgress) => void,
+  ) {}
 
   private playbackQueue: Promise<unknown> = Promise.resolve();
-  play(kind: Live2DPerformanceKind, key: string, resource?: Live2DPerformanceResource): Promise<PerformanceCompatibility | undefined> {
+  play(
+    kind: Live2DPerformanceKind,
+    key: string,
+    resource?: Live2DPerformanceResource,
+    durationSeconds?: number,
+  ): Promise<PerformanceCompatibility | undefined> {
     const version = ++this.version;
-    const task = this.playbackQueue.catch(() => {}).then(() => this.playCurrent(version, kind, key, resource));
+    const task = this.playbackQueue.catch(() => {}).then(() => this.playCurrent(version, kind, key, resource, durationSeconds));
     this.playbackQueue = task;
     return task;
   }
 
-  private async playCurrent(version: number, kind: Live2DPerformanceKind, key: string, resource?: Live2DPerformanceResource): Promise<PerformanceCompatibility | undefined> {
+  setPaused(paused: boolean): void {
+    if (this.disposed) return;
+    this.paused = paused;
+    if (!this.initialized || !this.handle) return;
+    if (paused) this.app.stop();
+    else this.app.start();
+    this.emitProgress(true);
+  }
+
+  getPlaybackProgress(): Live2DPreviewProgress {
+    return {
+      elapsedSeconds: this.elapsedSeconds,
+      ...(this.durationSeconds !== undefined ? { durationSeconds: this.durationSeconds } : {}),
+      paused: this.paused,
+    };
+  }
+
+  private emitProgress(force = false): void {
+    if (!this.onProgress || this.disposed) return;
+    const now = performance.now();
+    if (!force && now - this.lastReportedAtMs < 100) return;
+    this.lastReportedAtMs = now;
+    this.onProgress(this.getPlaybackProgress());
+  }
+
+  private async playCurrent(
+    version: number,
+    kind: Live2DPerformanceKind,
+    key: string,
+    resource?: Live2DPerformanceResource,
+    explicitDuration?: number,
+  ): Promise<PerformanceCompatibility | undefined> {
     const isCurrent = () => !this.disposed && version === this.version;
     this.loading ??= this.load();
     await this.loading;
@@ -49,9 +100,22 @@ export class Live2DPerformancePreview {
     // ownership, runtime-family checks and rejection of zero executable parameters.
     await this.resources.configurePerformances(resource ? [{ model: this.modelUrl, resource }] : []);
     if (!isCurrent()) return;
-    const compatibility = resource ? this.resources.getPerformanceReports().find(report => report.resource.runtimeKey === resource.runtimeKey)?.compatibility : undefined;
+    const report = resource
+      ? this.resources.getPerformanceReports().find(item => item.resource.runtimeKey === resource.runtimeKey)
+      : undefined;
+    if (report && !report.registered) {
+      const detail = report.compatibility.diagnostics.join('; ');
+      throw new Error(detail || (kind === 'motion' ? `动作与当前模型不兼容：${key}` : `表情与当前模型不兼容：${key}`));
+    }
+    const compatibility = report?.compatibility;
     if (resource) key = resource.runtimeKey;
     handle.resetRuntimeState({ pose: 'neutral', keepFocus: false });
+    this.activeKind = kind;
+    this.paused = false;
+    this.elapsedSeconds = 0;
+    this.durationSeconds = explicitDuration !== undefined && Number.isFinite(explicitDuration) && explicitDuration > 0
+      ? explicitDuration
+      : undefined;
     if (kind === 'motion') {
       const result = await handle.performance.transition({
         motionKey: key, priority: 3, offsetSeconds: 0, sceneTimeSeconds: 0,
@@ -59,11 +123,18 @@ export class Live2DPerformancePreview {
       });
       if (!isCurrent()) return;
       if (result.status !== 'started') throw new Error(`找不到动作：${key}`);
+      if (this.durationSeconds === undefined) {
+        const measured = handle.motion.getMotionDuration(key);
+        if (Number.isFinite(measured) && measured > 0) this.durationSeconds = measured;
+      }
     } else {
       if (!handle.expression.getAvailableExpressions().includes(key)) throw new Error(`找不到表情：${key}`);
       await handle.expression.restoreAtSceneTime(key, 0, null, isCurrent);
     }
-    if (isCurrent()) this.app.start();
+    if (isCurrent()) {
+      this.app.start();
+      this.emitProgress(true);
+    }
     return compatibility;
   }
 
@@ -129,6 +200,14 @@ export class Live2DPerformancePreview {
         const deltaMs = Math.min(50, ticker.deltaMS);
         advanceLive2DStageClock(deltaMs);
         handle.frame.submit({ deltaMs, shouldAdvance: true, isCurrent: current });
+        if (this.activeKind === 'motion' && !this.paused) {
+          const prevElapsed = this.elapsedSeconds;
+          const nextElapsed = prevElapsed + deltaMs / 1000;
+          this.elapsedSeconds = this.durationSeconds !== undefined ? Math.min(this.durationSeconds, nextElapsed) : nextElapsed;
+          if (this.elapsedSeconds !== prevElapsed) {
+            this.emitProgress(this.durationSeconds !== undefined && this.elapsedSeconds >= this.durationSeconds);
+          }
+        }
       });
     });
   }

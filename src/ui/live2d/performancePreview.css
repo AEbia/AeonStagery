@@ -45,8 +45,8 @@
 .performance-preview__caption > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font: 11px var(--font-mono); }
 .performance-preview__caption > p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13.5px; line-height: 1.6; }
 
-.performance-preview--embedded .performance-preview__model { padding: 0 20px 12px; }
-.performance-preview--embedded .performance-preview__model > label { display: flex; align-items: center; gap: 10px; font-size: 11px; }
+.performance-preview--embedded .performance-preview__model { padding: 0 16px 10px; }
+.performance-preview--embedded .performance-preview__model > label { display: flex; align-items: center; gap: 8px; font-size: 11px; }
 .performance-preview--embedded .performance-preview__model .form-select { flex: 1; min-width: 0; }
-.performance-preview--embedded .performance-preview__canvas { min-height: 200px; border-top: 1px solid var(--border-subtle); }
-.performance-preview--embedded .performance-preview__empty { padding: 20px; }
+.performance-preview--embedded .performance-preview__canvas { min-height: 190px; border-top: 1px solid var(--border-subtle); }
+.performance-preview--embedded .performance-preview__empty { padding: 16px; }
