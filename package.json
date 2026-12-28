@@ -86,6 +86,7 @@
     "preview": "vite preview",
     "collab:server": "tsx server/collaboration/index.ts",
     "agent:bridge": "tsx scripts/agent-bridge.ts",
+    "cli": "tsx scripts/aeon-cli.ts",
     "electron:dev": "vite & wait-on http://localhost:5173 && electron .",
     "start": "electron .",
     "pack": "node scripts/package.mjs none --dir",
