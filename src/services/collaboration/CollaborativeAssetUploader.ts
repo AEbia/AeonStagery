@@ -7,7 +7,7 @@ import type { ProjectResourceService } from '../io/ProjectResourceService';
 import {
   type CollaborativeAssetFileTransferOptions,
   type CollaborativeAssetTransferOptions,
-  type CollaborativeAssetTransferProgress,
+  transferCollaborativeAssetManifest,
   throwIfTransferAborted,
 } from './CollaborativeAssetTransfer';
 
@@ -44,20 +44,6 @@ async function sha256(bytes: Uint8Array): Promise<string> {
   return `sha256:${hex}`;
 }
 
-function assertCompatibleManifestFile(
-  previous: CollaborativeAssetFileEntry | undefined,
-  next: CollaborativeAssetFileEntry,
-): void {
-  if (!previous) return;
-  if (previous.contentHash === next.contentHash && previous.sizeBytes === next.sizeBytes) return;
-
-  throw new Error(
-    `Collaborative asset path conflict: "${next.relativePath}" is listed with multiple fingerprints `
-    + `(${previous.contentHash}/${previous.sizeBytes} bytes and ${next.contentHash}/${next.sizeBytes} bytes). `
-    + 'Make the asset paths unique before hosting collaboration.',
-  );
-}
-
 export class CollaborativeAssetUploader {
   private readonly fileAccess: IFileAccess;
   private readonly projectResources: Pick<ProjectResourceService, 'resolveForRead'>;
@@ -71,75 +57,24 @@ export class CollaborativeAssetUploader {
   }
 
   async uploadManifest(manifest: CollaborativeAssetManifest, options: CollaborativeAssetTransferOptions = {}): Promise<void> {
-    const manifestFiles = new Map<string, CollaborativeAssetFileEntry>();
-    const uploaded = new Set<string>();
+    await transferCollaborativeAssetManifest(manifest, {
+      direction: 'upload',
+      transferFile: (file, transferOptions) => this.uploadFile(file, transferOptions),
+    }, options);
+  }
 
-    for (const entry of Object.values(manifest)) {
-      for (const file of entry.files) {
-        assertCompatibleManifestFile(manifestFiles.get(file.relativePath), file);
-        manifestFiles.set(file.relativePath, file);
-      }
+  private async uploadFile(file: CollaborativeAssetFileEntry, options?: CollaborativeAssetFileTransferOptions): Promise<void> {
+    if (this.uploadedFileHashes.get(file.relativePath) === file.contentHash) return;
+    const bytes = await this.readAssetBytes(file.relativePath);
+    throwIfTransferAborted(options?.signal);
+    await this.assertFileMatchesManifest(file, bytes);
+    throwIfTransferAborted(options?.signal);
+    if (options) {
+      await this.client.uploadAssetFile(file.relativePath, bytes, options);
+    } else {
+      await this.client.uploadAssetFile(file.relativePath, bytes);
     }
-
-    const files = Array.from(manifestFiles.values());
-    const totalBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
-    let completedFiles = 0;
-    let completedBytes = 0;
-    const emitProgress = (
-      currentFilePath?: string,
-      currentFileBytes = 0,
-      currentFileSizeBytes = 0,
-    ): void => {
-      const progress: CollaborativeAssetTransferProgress = {
-        currentFilePath,
-        currentFileBytes,
-        currentFileSizeBytes,
-        completedFiles,
-        totalFiles: files.length,
-        completedBytes,
-        totalBytes,
-      };
-      options.onProgress?.(progress);
-    };
-
-    emitProgress();
-    for (const file of files) {
-      throwIfTransferAborted(options.signal);
-      if (uploaded.has(file.relativePath)) continue;
-      uploaded.add(file.relativePath);
-      emitProgress(file.relativePath, 0, file.sizeBytes);
-      if (this.uploadedFileHashes.get(file.relativePath) !== file.contentHash) {
-        const bytes = await this.readAssetBytes(file.relativePath);
-        throwIfTransferAborted(options.signal);
-        await this.assertFileMatchesManifest(file, bytes);
-        throwIfTransferAborted(options.signal);
-        const transferOptions: CollaborativeAssetFileTransferOptions = {
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.onProgress
-            ? {
-              totalBytes: bytes.byteLength,
-              onProgress: (transfer: { loadedBytes: number; totalBytes: number }) => {
-                emitProgress(
-                  file.relativePath,
-                  Math.min(file.sizeBytes, transfer.loadedBytes),
-                  file.sizeBytes,
-                );
-              },
-            }
-            : {}),
-        };
-        if (Object.keys(transferOptions).length > 0) {
-          await this.client.uploadAssetFile(file.relativePath, bytes, transferOptions);
-        } else {
-          await this.client.uploadAssetFile(file.relativePath, bytes);
-        }
-        this.uploadedFileHashes.set(file.relativePath, file.contentHash);
-      }
-      emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
-      completedFiles += 1;
-      completedBytes += file.sizeBytes;
-      emitProgress(file.relativePath, file.sizeBytes, file.sizeBytes);
-    }
+    this.uploadedFileHashes.set(file.relativePath, file.contentHash);
   }
 
   private async readAssetBytes(projectRelativePath: string): Promise<Uint8Array> {

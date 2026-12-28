@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as PIXI from 'pixi.js';
 import gsap from 'gsap';
 import { RimLightFilter } from '../engine/RimLightFilter';
+import { computeSceneStateAtTime } from '../engine/RuntimeSceneState';
 
 vi.mock('../engine/Live2DMotionController', () => ({
   Live2DMotionController: class {
@@ -98,11 +99,11 @@ describe('Live2DManager rim light', () => {
     live2DStageState(manager).containers = new Map([['soyo', container]]);
 
     manager.setRimLight('soyo', '#00aaff', 1, 14, 30, 3, 2);
-    manager.reconcileRimLights(0, {
+    manager.reconcileRimLights(computeSceneStateAtTime({
       sceneId: 'seek-scene',
       meta: { title: 'Seek' },
       timeline: [],
-    });
+    }, 0).rimLights);
 
     expect(entry.rimProxy.alpha).toBe(0);
     expect(gsap.getTweensOf(entry.rimProxy)).toHaveLength(0);
@@ -154,10 +155,11 @@ describe('Live2DManager rim light', () => {
 
     live2DStageState(manager).characters = new Map();
     live2DStageState(manager).containers = new Map([['soyo', container]]);
-    manager.reconcileRimLights(1, {
+    manager.reconcileRimLights(computeSceneStateAtTime({
       sceneId: 'rim-light-load',
       meta: { title: 'Rim light load' },
       timeline: [{
+        _id: 'rim-1',
         time: 0,
         action: 'setCharacterRimLight',
         params: {
@@ -170,7 +172,7 @@ describe('Live2DManager rim light', () => {
           duration: 0,
         },
       }],
-    } as any);
+    }, 1).rimLights);
 
     live2DStageState(manager).characters.set('soyo', entry);
     Reflect.get(manager, 'rimLights').applyPending('soyo');

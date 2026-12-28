@@ -17,7 +17,7 @@ import type { CharacterEntry } from './Live2DConfig';
 import type { ModelSnapshot } from './Live2DConfig';
 import type { CharacterMotionOutput } from '../api/types/semantic-scene';
 import type { RimLightStyleState } from '../api/types/visual';
-import type { ResolvedRimLightState } from './RimLightResolver';
+import type { ResolvedRimLightState } from './RuntimeSceneState';
 import { getBoundRuntimeHandle } from './live2d/runtime/BoundRuntimeAccess';
 import { prepareLive2DGeometry } from './live2d/runtime/Live2DRenderPreparation';
 import { applyCustomMotionValues, evaluateCustomMotionRuntime } from './live2d/customMotionRuntime';
@@ -44,6 +44,7 @@ export type PendingLookAt = {
   focusY: number;
   duration: number;
   options?: { fromX?: number; fromY?: number; elapsed?: number; ease?: string };
+  startTime?: number;
 };
 
 export type PendingBlink = {
@@ -163,10 +164,19 @@ export class Live2DStageRuntime {
     return container;
   }
 
-  async addCharacter(id: string, modelJsonPath: string, config: CharacterConfig = {}, sourceModel = modelJsonPath): Promise<void> {
+  async addCharacter(
+    id: string,
+    modelJsonPath: string,
+    config: CharacterConfig = {},
+    sourceModel = modelJsonPath,
+    applyPlaybackState?: () => boolean,
+  ): Promise<void> {
     const targetMap = this.characters;
     const epoch = this.stageEpoch;
     if (targetMap.has(id)) this.removeCharacter(id);
+    // A new timeline entrance owns its own mount callback. A previous load
+    // for the same path must not consume this entrance as a duplicate.
+    else if (applyPlaybackState) this.resources.cancelLoad(id);
     await this.resources.loadCharacter(id, modelJsonPath, async ({ model, modelUrl, runtime, isCurrent: resourceIsCurrent, release }) => {
         const staging = { model } as { model: Live2DResourceModel; container?: PIXI.Container; entry?: CharacterEntry };
         try {
@@ -303,7 +313,20 @@ export class Live2DStageRuntime {
             }
           }
 
-          this.replayPendingIntents(id, entry, isCurrent);
+          if (applyPlaybackState) {
+            // A seek can skip earlier callbacks. The scene state at mount
+            // supersedes any partial queue from before or during the load.
+            this.pendingIntents.delete(id);
+            this.pendingMotions.delete(id);
+            this.pendingConfigs.delete(id);
+            if (!applyPlaybackState()) {
+              this.rollbackEntrance(id, staging);
+              return;
+            }
+            this.rimLights.applyPending(id);
+          } else {
+            this.replayPendingIntents(id, entry, isCurrent);
+          }
           if (!isCurrent() || this.characters.get(id) !== entry) return;
 
           // Fire hook
@@ -385,13 +408,48 @@ export class Live2DStageRuntime {
     this.pendingMotions.delete(id);
     this.pendingConfigs.delete(id);
     const current = () => isCurrent() && this.characters.get(id) === entry;
+    const currentSceneTime = this.callbacks.getScriptEngine()?.getCurrentTime?.();
+    const hasSceneTime = typeof currentSceneTime === 'number' && Number.isFinite(currentSceneTime);
     for (const kind of ['expression', 'lookAt', 'blink'] as const) {
       const intent = intents?.get(kind);
-      if (intent && current()) this.callbacks.applyIntent(id, intent);
+      if (!intent || !current()) continue;
+      if (
+        intent.kind === 'lookAt'
+        && hasSceneTime
+        && typeof intent.request.startTime === 'number'
+        && Number.isFinite(intent.request.startTime)
+        && currentSceneTime > intent.request.startTime
+      ) {
+        this.callbacks.applyIntent(id, {
+          kind: 'lookAt',
+          request: {
+            ...intent.request,
+            options: {
+              ...intent.request.options,
+              elapsed: (intent.request.options?.elapsed ?? 0) + (currentSceneTime - intent.request.startTime),
+            },
+          },
+        });
+      } else {
+        this.callbacks.applyIntent(id, intent);
+      }
     }
     if (current()) this.rimLights.applyPending(id);
     for (const request of motions ?? []) {
-      if (current()) this.callbacks.applyIntent(id, { kind: 'motion', request });
+      if (!current()) continue;
+      const replayRequest = (
+        hasSceneTime
+        && typeof request.sceneTime === 'number'
+        && Number.isFinite(request.sceneTime)
+        && currentSceneTime > request.sceneTime
+      )
+        ? {
+            ...request,
+            offset: (request.offset ?? 0) + (currentSceneTime - request.sceneTime),
+            sceneTime: currentSceneTime,
+          }
+        : request;
+      this.callbacks.applyIntent(id, { kind: 'motion', request: replayRequest });
     }
     const customMotion = intents?.get('customMotion');
     if (customMotion && current()) this.callbacks.applyIntent(id, customMotion);

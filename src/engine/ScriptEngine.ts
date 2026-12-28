@@ -24,6 +24,7 @@ import type { PreparedCompiledScene } from '../api/types/semantic-scene';
 import type { CameraState } from '../api/types/camera';
 import { resolveVec2 } from './utils/math';
 import { computeSceneStateAtTime } from './RuntimeSceneState';
+import { orderRuntimeTimelineActions } from './RuntimeTimelineOrder';
 import { getLogger } from './Logger';
 import { seekProfiler } from './SeekProfiler';
 import { motionCurveCache } from './live2d/motionCurveCache';
@@ -66,6 +67,8 @@ class ScriptEngine {
   private playing = false;
   private basePath = '';
   private _seekVersion = 0;
+  /** GSAP can fire onStart at the seek boundary on the next forward tick. */
+  private restoredCharacterTime: number | undefined;
   private _isSeeking = false;
   private _pendingSeek: { time: number; forceReconstruct: boolean; suppressSeekSideEffects: boolean; resolve: () => void; reject: (err: unknown) => void } | null = null;
   public transformationProxies = new ProxyRegistry();
@@ -78,6 +81,7 @@ class ScriptEngine {
   /** Unified snapshot storage — shared between real-time capture and pre-bake daemon */
   private snapshotStore = new SnapshotStore();
   private lastSnapshotTime: number = -1;
+  private requestedMotionSnapshot?: number;
   private customMotionPreview: { characterId: string; motion: CustomMotion; blockTime: number; handoff?: CustomMotionHandoffPose } | null = null;
   private customMotionPreviewUpdates: Promise<void> = Promise.resolve();
 
@@ -223,6 +227,10 @@ class ScriptEngine {
 
   setLoopEnabled(enabled: boolean): void {
     this.loopEnabled = enabled;
+  }
+
+  private shouldLoopAt(time: number): boolean {
+    return this.loopEnabled && this.playing && !this.isSilent && this.loopEnd > this.loopStart && time >= this.loopEnd;
   }
 
   setPlaybackSpeed(speed: number): void {
@@ -446,8 +454,11 @@ class ScriptEngine {
     this.masterTimeline = gsap.timeline({
       paused: true,
       onComplete: () => {
-        this.setPlaying(false);
         const time = this.getCurrentTime();
+        // A full-scene loop starts its asynchronous seek in onUpdate. Keep
+        // the playback intent alive until that seek resumes at the loop start.
+        if (this.shouldLoopAt(time)) return;
+        this.setPlaying(false);
         this._pauseCallbacks.forEach((cb) => cb(time));
         hookSystem.execute('scene:end', { sceneId: script.sceneId });
         eventBus.emit('scene:end');
@@ -457,8 +468,14 @@ class ScriptEngine {
         this.syncCameraFromTimeline();
         const cam = this.syncLive2DTransformsFromTimeline();
         const time = this.masterTimeline?.time() ?? 0;
+        if (time !== this.restoredCharacterTime) this.restoredCharacterTime = undefined;
+        // A motion requests a whole-stage snapshot. Wait until all children
+        // have run, including other characters' same-tick exits/replacements.
+        if (this.requestedMotionSnapshot === time) this.takeSnapshot(time);
+        this.requestedMotionSnapshot = undefined;
         const stateAtTime = this.isReconstructing ? null : this.computeStateAtTime(time);
         if (stateAtTime) {
+          live2DManager.reconcileRimLights(stateAtTime.rimLights, 'playback');
           void this.syncEnvironmentLayers(stateAtTime.environmentLayers, cam, false).catch((error) => {
             this.logger.error('Failed to reconcile environment playback:', error);
           });
@@ -501,10 +518,19 @@ class ScriptEngine {
         }
 
         // A/B Loop region: loop playback between markers
-        if (this.loopEnabled && this.playing && this.loopEnd > this.loopStart) {
-          if (currentTime >= this.loopEnd) {
-            this.masterTimeline?.seek(this.loopStart, false);
-          }
+        if (this.shouldLoopAt(currentTime) && !this._isSeeking) {
+          // Pause synchronously so playback cannot advance past loopEnd while
+          // the async seek resolves assets, while keeping `this.playing` true
+          // so _doSeek resumes playback at loopStart.
+          const playbackIntent = this.playbackIntentVersion;
+          this.masterTimeline?.pause();
+          // A backwards GSAP seek alone leaves later Live2D poses active.
+          void this.seek(this.loopStart, false).catch((error) => {
+            this.logger.error('Loop seek failed:', error);
+            if (this.playbackIntentVersion === playbackIntent && !this._isSeeking && !this._pendingSeek) {
+              this.pause();
+            }
+          });
         }
       },
     });
@@ -527,7 +553,8 @@ class ScriptEngine {
       this.transformationProxies.set(id, { x: STAGE_WIDTH / 2, y: STAGE_HEIGHT / 2, scale: 1, rotation: 0, opacity: 1, z: 0 });
     }
 
-    for (const action of script.timeline) {
+    const orderedTimeline = orderRuntimeTimelineActions(script.timeline);
+    for (const action of orderedTimeline) {
       if (action.action === 'addCharacter' && action.params?.id) {
         const proxy = this.transformationProxies.get(action.params.id);
         if (proxy) {
@@ -552,7 +579,23 @@ class ScriptEngine {
       }
     }
 
-    for (const action of script.timeline) this.scheduleAction(action);
+    // A GSAP exit and the next entrance share the same transform proxy.
+    // Bound each exit to its own lifetime, including same-time swaps.
+    const nextEntrance = new Map<string, number>();
+    const exitLimits = new Map<RuntimeTimelineAction, number>();
+    for (let i = orderedTimeline.length - 1; i >= 0; i--) {
+      const action = orderedTimeline[i];
+      const id = action.params?.id;
+      if (typeof id !== 'string') continue;
+      if (action.action === 'addCharacter' && typeof action.params?.model === 'string' && action.params.model.trim()) {
+        nextEntrance.set(id, action.time ?? 0);
+      }
+      if (action.action === 'removeCharacter') {
+        const next = nextEntrance.get(id);
+        if (next !== undefined) exitLimits.set(action, next);
+      }
+    }
+    for (const action of orderedTimeline) this.scheduleAction(action, exitLimits.get(action));
 
     // Guarantee the GSAP timeline spans the full scene.
     // Some actions (like 'wait') are pure timing markers with no scheduler.
@@ -571,13 +614,13 @@ class ScriptEngine {
     if (script.audio?.bgm && !hasTimelineBGM) this.setupBGM(script.audio.bgm);
   }
 
-  private scheduleAction(action: RuntimeTimelineAction): void {
+  private scheduleAction(action: RuntimeTimelineAction, nextCharacterEntrance?: number): void {
     if (!this.masterTimeline) return;
 
     const scheduler = actionSchedulers[action.action];
     if (scheduler) {
       try {
-        scheduler(this.getSchedulerContext(), action);
+        scheduler(this.getSchedulerContext(nextCharacterEntrance), action);
       } catch (err) {
         this.logger.error(`Failed to schedule action "${action.action}" at time=${action.time}:`, err);
         // Don't let one bad action block the entire timeline
@@ -587,9 +630,17 @@ class ScriptEngine {
     }
   }
 
-  private getSchedulerContext() {
+  private getSchedulerContext(nextCharacterEntrance?: number) {
+    const timeline = this.masterTimeline!;
     return {
-      tl: this.masterTimeline!,
+      tl: timeline,
+      nextCharacterEntrance,
+      isCharacterTimeRestored: (time: number) =>
+        this.restoredCharacterTime !== undefined && time <= this.restoredCharacterTime,
+      getSeekVersion: () => this._seekVersion,
+      getPlaybackState: () => this.masterTimeline === timeline && this.currentScene
+        ? this.computeStateAtTime(timeline.time())
+        : undefined,
       resolvePath: (p: string) => this.resolvePath(p),
       resolvePathAsync: (p: string) => this.resolvePathAsync(p),
       transformationProxies: this.transformationProxies,
@@ -619,7 +670,7 @@ class ScriptEngine {
         values: () => Array.from(this.audioCoordinator.getEntries().values()),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The legacy audio facade supplies Map-like operations backed by AudioCoordinator; it deliberately is not a complete native Map instance.
       } as any,
-      takeSnapshot: (t: number) => this.takeSnapshot(t),
+      takeSnapshot: (t: number) => { this.requestedMotionSnapshot = t; },
       getCurrentTime: () => this.getCurrentTime(),
       getCharacterMeta: (id: string) => this.currentScene?.meta.characters?.find(c => c.id === id),
       getRimLightBaseline: (id: string): RimLightStyleState | undefined =>
@@ -790,6 +841,7 @@ class ScriptEngine {
     await this.customMotionPreviewUpdates;
 
     const seekVersion = ++this._seekVersion;
+    this.restoredCharacterTime = undefined;
     const wasPlaying = this.playing;
     const playbackIntent = this.playbackIntentVersion;
     eventBus.emit('scene:seek:start', { time });
@@ -967,6 +1019,7 @@ class ScriptEngine {
       }
     }
 
+    if (this._seekVersion === seekVersion) this.restoredCharacterTime = time;
     await this.applyCustomMotionPreview();
     seekProfiler.finishSeek(live2DManager.listCharacters().length);
 
@@ -1161,18 +1214,19 @@ class ScriptEngine {
     const cam = this.getCurrentCamera();
     live2DManager.currentCamera = cam;
 
-    // 2. Reconcile non-character environment states
-    if (this.currentScene) {
-      live2DManager.reconcileRimLights(time, this.currentScene);
-    }
-
+    // 2. Reconstruct unified runtime state (characters, rim lights, environment, dialogue)
     const {
       characters: desiredState,
+      rimLights,
       environmentLayers,
       dialogue: desiredDialogue,
       dialogueVisible,
       dialogueOpacity,
     } = this.computeStateAtTime(time);
+
+    if (this.currentScene) {
+      live2DManager.reconcileRimLights(rimLights);
+    }
 
     // 3. Apply the same absolute environment state used during playback.
     await this.syncEnvironmentLayers(environmentLayers, cam, true);
@@ -1463,6 +1517,8 @@ class ScriptEngine {
 
   private cleanup(full: boolean = true, invalidationTime: number = 0): void {
     this._seekVersion++;
+    this.restoredCharacterTime = undefined;
+    this.requestedMotionSnapshot = undefined;
     this.cameraEvaluation = undefined;
     if (full) this.customMotionPreview = null;
     this.masterTimeline?.kill(); this.masterTimeline = null; this.setPlaying(false);
@@ -1640,12 +1696,16 @@ const EXPRESSION_PREDECESSOR_EPSILON_SECONDS = 0.001;
  * source.
  */
 export function resolveExpressionPredecessors(
-  desiredState: ReadonlyMap<string, { expression?: { key: string | null | undefined; time?: number } | null }>,
+  desiredState: ReadonlyMap<string, { expression?: { key: string | null | undefined; time?: number; previousKey?: string | null } | null }>,
   charactersAtTime: (time: number) => ReadonlyMap<string, { expression?: { key: string | null | undefined } | null }>,
 ): Map<string, string | null> {
   const result = new Map<string, string | null>();
   const byStartTime = new Map<number, Map<string, string | null>>();
   for (const [id, state] of desiredState) {
+    if (state.expression && state.expression.previousKey !== undefined) {
+      result.set(id, state.expression.previousKey);
+      continue;
+    }
     const startTime = state.expression?.time;
     if (typeof startTime !== 'number' || !Number.isFinite(startTime)) {
       result.set(id, null);

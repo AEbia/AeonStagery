@@ -372,6 +372,23 @@ describe('scene-resolved expression predecessor', () => {
     // One state evaluation per distinct start time, not per character.
     expect(queries).toEqual([4 - 0.001, 8 - 0.001]);
   });
+
+  it('respects resolved expression predecessors, including a fresh entrance with no predecessor', () => {
+    const queries: number[] = [];
+    const desired = new Map([
+      ['anon', { expression: { key: 'sad', time: 1, previousKey: 'happy' } }],
+      ['first', { expression: { key: 'happy', time: 2, previousKey: null } }],
+    ]);
+
+    const resolved = resolveExpressionPredecessors(desired, (time) => {
+      queries.push(time);
+      return new Map();
+    });
+
+    expect(resolved.get('anon')).toBe('happy');
+    expect(resolved.get('first')).toBeNull();
+    expect(queries).toEqual([]);
+  });
 });
 
 describe('light seek (the path a scene edit takes)', () => {

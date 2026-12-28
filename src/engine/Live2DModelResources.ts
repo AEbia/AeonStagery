@@ -254,7 +254,9 @@ export class Live2DModelResources {
         );
         if (!loaded || !isCurrent()) return;
         await deliver(loaded);
-        request.completed = isCurrent();
+        // A stale entrance can finish normally after returning its model.
+        // Only a delivery that still owns the model satisfies a queued load.
+        request.completed = loaded.isCurrent();
       } catch (error) {
         failed = true;
         if (isCurrent()) throw error;

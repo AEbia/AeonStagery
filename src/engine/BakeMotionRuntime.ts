@@ -3,7 +3,7 @@
  *
  * Runtime module that owns Live2D motion intent for a Bake run.
  *
- *  - `prepare()` freezes an immutable MotionPlan before the Bake loop starts:
+ *  - `prepare()` binds a motion plan when a model loads or is replaced:
  *    unique (adapterId, modelRuntimePath, motionKey) cache lookups are
  *    performed once, cache hits pin the CachedResourceMotion object so later
  *    LRU eviction cannot remove it mid-bake, and permanent cache misses are
@@ -84,7 +84,7 @@ export interface BakeMotionRuntimeHost {
    * A seed strictly after a curve motion's start means the current pose is
    * already mid-fade and must continue the 60Hz accumulation (ADR-0029).
    */
-  getSeedSceneTime?(): number | undefined;
+  getSeedSceneTime?(charId: string): number | undefined;
   /** Use the model's normal motion/expression pipeline when a writer is available. */
   installCustomMotionStage?(charId: string, input: Omit<InstallCustomMotionStageInput, 'targets'>): CustomMotionStageHandle | null;
 }
@@ -248,7 +248,6 @@ export class BakeMotionRuntime {
       entries.push({ charId: request.charId, motionKey: request.motionKey, resolution });
     }
 
-    this.planByChar.clear();
     for (const entry of entries) {
       let byMotion = this.planByChar.get(entry.charId);
       if (!byMotion) {
@@ -269,6 +268,12 @@ export class BakeMotionRuntime {
   }
 
   releaseCharacter(charId: string, injectedParams: Record<string, number>): void {
+    this.resetCharacter(charId, injectedParams);
+    this.planByChar.delete(charId);
+  }
+
+  /** Same model, new entrance: keep the plan but start with a fresh pose. */
+  resetCharacter(charId: string, injectedParams: Record<string, number>): void {
     const state = this.states.get(charId);
     if (state) this.clearCurveDriver(state, injectedParams);
     this.states.delete(charId);
@@ -445,7 +450,7 @@ export class BakeMotionRuntime {
         (longest, track) => Math.max(longest, resolveTrackFadeInSeconds(track, motion.fadeInSeconds)),
         motion.fadeInSeconds,
       );
-      const seedSceneTime = this.host.getSeedSceneTime?.();
+      const seedSceneTime = this.host.getSeedSceneTime?.(charId);
       const resumeFromSeed = Number.isFinite(seedSceneTime)
         && (seedSceneTime as number) > startSceneTime
         && longestFade > 0

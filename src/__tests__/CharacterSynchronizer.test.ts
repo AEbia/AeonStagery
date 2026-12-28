@@ -53,6 +53,7 @@ function createMockLive2DManager() {
     applySnapshot: vi.fn(),
     captureSnapshot: vi.fn().mockReturnValue(null),
     playMotion: vi.fn(),
+    playCustomMotion: vi.fn(),
     resetToIdle: vi.fn(),
     setExpression: vi.fn(),
     lookAt: vi.fn(),
@@ -272,6 +273,36 @@ describe('CharacterSynchronizer', () => {
     });
 
     expect(live2D.applySnapshot).not.toHaveBeenCalledWith('char1', contaminated);
+  });
+
+  it.each([false, true])('rejects a snapshot whose matching motion started before this entrance (native=%s)', async (native) => {
+    snapshots.insert(1.5, new Map([['char1', {
+      params: new Float32Array([0.9]),
+      opacities: new Float32Array([1]),
+      motion: { key: 'old', startTime: 0 },
+    }]]));
+    live2D.hasCharacter.mockReturnValue(true);
+    const restoreSeekState = vi.fn().mockResolvedValue(undefined);
+    if (native) {
+      live2D.getCharacterInfo.mockImplementation((id: string) => characterInfoFixture({
+        runtime: { runtimeFamily: 'cubism3-plus', adapterId: 'untitled-pixi-live2d-engine-cubism', supported: true },
+      }, id));
+      synchronizer = new CharacterSynchronizer({ ...live2D, restoreSeekState });
+    }
+    await synchronizer.syncTo({
+      time: 2,
+      desiredChars: new Map([['char1', {
+        id: 'char1', config: {}, lifecycleStartTime: 1,
+        motion: { output: { kind: 'resource', key: 'old' }, time: 1 },
+      }]]),
+      transformationProxies: new ProxyRegistry(),
+      snapshotStore: snapshots,
+      shouldCancel: () => false,
+      skipHardReset: true,
+      isScrubbing: true,
+    });
+    expect(live2D.applySnapshot).not.toHaveBeenCalled();
+    if (native) expect(restoreSeekState).toHaveBeenCalledWith('char1', expect.objectContaining({ snapshot: null }));
   });
 
   it('filters stale snapshots independently for two characters re-entering together', async () => {

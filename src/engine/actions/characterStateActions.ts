@@ -8,6 +8,13 @@ import type { CharacterMotionOutput } from '../../api/types/semantic-scene';
 import type { SchedulerContext } from './types';
 import type { RuntimeActionContract } from './contracts';
 
+function canDispatchPerformance(ctx: SchedulerContext, id: string, time: number): boolean {
+  // During a timeline load the mount callback applies the complete active
+  // performance. Don't queue individual cues or snapshot a partial pose.
+  return !ctx.isReconstructing() && !ctx.isCharacterTimeRestored?.(time)
+    && (!ctx.getPlaybackState || live2DManager.hasCharacter(id));
+}
+
 function resolveLookAtPointLookup(): LookAtPointLookup | undefined {
   return typeof live2DManager.getPoint === 'function'
     ? (id, part) => live2DManager.getPoint(id, part)
@@ -21,6 +28,7 @@ export function scheduleCharacterLookAt(ctx: SchedulerContext, action: RuntimeAc
 
   const at = (fn: () => void) => { tl.to({}, { duration: 0.001, onStart: () => { fn(); } }, t); };
   at(() => {
+    if (!canDispatchPerformance(ctx, params.id, t)) return;
     const [focusX, focusY] = resolveLookAtFocus(params, resolveLookAtPointLookup(), params.id);
     live2DManager.lookAt(params.id, focusX, focusY, params.duration ?? 0.5);
   });
@@ -33,6 +41,7 @@ export function scheduleCharacterBlink(ctx: SchedulerContext, action: RuntimeAct
 
   const at = (fn: () => void) => { tl.to({}, { duration: 0.001, onStart: () => { fn(); } }, t); };
   at(() => {
+    if (!canDispatchPerformance(ctx, params.id, t)) return;
     const hasRange = typeof params.intervalRange === 'number' && Number.isFinite(params.intervalRange);
     if (hasRange) {
       live2DManager.setBlink(
@@ -54,7 +63,7 @@ export function scheduleCharacterBlink(ctx: SchedulerContext, action: RuntimeAct
 }
 
 export function schedulePlayMotion(ctx: SchedulerContext, action: RuntimeActionContract<'playMotion'>): void {
-  const { tl, isReconstructing, takeSnapshot } = ctx;
+  const { tl, takeSnapshot } = ctx;
   const { time, params } = action;
   const t = time || 0;
   const id = resolveRequiredString(params.id);
@@ -64,10 +73,10 @@ export function schedulePlayMotion(ctx: SchedulerContext, action: RuntimeActionC
 
   const at = (fn: () => void) => { tl.to({}, { duration: 0.001, onStart: () => { fn(); } }, t); };
   at(() => {
-    if (isReconstructing()) return;
+    if (!canDispatchPerformance(ctx, id, t)) return;
     const currentTime = tl.time();
     if (customMotion) {
-      live2DManager.playCustomMotion(id, customMotion, currentTime);
+      live2DManager.playCustomMotion(id, customMotion, t);
     } else {
       live2DManager.playMotion(id, motionKey, params.priority ?? 3, Math.max(0, currentTime - t), currentTime);
     }
@@ -98,7 +107,7 @@ function resolveRequiredString(value: unknown): string {
 }
 
 export function scheduleSetExpression(ctx: SchedulerContext, action: RuntimeActionContract<'setExpression'>): void {
-  const { tl, isReconstructing } = ctx;
+  const { tl } = ctx;
   const { time, params } = action;
   const t = time || 0;
   const id = resolveRequiredString(params.id);
@@ -106,12 +115,14 @@ export function scheduleSetExpression(ctx: SchedulerContext, action: RuntimeActi
 
   const at = (fn: () => void) => { tl.to({}, { duration: 0.001, onStart: () => { fn(); } }, t); };
   at(() => {
-    if (isReconstructing()) return;
+    if (!canDispatchPerformance(ctx, id, t)) return;
     live2DManager.setExpression(id, params.expression ?? null);
   });
 }
 
 export function scheduleSetCharacterRimLight(ctx: SchedulerContext, action: RuntimeActionContract<'setCharacterRimLight'>): void {
+  // The master timeline samples fades and finite modulation every frame.
+  if (ctx.getPlaybackState) return;
   const { tl } = ctx;
   const { time, params } = action;
   const t = time || 0;

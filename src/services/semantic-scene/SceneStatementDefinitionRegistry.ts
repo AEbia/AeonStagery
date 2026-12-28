@@ -171,7 +171,7 @@ export class SceneStatementDefinitionRegistry {
     return definition.temporalExtent(statement.params as never);
   }
 
-  collectAssetReferences(statement: SceneStatement): readonly AssetReferenceField[] {
+  collectAssetReferences(statement: Pick<SceneStatement, 'type' | 'params'>): readonly AssetReferenceField[] {
     const definition = this.get(statement.type);
     return definition.collectAssetReferences(statement.params as never);
   }

@@ -12,7 +12,7 @@ import {
   sceneStatementCompiler,
 } from '../services/semantic-scene';
 import { convertWebGalToSceneDocument, joinWebGalScriptTexts } from '../services/import/webgal/WebGalToSceneConverter';
-import { resolveRimLightStateAtTime } from '../engine/RimLightResolver';
+import { computeSceneStateAtTime } from '../engine/RuntimeSceneState';
 import { deriveLightingSnapshotAtTime } from '../engine/LightingSnapshot';
 
 const SAMPLE_SCRIPT = readFileSync(join(process.cwd(), 'src/__tests__/fixtures/webgal-sample-script.txt'), 'utf8');
@@ -786,10 +786,12 @@ describe('convertWebGalToSceneDocument', () => {
     };
     expect(params).toMatchObject(expected);
     const compiled = sceneStatementCompiler.compile(sceneDocumentCodec.parseAndValidate(document));
-    expect(resolveRimLightStateAtTime({
+    expect(computeSceneStateAtTime({
+      sceneId: compiled.sceneId,
+      meta: compiled.meta,
       visual: compiled.visual,
       timeline: compiled.actions.map((action) => ({ ...action, _id: action.id })),
-    }, compiled.durationSeconds).get('soyo')).toMatchObject({
+    }, compiled.durationSeconds).rimLights.get('soyo')).toMatchObject({
       ...expected,
       alpha: intensity,
     });
@@ -824,10 +826,12 @@ describe('convertWebGalToSceneDocument', () => {
       + exit + 'changeFigure:soyo/model.json -id=1;',
     );
     const compiled = sceneStatementCompiler.compile(document);
-    const states = resolveRimLightStateAtTime({
+    const states = computeSceneStateAtTime({
+      sceneId: compiled.sceneId,
+      meta: compiled.meta,
       visual: compiled.visual,
       timeline: compiled.actions.map((action) => ({ ...action, _id: action.id })),
-    }, compiled.durationSeconds);
+    }, compiled.durationSeconds).rimLights;
     expect(states.get('soyo')).toMatchObject({ alpha: 0, thickness: 0, angle: 0, softness: 0 });
   });
 
