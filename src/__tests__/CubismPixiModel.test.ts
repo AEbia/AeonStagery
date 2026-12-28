@@ -115,6 +115,47 @@ describe('Cubism Pixi runtime controls', () => {
     }
   });
 
+  it('restores original fade-in time on external motions after a per-play fadeInSeconds override', async () => {
+    const { model, motionManager } = createCubismModelFixture();
+    let currentFadeIn = 0.6;
+    const curve = { fadeInTime: 0.4 };
+    const motion = {
+      _motionData: { duration: 2, curves: [curve] },
+      getFadeInTime: () => currentFadeIn,
+      setFadeInTime: vi.fn((value: number) => { currentFadeIn = value; }),
+      setFadeOutTime: vi.fn(),
+      setOffsetTime: vi.fn(),
+      setupMotionQueueEntry: vi.fn(),
+    };
+    motionManager.createMotion = vi.fn(() => motion);
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    })));
+    const entries: unknown[] = [];
+    motionManager.queueManager = {
+      startMotion: vi.fn(() => { entries.push({ _motion: motion }); return 1; }),
+      getCubismMotionQueueEntries: () => entries,
+      stopAllMotions: vi.fn(),
+    };
+
+    try {
+      await model.registerExternalMotion('wave', {
+        source: 'wave.motion3.json', runtimeUri: 'asset://wave.motion3.json',
+      }, { fadeIn: 0.6 });
+      expect(await model.startMotion('wave', 0, 3, 0, 0.15)).toBe(true);
+      expect(currentFadeIn).toBe(0.15);
+      expect(curve.fadeInTime).toBe(-1);
+
+      expect(await model.startMotion('wave', 0, 3, 0, undefined)).toBe(true);
+      expect(currentFadeIn).toBe(0.6);
+      expect(curve.fadeInTime).toBe(0.4);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('resolves a registered external expression through the normal expression control', async () => {
     const { model, expressionManager } = createCubismModelFixture();
     const expression = { getFadeInTime: () => 0, setupMotionQueueEntry: vi.fn() };

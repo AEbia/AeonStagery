@@ -439,7 +439,25 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
     const external = externalMotions.get(key);
     if (external) {
       if (disposed || !isCurrent()) return false;
-      if (fadeInSeconds !== undefined) external.setFadeInTime?.(fadeInSeconds);
+      if (!sourceFadeIns.has(external) && typeof external.getFadeInTime === 'function') {
+        sourceFadeIns.set(external, external.getFadeInTime());
+      }
+      const override = typeof fadeInSeconds === 'number' && Number.isFinite(fadeInSeconds) && fadeInSeconds >= 0;
+      if (override) {
+        external.setFadeInTime?.(fadeInSeconds);
+      } else if (sourceFadeIns.has(external)) {
+        external.setFadeInTime?.(sourceFadeIns.get(external));
+      }
+      const externalCurves = external._motionData?.curves;
+      const externalCurveList: { fadeInTime: number }[] = Array.isArray(externalCurves)
+        ? externalCurves
+        : Array.from({ length: externalCurves?.getSize?.() ?? 0 }, (_, i) => externalCurves.at(i));
+      if (externalCurveList.length > 0) {
+        if (!sourceCurveFadeIns.has(external)) sourceCurveFadeIns.set(external, externalCurveList.map((curve) => curve.fadeInTime));
+        externalCurveList.forEach((curve, i) => {
+          curve.fadeInTime = override ? -1 : sourceCurveFadeIns.get(external)![i];
+        });
+      }
       model.stopAllMotions();
       const queue = manager.queueManager;
       const handle = queue?.startMotion?.(external, false);

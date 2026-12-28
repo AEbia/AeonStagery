@@ -808,4 +808,79 @@ describe('BakeEngine runtime routing', () => {
 
     expect(entry.injectedParams).toEqual({ PARAM_MOUTH_OPEN_Y: 0, ParamMouthOpenY: 0 });
   });
+
+  it('forwards live2dMotionSelections and prepares motion sampling keys consistently with Live2DManager', async () => {
+    const modelPath = 'figure/rana/rana.model3.json';
+    const snapshot = { params: new Float32Array([0]), opacities: new Float32Array([1]) };
+    const sampledKeys: string[] = [];
+    const controls = mockControls({
+      getParameterMetadata: () => [{ id: 'ParamAngleX', index: 0, source: 'runtime' }],
+      captureSnapshot: () => snapshot,
+      captureIdleSnapshot: () => snapshot,
+      sampleMotion: vi.fn(async (_model, motionKey) => {
+        sampledKeys.push(motionKey);
+        return {
+          status: 'sampled' as const,
+          metadata: { durationSeconds: 1, fadeInSeconds: 0.2, fadeOutSeconds: 0.2 },
+          motion: {
+            kind: 'custom' as const,
+            durationSeconds: 1,
+            fadeInSeconds: 0.2,
+            derivedFrom: { key: motionKey },
+            tracks: [{ parameterId: 'ParamAngleX', keyframes: [{ time: 0, value: 0 }, { time: 1, value: 10 }] }],
+          },
+        };
+      }),
+    });
+    vi.spyOn(runtimeResolver, 'resolveLive2DRuntimeDescriptor').mockReturnValue({
+      runtimeFamily: 'cubism3-plus', adapterId: 'untitled-pixi-live2d-engine-cubism', supported: true,
+    });
+    vi.spyOn(runtimeAdapter, 'getLive2DRuntimeAdapter').mockReturnValue(mockAdapter({
+      id: 'untitled-pixi-live2d-engine-cubism',
+      createModel: async () => Object.assign(new PIXI.Container(), {
+        anchor: new PIXI.ObservablePoint({ _onUpdate: () => {} }, 0, 0),
+      }),
+      createTestControls: () => controls,
+    }));
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ FileReferences: { Moc: 'rana.moc3' } }) })));
+    const base = createBasePreparedScene(modelPath);
+    const runtimeKey = '@performance/motion/wave-entry/template/performance-packages/shared/1.0.0/resources/wave.motion3.json';
+    const scene: PreparedCompiledScene = {
+      ...base,
+      durationSeconds: 0.5,
+      live2dMotionSelections: [{
+        model: modelPath,
+        key: 'shared@rana:wave',
+        runtimeKey,
+        samplingResource: {
+          runtimeKey,
+          kind: 'motion',
+          runtimeFamily: 'cubism3-plus',
+          asset: { source: 'wave.motion3.json', runtimeUri: 'asset://wave.motion3.json' },
+          metadata: { requiredParameterIds: ['ParamAngleX'], allowPartial: true },
+        },
+      }],
+      actions: [
+        { ...base.actions[0], params: { ...base.actions[0].params, duration: 0.5 } },
+        {
+          id: 'motion-wave',
+          time: 0,
+          action: 'playMotion',
+          params: { id: 'rana', motion: { kind: 'resource', key: 'shared@rana:wave' } },
+          source: { statementId: 'motion-wave', outputKey: 'motion' },
+        },
+      ],
+    };
+    const engine = new BakeEngine(createApp());
+    try {
+      await engine.bakePrepared(scene, new Map([[modelPath, modelPath]]), 1);
+      expect(controls.registerExternalMotion).toHaveBeenCalledWith(
+        expect.anything(), runtimeKey, expect.objectContaining({ source: 'wave.motion3.json' }), expect.anything(),
+      );
+      expect(sampledKeys).toContain(runtimeKey);
+    } finally {
+      engine.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
 });

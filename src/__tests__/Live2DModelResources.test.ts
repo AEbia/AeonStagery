@@ -79,6 +79,52 @@ describe('Live2DModelResources', () => {
     resources.close();
   });
 
+  it('skips incompatible zero-overlap resources without failing model load or wiping healthy registrations', async () => {
+    vi.stubGlobal('window', { aeonStageryAPI: { fs: { readTextFile: async () => ({ success: true, data: '{"model":"hero.moc"}' }) } } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const controls = mockControls({
+      getParameterMetadata: () => [{ id: 'PARAM_ANGLE_X', index: 0, source: 'runtime' }],
+    });
+    const adapter = mockAdapter({
+      createTestControls: () => controls,
+      createModel: async () => Object.assign(new Container(), { anchor: new ObservablePoint({ _onUpdate: () => {} }, 0, 0) }),
+    });
+    const resources = new Live2DModelResources(() => 'D:/project', () => adapter);
+    const incompatibleResource: Live2DPerformanceResource = {
+      runtimeKey: '@performance/motion/no-overlap', kind: 'motion', runtimeFamily: 'cubism2',
+      asset: { source: 'incompatible.mtn', runtimeUri: 'asset://incompatible.mtn' },
+      metadata: { requiredParameterIds: ['PARAM_ONLY_ON_MODEL_A'], allowPartial: true },
+    };
+    const partialResource: Live2DPerformanceResource = {
+      runtimeKey: '@performance/motion/partial-ok', kind: 'motion', runtimeFamily: 'cubism2',
+      asset: { source: 'partial.mtn', runtimeUri: 'asset://partial.mtn' },
+      metadata: { requiredParameterIds: ['PARAM_ANGLE_X', 'PARAM_MISSING_ON_MODEL_B'], allowPartial: true },
+    };
+    await resources.configurePerformances([
+      { model: 'model-b.json', resource: incompatibleResource },
+      { model: 'model-b.json', resource: partialResource },
+    ]);
+    try {
+      let delivered = false;
+      await resources.loadCharacter('hero', 'model-b.json', async loaded => {
+        delivered = true;
+        expect(controls.registerExternalMotion).toHaveBeenCalledTimes(1);
+        expect(controls.registerExternalMotion).toHaveBeenCalledWith(
+          loaded.model, partialResource.runtimeKey, partialResource.asset, partialResource.metadata,
+        );
+        const reports = resources.getPerformanceReports();
+        expect(reports).toHaveLength(2);
+        expect(reports[0]).toMatchObject({ resource: { runtimeKey: incompatibleResource.runtimeKey }, registered: false, compatibility: { status: 'incompatible' } });
+        expect(reports[1]).toMatchObject({ resource: { runtimeKey: partialResource.runtimeKey }, registered: true, compatibility: { status: 'partial', missingParameterIds: ['PARAM_MISSING_ON_MODEL_B'] } });
+        loaded.release();
+      });
+      expect(delivered).toBe(true);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      resources.close();
+    }
+  });
+
   it('resolves /figure paths against the configured base path before reading model data', async () => {
     const readTextFile = vi.fn(async () => ({
       success: true,

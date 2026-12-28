@@ -805,6 +805,42 @@ describe('CustomMotionConversionCommand', () => {
     expect(store.getCurrentSceneDocumentSnapshot()).toEqual(before);
   });
 
+  it('passes skipMissingParameters=true for both bound runtime and legacy samplers so partial-parameter motions convert cleanly', async () => {
+    const { coordinator, authoring } = makeHarness();
+    await coordinator.applyDocument(makeDocument());
+    const boundSample = vi.fn<NonNullable<import('../services/timeline-authoring/CustomMotionConversionCommand').CustomMotionConversionPorts['sampleMotion']>>(
+      async (_id, _key, options) => {
+        expect(options.skipMissingParameters).toBe(true);
+        return {
+          status: 'sampled',
+          metadata: { durationSeconds: 1, fadeInSeconds: 0.25 },
+          curves: [{
+            parameterId: 'PARAM_ANGLE_X',
+            samples: [0, 5, 10].map((value, index) => ({ time: index / 30, value })),
+          }],
+        };
+      },
+    );
+    const boundCommand = new CustomMotionConversionCommand({ authoring, sampleMotion: boundSample });
+    const boundResult = await boundCommand.convert({
+      locator: { kind: 'statement', statementId: 'perf-1' },
+      density: 'standard',
+      origin: 'timeline-editor',
+    });
+    expect(boundSample).toHaveBeenCalledWith('alice', 'wave', expect.objectContaining({ skipMissingParameters: true, zeroSourceFades: true }));
+    expect(boundResult.motion.tracks.map(track => track.parameterId)).toEqual(['PARAM_ANGLE_X']);
+
+    await coordinator.applyDocument(makeDocument());
+    const legacySampler = makeSampler();
+    const legacyCommand = new CustomMotionConversionCommand({ authoring, sampler: legacySampler });
+    await legacyCommand.convert({
+      locator: { kind: 'statement', statementId: 'perf-1' },
+      density: 'standard',
+      origin: 'timeline-editor',
+    });
+    expect(legacySampler.sample).toHaveBeenCalledWith('alice', 'wave', expect.objectContaining({ skipMissingParameters: true, zeroSourceFades: true }));
+  });
+
   it('exposes the default fade constant for UI copy', () => {
     expect(CUSTOM_MOTION_CONVERSION_DEFAULT_FADE_IN_SECONDS).toBe(0.5);
     expect(AUTHORING_SCHEMA_VERSION).toBe(3);

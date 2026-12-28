@@ -144,6 +144,7 @@ export class CustomMotionConversionCommand {
         const sampled = await this.ports.sampleMotion(characterId, motionKey, {
           fps: this.ports.getFps?.() ?? document.meta.fps ?? DEFAULT_SCENE_FPS,
           zeroSourceFades: true,
+          skipMissingParameters: true,
         });
         if (sampled.status !== 'sampled' || !sampled.metadata) {
           throw new Error(sampled.diagnostics?.join('; ') ?? 'Runtime does not support motion sampling');
@@ -161,6 +162,7 @@ export class CustomMotionConversionCommand {
         merged = await sampler.sample(characterId, motionKey, {
           fps: this.ports.getFps?.() ?? document.meta.fps ?? DEFAULT_SCENE_FPS,
           zeroSourceFades: true,
+          skipMissingParameters: true,
         });
       }
     } catch (error) {

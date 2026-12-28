@@ -165,9 +165,30 @@ export class Live2DModelResources {
     const reports: PreparedPerformance[] = [];
     try {
       for (const item of selected) {
-        const report = await registry.prepare(sourcePath, item.resource);
+        let report: PreparedPerformance;
+        try {
+          report = await registry.prepare(sourcePath, item.resource);
+        } catch (error) {
+          console.warn(`[Live2D] Skipping failed external performance "${item.resource.runtimeKey}" for "${sourcePath}":`, error);
+          reports.push({
+            resource: item.resource,
+            compatibility: {
+              status: 'incompatible',
+              missingParameterIds: [],
+              ignoredParameterIds: [],
+              diagnostics: [error instanceof Error ? error.message : String(error)],
+            },
+            registered: false,
+          });
+          continue;
+        }
         reports.push(report);
-        if (!report.registered) throw new Error(report.compatibility.diagnostics.join('; '));
+        if (!report.registered) {
+          console.warn(
+            `[Live2D] Skipping incompatible external performance "${item.resource.runtimeKey}" for "${sourcePath}": ${report.compatibility.diagnostics.join('; ')}`,
+          );
+          continue;
+        }
         keys.add(item.resource.runtimeKey);
       }
       if (this.performanceBindings.get(model)?.registry === registry) this.compatibilityReports.set(model, reports);
