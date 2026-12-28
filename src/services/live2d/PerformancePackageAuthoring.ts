@@ -57,6 +57,7 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
   previous?: TemplatePackageManifest;
   resolveExisting: (relative: string) => Promise<string>;
   version?: string;
+  omitPerformanceProfiles?: boolean;
 }): Promise<TemplatePackageManifest> {
   packageId(input.id);
   if (!input.name.trim()) throw new Error('请填写动作包名称。');
@@ -97,6 +98,10 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
   };
   const stored = new Map<string, Promise<PerformancePackageFile>>();
   const blobs = new Set<string>();
+  const pendingWrites: (
+    | { readonly kind: 'blob'; readonly destination: string; readonly bytes: Uint8Array; readonly text: string }
+    | { readonly kind: 'copy'; readonly source: string; readonly destination: string }
+  )[] = [];
   const store = (reference: string, kind: PerformanceKind, existing = false) => {
     const identity = JSON.stringify([reference, kind, existing]);
     let pending = stored.get(identity);
@@ -111,9 +116,7 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
         if (!blobs.has(file)) {
           const destination = await files.join(options.destination, file);
           if (!(existing && !normalized && await samePath(path, destination))) {
-            await files.ensureDir(await files.dirname(destination));
-            if (files.writeBinaryFile) await files.writeBinaryFile(destination, bytes.slice().buffer);
-            else await files.writeFile(destination, text);
+            pendingWrites.push({ kind: 'blob', destination, bytes, text });
           }
           blobs.add(file);
         }
@@ -177,14 +180,25 @@ export async function writeAuthoredPerformancePackage(input: PerformancePackageD
     const source = await options.resolveExisting(asset.path);
     const target = await files.join(options.destination, asset.path);
     if (await samePath(source, target)) continue;
-    await files.ensureDir(await files.dirname(target));
-    await files.copyFile(source, target);
+    pendingWrites.push({ kind: 'copy', source, destination: target });
   }
-  return parseTemplatePackageManifest({
-    ...options.previous, manifestSchemaVersion: 2,
+  const base = options.previous ? { ...options.previous } : undefined;
+  if (base && options.omitPerformanceProfiles) delete base.performanceProfiles;
+  const manifest = parseTemplatePackageManifest({
+    ...base, manifestSchemaVersion: 2,
     template: { ...options.previous?.template, id: input.id, name,
       version: options.version ?? options.previous?.template.version ?? '1.0.0', compatibility: options.previous?.template.compatibility ?? { sceneSchemaVersion: 5 } },
     assets: { ...options.previous?.assets, index: [...retainedAssets, ...[...blobs].sort().map(file => ({ id: file, path: file }))] },
     performanceResources: { ...options.previous?.performanceResources, schemaVersion: 1, roles, entries },
   });
+  for (const write of pendingWrites) {
+    await files.ensureDir(await files.dirname(write.destination));
+    if (write.kind === 'blob') {
+      if (files.writeBinaryFile) await files.writeBinaryFile(write.destination, write.bytes.slice().buffer);
+      else await files.writeFile(write.destination, write.text);
+    } else {
+      await files.copyFile(write.source, write.destination);
+    }
+  }
+  return manifest;
 }

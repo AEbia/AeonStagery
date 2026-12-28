@@ -48,18 +48,6 @@ export {
 } from './TemplatePackageDiscovery';
 export { TemplateAssetResolver } from './TemplateAssetResolver';
 export {
-  TemplatePerformanceProfileAuthoringService,
-  listPerformanceProfileEntries,
-  getPerformanceProfileFingerprint,
-  getPerformanceProfileTargetIdentity,
-  type EditablePerformanceProfileTarget,
-  type PerformanceProfileEntryKind,
-  type PerformanceProfileTemplateDraft,
-  type SavePerformanceProfileTemplateInput,
-  type SavePerformanceProfileTemplateResult,
-  type TemplatePerformanceProfileAuthoringOptions,
-} from './TemplatePerformanceProfileAuthoring';
-export {
   TemplatePackageCatalog,
   type ITemplatePackageCatalog,
   type TemplatePackageSummary,

@@ -2,11 +2,13 @@ import { useMemo, useState } from 'react';
 import { gt, valid } from 'semver';
 import type { LoadedTemplatePackage } from '../../../services/template-package';
 import type { ActivePerformancePackage } from '../../../services/live2d/PerformancePackageService';
+import { listLegacyPerformancePackages, type LegacyPerformancePackage } from '../../../services/live2d/legacyPerformanceUpgrade';
 import { resolveLocalModelReadPath } from '../../../services/io/localModelReadPath';
 import { findProjectPerformanceUsages } from '../../../services/live2d/PerformanceUsage';
 import { useOptionalApp } from '../../context/AppContext';
 import type { PerformancePackageEditor } from './usePerformancePackageEditor';
 import { InAppConfirmDialog } from './InAppConfirmDialog';
+import { LegacyPerformanceUpgradeDialog } from './LegacyPerformanceUpgradeDialog';
 import { formatRuntimeFamilyBadge } from './workbenchPackageOperations';
 
 export async function exportPerformancePackage(editor: PerformancePackageEditor): Promise<boolean> {
@@ -39,6 +41,7 @@ export function PerformancePackageManager({ editor, onClose }: { editor: Perform
   const app = useOptionalApp();
   const { packages, session, templates, busy, project, dirty, dirtyIds, canSave } = editor;
   const [confirmUpdate, setConfirmUpdate] = useState<{ name: string; version: string; root: string } | null>(null);
+  const [upgradingPackage, setUpgradingPackage] = useState<LegacyPerformancePackage | null>(null);
   const activePackages = useMemo<readonly ActivePerformancePackage[]>(() => {
     if (!session) return [];
     if (session.packages) return session.packages;
@@ -67,6 +70,10 @@ export function PerformancePackageManager({ editor, onClose }: { editor: Perform
     return [...result.values()];
   }, [templates, session]);
   const disabledLibraryPackages = session?.disabledLibraryPackages ?? [];
+  const legacyPackages = useMemo(
+    () => listLegacyPerformancePackages(templates?.getPackages() ?? []),
+    [templates, session],
+  );
   const baseDisabled = busy || !packages || !canSave;
   const projectBaseDisabled = busy || !project || !packages;
   const canDeleteLibrary = Boolean(window.aeonStageryAPI?.templates?.deletePackage);
@@ -109,7 +116,13 @@ export function PerformancePackageManager({ editor, onClose }: { editor: Perform
         </div>
       </header>
       {dirty && <p className="package-manager__hint">有未保存的动作包草稿；你仍可导入、排序或切换到其他动作包，但需先保存对应动作包后再更新或移除它。</p>}
-      {session?.diagnostics.map(issue => <p className="package-manager__hint" key={`${issue.code}:${issue.key}`} role="status">「{issue.key}」未能完成更新，目前仍在使用旧版本。修复来源后点「刷新」重试。</p>)}
+      {session?.diagnostics.map(issue => (
+        <p className="package-manager__hint" key={`${issue.code}:${issue.key}`} role="status">
+          {issue.code === 'update-skipped-edited'
+            ? `「${issue.key}」${issue.message}`
+            : `「${issue.key}」未能完成更新，目前仍在使用旧版本。修复来源后点「刷新」重试。`}
+        </p>
+      ))}
       {activePackages.length > 0 ? (
         <ol className="package-manager__list">
           {activePackages.map((item, index) => {
@@ -252,6 +265,31 @@ export function PerformancePackageManager({ editor, onClose }: { editor: Perform
       ) : (
         <p className="package-manager__empty">当前尚无可用动作包，可新建动作包，或导入 ZIP / 文件夹。</p>
       )}
+      {legacyPackages.length > 0 && (
+        <div className="package-manager__disabled-group">
+          <h3>旧版表演包</h3>
+          {legacyPackages.map(item => (
+            <div className="package-manager__row" key={item.id}>
+              <div className="package-manager__info">
+                <strong>{item.name}</strong>
+                <span>
+                  v{item.version} · {item.roles.length} 角色 · {item.totalEntries} 项 · {item.scope === 'project' ? '仅当前项目' : '跨项目共享'}
+                </span>
+              </div>
+              <div className="package-manager__actions">
+                <button
+                  className="btn btn--primary"
+                  type="button"
+                  disabled={busy || !packages}
+                  onClick={() => setUpgradingPackage(item)}
+                >
+                  升级…
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {project && disabledLibraryPackages.length > 0 && (
         <div className="package-manager__disabled-group">
           <h3>当前项目已停用的本机动作包</h3>
@@ -271,6 +309,18 @@ export function PerformancePackageManager({ editor, onClose }: { editor: Perform
         </div>
       )}
 
+      {upgradingPackage && (
+        <LegacyPerformanceUpgradeDialog
+          pkg={upgradingPackage}
+          editor={editor}
+          onCancel={() => setUpgradingPackage(null)}
+          onUpgraded={packageId => {
+            setUpgradingPackage(null);
+            editor.choose(packageId);
+            onClose?.();
+          }}
+        />
+      )}
       {confirmUpdate && (
         <InAppConfirmDialog
           title={`更新「${confirmUpdate.name}」到 v${confirmUpdate.version}？`}

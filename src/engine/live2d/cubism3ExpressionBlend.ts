@@ -18,10 +18,6 @@ const UNITY_CUBISM_EXPRESSION_BLENDS: Readonly<Record<UnityCubismExpressionBlend
 
 let numericBlendAutoConvertEnabled = true;
 
-export function isCubism3NumericExpressionBlendEnabled(): boolean {
-  return numericBlendAutoConvertEnabled;
-}
-
 export function setCubism3NumericExpressionBlendEnabled(enabled: boolean): void {
   numericBlendAutoConvertEnabled = enabled;
 }

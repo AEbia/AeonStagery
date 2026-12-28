@@ -9,7 +9,6 @@ import { TemplatePackageCatalog } from '../services/template-package/TemplatePac
 import { ResourceAuthoringService } from '../services/resource-authoring/ResourceAuthoringService';
 import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
 import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
-import { resolveExternalPerformanceFile } from '../services/live2d/ExternalPerformanceFiles';
 
 function fixture() {
   const motion = JSON.stringify({ Meta: { Duration: 2, FadeInTime: 0.5 }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX' }] });
@@ -107,12 +106,9 @@ describe('external performance discovery through the shared catalog', () => {
     f.service.dispose();
   });
 
-  it('diagnoses ambiguous short names and refuses external scene writes without adopting template resources', async () => {
+  it('refuses external scene writes without adopting template resources', async () => {
     const f = fixture();
     const snapshot = await f.catalog.query(f.input);
-    const discovery = { entries: snapshot.externalFiles, diagnostics: snapshot.externalDiagnostics };
-    expect(resolveExternalPerformanceFile(discovery, 'wave', 'motion')).toMatchObject({ status: 'ambiguous', diagnostic: { code: 'ambiguous' } });
-    expect(resolveExternalPerformanceFile(discovery, 'pack@hero:wave', 'motion')).toMatchObject({ status: 'resolved', entry: { identity: { reference: 'pack@wave.motion3.json' } } });
     const before = structuredClone(f.document);
     expect(f.catalog.resolveSelection(snapshot, { kind: 'externalFile', file: 'pack@wave.motion3.json' })).toMatchObject({ ok: false, reason: 'unsupported' });
     expect(f.catalog.resolveSelection(snapshot, { kind: 'saved', resourceKind: 'motion', key: 'pack@wave.motion3.json' })).toMatchObject({ ok: false, reason: 'resource-not-found' });

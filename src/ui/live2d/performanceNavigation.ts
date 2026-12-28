@@ -33,10 +33,6 @@ export function performanceSections(items: readonly PerformanceItem[]): Performa
   return [...groups.values()];
 }
 
-export function performanceSectionTitle(section: PerformanceSection): string {
-  return section.label;
-}
-
 /**
  * Only activate intent tile browsing when grouping meaningfully compresses variants
  * (e.g. BanG Dream multi-outfit/direction motions), never trapping distinct names in 1-item folders.

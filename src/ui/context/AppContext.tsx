@@ -24,7 +24,6 @@ import type { LibraryCatalog } from '../../services/io/LibraryCatalog';
 import type { IFileAccess } from '../../services/io/IFileAccess';
 import type { VoiceAuthoringService } from '../../services/voice/VoiceAuthoringService';
 import type { TemplatePackageCatalog } from '../../services/template-package';
-import type { TemplatePerformanceProfileAuthoringService } from '../../services/template-package';
 import type { SemanticAuthoringApplicationService } from '../../services/timeline-authoring/SemanticAuthoringApplicationService';
 import type { AiProseAuthoringComposition } from '../../services/ai-authoring/AiProseAuthoringComposition';
 import type { ProjectAgentService } from '../../services/project-agent-service/ProjectAgentService';
@@ -69,7 +68,6 @@ interface AppContextValue {
     libraryRoots?: ILibraryRoots;
     libraryCatalog?: LibraryCatalog;
     templatePackages?: TemplatePackageCatalog;
-    templatePerformanceProfiles?: TemplatePerformanceProfileAuthoringService;
     sceneAssets?: SceneAssetService;
     voiceAuthoring?: VoiceAuthoringService;
     semanticAuthoring?: SemanticAuthoringApplicationService;

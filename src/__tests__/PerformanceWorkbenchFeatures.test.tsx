@@ -31,6 +31,7 @@ import {
 } from '../ui/live2d/resources/workbenchSceneModels';
 import type { PackageResourceCandidate } from '../ui/live2d/performancePackageSelection';
 import type { PerformancePackageDraft } from '../services/live2d/PerformancePackageAuthoring';
+import { createFixturePackageFromModel } from './helpers/performancePackageFixture';
 
 const host = vi.hoisted(() => ({ app: null as unknown }));
 vi.mock('../ui/context/AppContext', () => ({ useOptionalApp: () => host.app }));
@@ -386,7 +387,7 @@ describe('PerformanceWorkbench high-efficiency workflows', () => {
   it('supports inline Enter-advance, single-undo batch descriptions, all-roles view, and model binding', async () => {
     const f = await createWorkbenchFixture();
     const dest = path.join(f.root, 'daily');
-    await f.packages.createFromModel({
+    await createFixturePackageFromModel(files, async reference => path.isAbsolute(reference) ? reference : path.join(f.projectRoot, reference), {
       model: path.join(f.projectRoot, 'model-a.model3.json'),
       destination: dest,
       id: 'daily',
@@ -457,7 +458,7 @@ describe('PerformanceWorkbench high-efficiency workflows', () => {
   it('blocks saving when a deleted entry or removed role is still referenced by a scene', async () => {
     const f = await createWorkbenchFixture();
     const dest = path.join(f.root, 'daily');
-    await f.packages.createFromModel({
+    await createFixturePackageFromModel(files, async reference => path.isAbsolute(reference) ? reference : path.join(f.projectRoot, reference), {
       model: path.join(f.projectRoot, 'model-a.model3.json'),
       destination: dest,
       id: 'daily',
@@ -491,7 +492,7 @@ describe('PerformanceWorkbench high-efficiency workflows', () => {
   it('syncs active entry when initialContext updates while PerformanceWorkbench is already mounted', async () => {
     const f = await createWorkbenchFixture();
     const dest = path.join(f.root, 'daily');
-    await f.packages.createFromModel({
+    await createFixturePackageFromModel(files, async reference => path.isAbsolute(reference) ? reference : path.join(f.projectRoot, reference), {
       model: path.join(f.projectRoot, 'model-a.model3.json'),
       destination: dest,
       id: 'daily',

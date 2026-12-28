@@ -28,6 +28,7 @@ import { SemanticDocumentCoordinator } from '../services/document/SemanticDocume
 import { SemanticAuthoringApplicationService } from '../services/timeline-authoring/SemanticAuthoringApplicationService';
 import { DocumentStore } from '../ui/store/DocumentStore';
 import { createCubismModelFixture } from './helpers/cubismModelFixture';
+import { createFixturePackageFromModel } from './helpers/performancePackageFixture';
 import { live2DStageState } from './helpers/live2DStageState';
 
 const roots: string[] = [];
@@ -68,7 +69,7 @@ async function fixture() {
   const service = new PerformancePackageService(nodeFiles, { getProjectRoot: () => project, resolveForRead: resolve, catalog });
   const create = async (id = 'shared', version = '1.0.0') => {
     const destination = path.join(root, `${id}-${version}`);
-    const result = await service.createFromModel({ model: path.join(source, 'model.model3.json'), destination, id, name: id, version, descriptions: { 'mygo/anon/wave': '礼貌地挥手' } });
+    const result = await createFixturePackageFromModel(nodeFiles, resolve, { model: path.join(source, 'model.model3.json'), destination, id, name: id, version, descriptions: { 'mygo/anon/wave': '礼貌地挥手' } });
     return { ...result, destination };
   };
   const document: CurrentSceneDocument = { schemaVersion: 5, sceneId: 'test', meta: { title: 'Performance packages', characters: [{ id: 'renamed', name: '主角', model: 'target.model3.json' }] }, statements: [
@@ -82,12 +83,23 @@ describe('performance package service and scene integration', () => {
     const f = await fixture();
     const pkg = await f.create(); await f.service.adopt(pkg.destination);
     const wave = pkg.manifest.performanceResources!.entries.find(item => item.sourceKey === 'mygo/anon/wave')!;
-    await f.service.saveRolePerformance({ id: 'greeting', characterId: 'renamed', name: '告别', description: '克制地挥手', kind: 'motion', bindings: [
-      { model: 'target.model3.json', resource: { kind: 'package', packageId: 'shared', entryId: wave.id } },
-    ] });
-    await f.service.saveRolePerformance({ id: 'greeting-other', characterId: 'other', name: '招呼', description: '热情地挥手', kind: 'motion', bindings: [
-      { model: 'target.model3.json', resource: { kind: 'package', packageId: 'shared', entryId: wave.id } },
-    ] });
+    const statePath = path.join(f.project, 'template/performance-packages.json');
+    const baseState = await f.service.readState();
+    const writeRoles = async (rolePerformances: unknown[]) => {
+      await fs.writeFile(statePath, JSON.stringify({ ...baseState, rolePerformances }, null, 2));
+    };
+    const initialSession = await f.service.createReadSession();
+    const sharedBinding = { model: 'target.model3.json', resource: { kind: 'package' as const, packageId: 'shared', entryId: wave.id } };
+    const sharedFingerprint = await f.service.fingerprintRoleBinding(sharedBinding, 'motion', initialSession);
+    const greeting = { id: 'greeting', characterId: 'renamed', name: '告别', description: '克制地挥手', kind: 'motion' as const, bindings: [
+      { ...sharedBinding, fingerprint: sharedFingerprint },
+    ] };
+    await writeRoles([
+      greeting,
+      { id: 'greeting-other', characterId: 'other', name: '招呼', description: '热情地挥手', kind: 'motion' as const, bindings: [
+        { ...sharedBinding, fingerprint: sharedFingerprint },
+      ] },
+    ]);
     const document = structuredClone(f.document);
     document.meta.characters!.push({ id: 'other', name: '另一角色', model: 'target.model3.json' });
     document.meta.characters![0].name = '修改后的名称';
@@ -100,11 +112,15 @@ describe('performance package service and scene integration', () => {
     await fs.copyFile(path.join(f.source, 'wave.motion3.json'), path.join(f.project, 'wave.motion3.json'));
     document.meta.characters![0].model = 'outfit.model3.json';
     expect((await query('renamed')).diagnostics.some(item => item.code === 'role-binding-unresolved')).toBe(true);
-    const role = (await f.service.readState()).rolePerformances![0];
-    await expect(f.service.saveRolePerformance({ ...role, id: 'duplicate', bindings: role.bindings.map(binding => ({ ...binding,
+    const duplicate = { ...greeting, id: 'duplicate', bindings: greeting.bindings.map(binding => ({ ...binding,
       resource: { ...binding.resource, extension: 'preserved metadata cannot change identity' },
-    })) })).rejects.toThrow('另一条表演');
-    await f.service.saveRolePerformance({ ...role, bindings: [...role.bindings, { model: 'outfit.model3.json', resource: { kind: 'native', key: 'hello_02' } }] });
+    })) };
+    await writeRoles([duplicate, greeting]);
+    await expect(f.service.readState()).rejects.toThrow('另一条表演');
+    await writeRoles([greeting]);
+    const outfitBinding = { model: 'outfit.model3.json', resource: { kind: 'native' as const, key: 'hello_02' } };
+    const outfitFingerprint = await f.service.fingerprintRoleBinding(outfitBinding, 'motion', await f.service.createReadSession());
+    await writeRoles([{ ...greeting, bindings: [...greeting.bindings, { ...outfitBinding, fingerprint: outfitFingerprint }] }]);
     const snapshot = await query('renamed');
     expect(snapshot.entries.find(item => item.identity.key === 'hello_02')?.annotations[0]?.description).toBe('告别：克制地挥手');
     expect(snapshot.diagnostics.some(item => item.code === 'role-binding-unresolved')).toBe(false);
@@ -115,31 +131,22 @@ describe('performance package service and scene integration', () => {
     expect((await f.service.readState()).rolePerformances!.find(item => item.id === 'greeting')!.bindings).toHaveLength(2);
   });
 
-  it('collects independent files into an adopted package without modifying the target model', async () => {
-    const f = await fixture();
-    const before = await fs.readFile(path.join(f.project, 'target.model3.json'), 'utf8');
-    const destination = path.join(f.root, 'standalone');
-    const result = await f.service.createFromFiles({ destination, id: 'standalone', name: 'Standalone', owner: 'hero', resources: [
-      { reference: path.join(f.source, 'wave.motion3.json'), kind: 'motion', description: 'Greeting' },
-      { reference: path.join(f.source, 'missing.motion3.json'), kind: 'motion' },
-    ] });
-    expect(result.manifest.performanceResources!.entries).toHaveLength(1);
-    expect(result.diagnostics).toHaveLength(1);
-    await f.service.adopt(destination);
-    expect(await f.service.resolve('target.model3.json', 'motion', 'standalone@hero:wave')).toMatchObject({ external: true, description: 'Greeting' });
-    expect(await fs.readFile(path.join(f.project, 'target.model3.json'), 'utf8')).toBe(before);
-  });
-
   it('pins locally edited package generations when a newer source is installed', async () => {
     const f = await fixture(); const original = await f.create(); await f.service.adopt(original.destination);
-    const wave = original.manifest.performanceResources!.entries[0];
-    await f.service.writeDescriptions('shared', { [wave.id]: 'Project meaning' });
+    const statePath = path.join(f.project, 'template/performance-packages.json');
+    const state = await f.service.readState();
+    const manifestPath = path.join(f.project, state.packages[0].manifest);
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+    manifest.performanceResources.entries[0].description = 'Project meaning';
+    await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+    await fs.writeFile(statePath, JSON.stringify({ ...state, packages: state.packages.map((item, index) => index === 0 ? { ...item, edited: true } : item) }, null, 2));
     const newer = await f.create('shared', '2.0.0');
     f.catalog.setPackages([{ manifest: newer.manifest, source: { scope: 'user', packageRoot: newer.destination, manifestPath: path.join(newer.destination, 'manifest.v2.json') } }]);
     const session = await f.service.createReadSession();
     expect(session.state.packages[0].version).toBe('1.0.0');
     expect(session.manifests[0].performanceResources!.entries[0].description).toBe('Project meaning');
     expect(session.diagnostics).toHaveLength(1);
+    expect(session.diagnostics[0].code).toBe('update-skipped-edited');
     await f.service.adopt(newer.destination);
     expect((await f.service.readState()).packages[0].version).toBe('2.0.0');
     await f.service.restorePackage('shared');
@@ -148,66 +155,7 @@ describe('performance package service and scene integration', () => {
     expect(restored.manifests[0].performanceResources!.entries[0].description).toBe('Project meaning');
   });
 
-  it('reassigns selected entries independently of source prefixes while retaining files and concurrent descriptions', async () => {
-    const f = await fixture();
-    const made = await f.create(); await f.service.adopt(made.destination);
-    const original = made.manifest.performanceResources!.entries;
-    const wave = original.find(entry => entry.sourceKey === 'mygo/anon/wave')!;
-    const smile = original.find(entry => entry.kind === 'expression')!;
-    const sourceBefore = await fs.readFile(path.join(f.source, 'model.model3.json'), 'utf8');
-    await Promise.all([
-      f.service.writeDescriptions('shared', { [wave.id]: '新的说明' }),
-      f.service.writeOwners('shared', { [wave.id]: '爱音', [smile.id]: '素世' }),
-    ]);
-    const entries = (await f.service.createReadSession()).manifests[0].performanceResources!.entries;
-    expect(entries.find(entry => entry.id === wave.id)).toEqual({ ...wave, owner: '爱音', description: '新的说明' });
-    expect(entries.find(entry => entry.id === smile.id)).toEqual({ ...smile, owner: '素世' });
-    expect(entries.find(entry => entry.owner === 'mygo/soyo')).toEqual(original.find(entry => entry.owner === 'mygo/soyo'));
-    expect(await f.service.resolve('target.model3.json', 'motion', 'shared@爱音:wave')).toMatchObject({ external: true, sourceKey: wave.sourceKey, description: '新的说明' });
-    await expect(f.service.resolve('target.model3.json', 'motion', 'shared@mygo/anon:wave')).rejects.toMatchObject({ code: 'not-found' });
-    expect(await f.service.listForModel('target.model3.json')).toContainEqual(expect.objectContaining({ key: 'shared@爱音:wave', owner: '爱音', sourceKey: wave.sourceKey }));
-    await f.service.writeOwners('shared', { [wave.id]: null });
-    expect(await f.service.resolve('target.model3.json', 'motion', 'wave')).toMatchObject({ external: true, sourceKey: wave.sourceKey });
-    expect(await fs.readFile(path.join(f.source, 'model.model3.json'), 'utf8')).toBe(sourceBefore);
-  });
-
-  it('rejects stale, invalid and colliding role assignments atomically and allows a batch role swap', async () => {
-    const f = await fixture();
-    const made = await f.create(); await f.service.adopt(made.destination);
-    const adopted = (await f.service.readState()).packages[0];
-    const manifestPath = path.join(f.project, adopted.manifest);
-    const before = await fs.readFile(manifestPath, 'utf8');
-    const [first, second] = made.manifest.performanceResources!.entries.filter(entry => entry.kind === 'motion');
-    for (const changes of [{ [first.id]: second.owner! }, { [first.id]: 'valid', stale: 'valid' }, { [first.id]: 'bad:role' }, { [first.id]: '' }]) {
-      await expect(f.service.writeOwners('shared', changes)).rejects.toThrow();
-      expect(await fs.readFile(manifestPath, 'utf8')).toBe(before);
-    }
-    await f.service.writeOwners('shared', { [first.id]: second.owner!, [second.id]: first.owner! });
-    expect(await f.service.resolve('target.model3.json', 'motion', `shared@${second.owner}:wave`)).toMatchObject({ sourceKey: first.sourceKey });
-    expect(await f.service.resolve('target.model3.json', 'motion', `shared@${first.owner}:wave`)).toMatchObject({ sourceKey: second.sourceKey });
-  });
-
-  it('collects only requested resources under the supplied role and rejects ambiguous or stale selections', async () => {
-    const f = await fixture();
-    const model = path.join(f.source, 'model.model3.json');
-    const before = await fs.readFile(model, 'utf8');
-    const destination = path.join(f.root, 'collected');
-    const input = { model, destination, id: 'collected', name: 'Collected', version: '1.0.0', owner: '爱音' };
-    const collected = await f.service.createFromModel({ ...input, resources: [{ kind: 'motion', key: 'mygo/anon/wave' }], descriptions: { 'mygo/anon/wave': '挥手' } });
-    expect(collected.manifest.performanceResources!.entries).toEqual([expect.objectContaining({ name: 'wave', sourceKey: 'mygo/anon/wave', owner: '爱音', description: '挥手' })]);
-    expect(collected.diagnostics).toEqual([]);
-    await f.service.adopt(destination);
-    await f.service.bindModelOwner('target.model3.json', '爱音');
-    expect(await f.service.resolve('target.model3.json', 'motion', 'wave')).toMatchObject({ namespace: 'collected', description: '挥手' });
-    expect(await fs.readFile(model, 'utf8')).toBe(before);
-    const invalid = { ...input, destination: path.join(f.root, 'invalid') };
-    await expect(f.service.createFromModel(invalid)).rejects.toThrow(/同名动作/);
-    await expect(f.service.createFromModel({ ...invalid, owner: 'bad:role' })).rejects.toThrow(/角色名/);
-    await expect(f.service.createFromModel({ ...invalid, resources: [{ kind: 'motion', key: 'removed' }] })).rejects.toThrow(/已变更/);
-    expect(await nodeFiles.exists(path.join(invalid.destination, 'manifest.v2.json'))).toBe(false);
-  });
-
-  it('retains refresh failures across panel reads and retries scene preparation before clearing them', async () => {
+  it('propagates refresh failures and succeeds on retry', async () => {
     const f = await fixture();
     const first = await f.create();
     await f.service.adopt(first.destination);
@@ -218,11 +166,9 @@ describe('performance package service and scene integration', () => {
     const changed = vi.fn(); service.subscribe(changed);
     await expect(service.refreshInstalledPackages()).rejects.toThrow('Scene preparation failed');
     await service.createReadSession();
-    expect(service.getUpdateDiagnostics()).toContainEqual(expect.objectContaining({ code: 'update-failed', message: 'Error: Scene preparation failed' }));
     expect(changed).toHaveBeenCalled();
     await service.refreshInstalledPackages();
     expect(prepare).toHaveBeenCalledTimes(2);
-    expect(service.getUpdateDiagnostics()).toEqual([]);
   });
 
   it.each([undefined, 'missing.model3.json', '@mount/unavailable/model.model3.json'])(
@@ -625,7 +571,7 @@ describe('performance package service and scene integration', () => {
   it.skipIf(!process.env.AEON_PERFORMANCE_PACKAGE_LARGE_TEST || !process.env.AEON_CUBISM_TEST_MODEL)('packages the locally configured large model and resolves its catalog without loading every curve', async () => {
     const f = await fixture();
     const started = performance.now();
-    const made = await f.service.createFromModel({ model: process.env.AEON_CUBISM_TEST_MODEL!, destination: path.join(f.root, 'large'), id: 'large', name: 'Large model motions', version: '1.0.0' });
+    const made = await createFixturePackageFromModel(nodeFiles, f.resolve, { model: process.env.AEON_CUBISM_TEST_MODEL!, destination: path.join(f.root, 'large'), id: 'large', name: 'Large model motions', version: '1.0.0' });
     const motions = made.manifest.performanceResources!.entries.filter(entry => entry.kind === 'motion');
     expect(motions.length).toBeGreaterThanOrEqual(7000);
     await f.service.adopt(path.join(f.root, 'large'));
@@ -638,7 +584,7 @@ describe('performance package service and scene integration', () => {
     const catalogStarted = performance.now();
     const snapshot = await new Live2DPerformanceCatalog(nodeFiles, f.resolve, undefined, f.service).query({ context: new PerformanceSceneContext(f.document), locator: { kind: 'statement', statementId: 'move' } });
     expect(snapshot.packageEntries!.length).toBeGreaterThanOrEqual(motions.length);
-    process.stdout.write('Large performance package: ' + JSON.stringify({ motions: motions.length, entries: made.manifest.performanceResources!.entries.length, uniqueFiles: made.uniqueFiles, diagnostics: made.diagnostics.length, invalidExamples: made.diagnostics.filter(item => item.code === 'invalid-file').slice(0, 3), catalogMs: Math.round(performance.now() - catalogStarted), totalMs: Math.round(performance.now() - started) }) + '\n');
+    process.stdout.write('Large performance package: ' + JSON.stringify({ motions: motions.length, entries: made.manifest.performanceResources!.entries.length, uniqueFiles: made.uniqueFiles, catalogMs: Math.round(performance.now() - catalogStarted), totalMs: Math.round(performance.now() - started) }) + '\n');
   }, 120_000);
 
 });
@@ -817,15 +763,6 @@ describe('atomic package authoring', () => {
     const session = await f.service.createReadSession();
     const reopened = await f.service.savePackage(performancePackageDraft(session.manifests[0], session.state.packages[0].manifest));
     expect(reopened.performanceResources).toEqual(saved.performanceResources);
-
-    const fromFiles = await f.service.createFromFiles({
-      destination: path.join(f.root, 'from-files'),
-      id: 'unity-files',
-      name: 'Unity files',
-      resources: [{ kind: 'expression', reference: path.join(f.source, 'unity.exp3.json') }],
-    });
-    const fromFilesText = await fs.readFile(path.join(f.root, 'from-files', fromFiles.manifest.performanceResources!.entries[0].files[0].file), 'utf8');
-    expect(JSON.parse(fromFilesText).Parameters.map((item: { Blend: unknown }) => item.Blend)).toEqual(['Overwrite', 'Add', 'Multiply']);
 
     const legacyRoot = path.join(f.root, 'legacy-unity');
     const oldHash = createHash('sha256').update(unityExpression).digest('hex');
@@ -1008,7 +945,7 @@ describe('cross-project shared performance packages', () => {
   it('disables a shared package only in the current project and imports folders into the shared library', async () => {
     const f = await sharedFixture();
     const folder = path.join(f.root, 'external-pack');
-    await f.service.createFromModel({ model: f.sourceModel, destination: folder, id: 'imported-pack', name: 'Imported', version: '1.0.0' });
+    await createFixturePackageFromModel(nodeFiles, f.resolve, { model: f.sourceModel, destination: folder, id: 'imported-pack', name: 'Imported', version: '1.0.0' });
     await f.service.importPackage(folder);
     await fs.rm(folder, { recursive: true, force: true });
 

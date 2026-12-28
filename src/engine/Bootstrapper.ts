@@ -55,7 +55,6 @@ import {
   BUILTIN_TEMPLATE_PACKAGES,
   TemplatePackageCatalog,
   TemplatePackageDiscovery,
-  TemplatePerformanceProfileAuthoringService,
 } from '../services/template-package';
 import {
   createLazyPerformanceProfileProvider,
@@ -106,7 +105,6 @@ import {
 import { createEditorProjectAgentService } from '../services/project-agent-service/createEditorProjectAgentService';
 import { createModelCapabilityPort } from '../services/ai-authoring/ModelCapabilityPort';
 import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
-import { PerformanceSceneContext } from '../services/live2d/PerformanceSceneContext';
 import { createProjectAgentPerformanceCatalogResolver } from '../services/project-agent-service/ProjectAgentPerformanceCatalogResolver';
 import { runProjectAgentSceneValidation } from '../services/project-agent-service/ProjectAgentSceneValidation';
 import { createProjectAgentAuthoringGate } from '../services/project-agent-service/ProjectAgentAuthoringGate';
@@ -292,7 +290,6 @@ export interface BootstrapContext {
     libraryCatalog: LibraryCatalog;
     voiceAuthoring: VoiceAuthoringService;
     templatePackages: TemplatePackageCatalog;
-    templatePerformanceProfiles: TemplatePerformanceProfileAuthoringService;
     semanticDocument: SemanticDocumentCoordinator;
     semanticAuthoring: SemanticAuthoringApplicationService;
     customMotionEditing: CustomMotionEditing;
@@ -344,33 +341,6 @@ export function bootstrap(options?: {
 
   const electronCapability = getWindowElectronCapability();
   const fileAccess = createFileAccessForCapability(electronCapability);
-  const templatePerformanceProfiles = new TemplatePerformanceProfileAuthoringService(
-    fileAccess,
-    templatePackageCatalog,
-    {
-      selectAnnotationExportPath: electronCapability ? async () => {
-        const result = await electronCapability.dialog.showSave({ title: '导出资源说明模板', defaultPath: 'manifest.v2.json', filters: [{ name: '模板 manifest', extensions: ['json'] }] });
-        return result.canceled ? null : result.filePath ?? null;
-      } : undefined,
-      getProjectRoot: () => projectSession.getCurrentProject()?.rootPath ?? null,
-      listAnnotationResources: async () => {
-        const document = documentStore.getCurrentSceneDocumentSnapshot();
-        if (!document) return [];
-        const characters = document.meta.characters ?? [];
-        const context = new PerformanceSceneContext(document);
-        const catalog = new Live2DPerformanceCatalog(fileAccess, reference => projectResources.resolveForRead(reference), include => resourceAuthoring.discoverPerformanceFiles(include), performancePackages);
-        const models = characters.flatMap(character => [character.model, ...(character.variants ?? []).map(variant => variant.model)]).filter((model): model is string => !!model);
-        const snapshot = await catalog.query({ context, purpose: 'browse', models, locator: { kind: 'insert-statement', statementIndex: document.statements.length, time: 0, target: characters[0]?.id ?? '' } });
-        return [
-          ...snapshot.entries.filter(entry => entry.status !== 'failed').map(entry => ({ kind: entry.identity.kind, resource: { kind: 'modelEntry' as const, model: entry.identity.model, key: entry.identity.key }, label: `${entry.identity.model} · ${entry.identity.kind} · ${entry.identity.key}` })),
-          ...snapshot.externalFiles.map(entry => ({ kind: entry.identity.kind, resource: { kind: 'externalFile' as const, file: entry.identity.reference }, label: `独立文件 · ${entry.identity.kind} · ${entry.identity.reference}`, resourceNamespace: entry.declarations[0]?.namespace })),
-        ];
-      },
-      getAuthoringRoot: electronCapability
-        ? () => electronCapability.app.getUserDataPath()
-        : undefined,
-    },
-  );
   const projectResources = new ProjectResourceService(
     fileAccess,
     new ProjectPathResolver(electronCapability),
@@ -1213,7 +1183,6 @@ export function bootstrap(options?: {
       templateResourceFiles,
       voiceAuthoring,
       templatePackages: templatePackageCatalog,
-      templatePerformanceProfiles,
       semanticDocument: semanticDocumentCoordinator,
       semanticAuthoring,
       customMotionEditing,
@@ -1259,7 +1228,6 @@ export function bootstrap(options?: {
       templateResourceFiles,
       voiceAuthoring,
       templatePackages: templatePackageCatalog,
-      templatePerformanceProfiles,
       semanticDocument: semanticDocumentCoordinator,
       semanticAuthoring,
       customMotionEditing,

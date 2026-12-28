@@ -12,7 +12,6 @@ import { DEFAULT_PROJECT_ASSET_ROOTS, type ProjectState } from '../api/types/pro
 import type { PreparedPerformance } from '../engine/runtime/Live2DRuntimeContracts';
 import { PerformancePackageService } from '../services/live2d/PerformancePackageService';
 import { TemplatePackageDiscovery } from '../services/template-package/TemplatePackageDiscovery';
-import { TemplatePerformanceProfileAuthoringService } from '../services/template-package/TemplatePerformanceProfileAuthoring';
 import { Live2DPerformanceCatalog } from '../services/live2d/Live2DPerformanceCatalog';
 import { createPerformanceProfileProviderFromTemplatePackages } from '../services/template-package/TemplatePerformanceProfileProvider';
 import { TemplatePackageCatalog } from '../services/template-package/TemplatePackageCatalog';
@@ -26,6 +25,7 @@ import { ProjectPathResolver } from '../services/io/ProjectPathResolver';
 import { ResourceAuthoringService } from '../services/resource-authoring/ResourceAuthoringService';
 import { resolvePerformancePreview } from '../ui/live2d/resolvePerformancePreview';
 import { performanceItems } from '../ui/live2d/performanceBrowserModel';
+import { createFixturePackageFromModel } from './helpers/performancePackageFixture';
 
 const host = vi.hoisted(() => ({ app: null as unknown }));
 vi.mock('../ui/context/AppContext', () => ({ useOptionalApp: () => host.app }));
@@ -71,7 +71,6 @@ async function fixture() {
     const result = await discovery.discoverFromLibraryRoots({ libraryRoots: [userRoot, projectRoot], projectRoot });
     templates.setPackages(result.packages);
   });
-  const annotations = new TemplatePerformanceProfileAuthoringService(files, templates, { getProjectRoot: () => projectRoot, getAuthoringRoot: async () => userRoot });
   const open = vi.fn(async () => ({ canceled: true, filePaths: [] as string[] }));
   const save = vi.fn(async () => ({ canceled: true, filePath: '' }));
   vi.stubGlobal('aeonStageryAPI', { app: { getUserDataPath: async () => userRoot }, dialog: { showOpen: open, showSave: save } });
@@ -96,12 +95,14 @@ async function fixture() {
     { key: { kind: 'live2dMotion', name: 'independent' }, namespace: 'project', portablePath: 'wave.motion3.json', source: 'convention' },
   ], files, async () => path.join(projectRoot, 'wave.motion3.json'), include));
   host.app = { stores: { document: { subscribe, getCurrentSceneDocumentView: () => document } }, services: {
-    fileAccess: files, performancePackages: packages, templatePackages: templates, templatePerformanceProfiles: annotations,
+    fileAccess: files, performancePackages: packages, templatePackages: templates,
     projectWorkspace: { subscribe, getCurrentProject: () => project },
     projectResources, resourceAuthoring, getPerformanceReports: () => reports,
   } };
   const query = () => new Live2DPerformanceCatalog(files, resolve).query({ context: new PerformanceSceneContext(document), purpose: 'browse', locator: { kind: 'statement', statementId: 'perform' }, profileProvider: createPerformanceProfileProviderFromTemplatePackages(templates.getPackages()) });
-  return { root, projectRoot, userRoot, source, packages, templates, annotations, project, document, reports, discover, projectResources, resourceAuthoring, open, save, query };
+  const createPackageFromModel = (input: { model: string; destination: string; id: string; name: string; version: string }) =>
+    createFixturePackageFromModel(files, resolve, input);
+  return { root, projectRoot, userRoot, source, packages, templates, project, document, reports, discover, projectResources, resourceAuthoring, open, save, query, createPackageFromModel };
 }
 
 describe('package editor and Inspector integration', () => {
@@ -115,7 +116,7 @@ describe('package editor and Inspector integration', () => {
     await fs.writeFile(path.join(f.projectRoot, 'wave.exp3.json'), expression);
     f.document.meta.characters![0] = { id: 'hero', name: 'a', model: f.source };
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     await f.packages.bindModelOwner(f.source, 'a');
     const context = new PerformanceSceneContext(f.document);
@@ -152,7 +153,7 @@ describe('package editor and Inspector integration', () => {
     await fs.writeFile(path.join(f.projectRoot, 'wave.exp3.json'), expression);
     f.document.meta.characters![0] = { id: 'hero', name: 'alice', model: f.source };
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     const context = new PerformanceSceneContext(f.document);
     const catalog = new Live2DPerformanceCatalog(files, async reference => path.join(f.projectRoot, reference), undefined, f.packages);
@@ -185,7 +186,7 @@ describe('package editor and Inspector integration', () => {
   it('feeds adopted short names and preview-only independent files through the real Inspector hook', async () => {
     const f = await fixture();
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination); await f.packages.bindModelOwner('target.model3.json', 'cast/alice');
     const context = new PerformanceSceneContext(f.document);
     const change = vi.fn();
@@ -206,7 +207,7 @@ describe('package editor and Inspector integration', () => {
   it('reads file information on demand with declaration fades and preserves native playback for native short names', async () => {
     const f = await fixture();
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     await f.packages.bindModelOwner('target.model3.json', 'cast/alice');
     await f.packages.bindModelOwner(f.source, 'cast/alice');
@@ -440,7 +441,7 @@ describe('package editor and Inspector integration', () => {
   it('keeps separate package drafts when switching and saves both through the fixed footer', async () => {
     const f = await fixture();
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     fireEvent.change(await screen.findByRole('textbox', { name: 'cast/alice/wave 的说明' }), { target: { value: 'Existing draft' } });
@@ -498,7 +499,7 @@ describe('package editor and Inspector integration', () => {
   it('renames roles without changing resource identities and undoes removal before saving', async () => {
     const f = await fixture(); await groupedModel(f);
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     const before = (await f.packages.createReadSession()).manifests[0].performanceResources!;
     render(<PerformanceWorkbench onClose={vi.fn()} />);
@@ -559,7 +560,7 @@ describe('package editor and Inspector integration', () => {
   it('retains a renamed draft when a saved scene references its owner and permits undo and retry', async () => {
     const f = await fixture();
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     f.project.metadata.scenes.push({ id: 'other', name: 'Other', path: 'other.scene.json' });
     await fs.writeFile(path.join(f.projectRoot, 'other.scene.json'), JSON.stringify({ ...f.document, sceneId: 'other',
@@ -673,7 +674,7 @@ describe('package editor and Inspector integration', () => {
   it('adds characters to an existing package and returns removed resources to the candidate list', async () => {
     const f = await fixture();
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     await screen.findByRole('textbox', { name: '动作包名称' });
@@ -698,10 +699,10 @@ describe('package editor and Inspector integration', () => {
   it('shares installed packages automatically, changes their order, checks scene uses before removal, and supports re-enabling', async () => {
     const f = await fixture();
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     const installedRoot = path.join(f.root, 'second');
-    const installed = await f.packages.createFromModel({ model: f.source, destination: installedRoot, id: 'second', name: 'Second', version: '1.0.0' });
+    const installed = await f.createPackageFromModel({ model: f.source, destination: installedRoot, id: 'second', name: 'Second', version: '1.0.0' });
     f.templates.setPackages([{ manifest: installed.manifest, source: { scope: 'user', packageRoot: installedRoot } }]);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     await screen.findByRole('textbox', { name: '动作包名称' });
@@ -798,7 +799,7 @@ describe('package editor and Inspector integration', () => {
   it('opens saved packages in the three-column edit view, jumps across missing descriptions, and moves entries between roles', async () => {
     const f = await fixture(); await groupedModel(f);
     const destination = path.join(f.root, 'shared');
-    await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
+    await f.createPackageFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
     await f.packages.adopt(destination);
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     const grid = await screen.findByRole('grid', { name: '已收录列表' });

@@ -72,21 +72,15 @@ Inline package management owns ZIP import, folder import (into the shared librar
 
 ## Service use
 
-The bootstrap exposes `services.performancePackages`, implemented by [PerformancePackageService](../../src/services/live2d/PerformancePackageService.ts). A backend caller uses:
+The bootstrap exposes `services.performancePackages`, implemented by [PerformancePackageService](../../src/services/live2d/PerformancePackageService.ts). Authoring flows build and persist packages via `savePackage(draft)` (backed by [writeAuthoredPerformancePackage](../../src/services/live2d/PerformancePackageAuthoring.ts)). Runtime and catalog callers use:
 
 ```ts
-const created = await packages.createFromModel({
-  model: '@mount/live2d/mygo/haru/model.model3.json',
-  destination: '/library/templates/shared',
-  id: 'shared', name: 'Shared performances', version: '1.0.0',
-  descriptions: { 'mygo/haru/wave': '挥手打招呼' },
-});
 await packages.adopt('/library/templates/shared');
 await packages.bindModelOwner('figure/haru/model.model3.json', 'mygo/haru');
 const selected = await packages.resolve('figure/haru/model.model3.json', 'motion', 'wave');
 ```
 
-`created.diagnostics` identifies skipped files. `writeDescriptions(packageId, {[entryId]: text})` changes an adopted logical entry's description. `writeOwners(packageId, {[entryId]: roleOrNull})` atomically reassigns selected entries; `null` makes an entry public. `setPackageOrder(ids)` supplies every adopted ID once. `refreshInstalledPackages()` applies newer installed versions and triggers scene preparation. `createReadSession()`/`listForModel()` support bounded catalog consumers. `exportArchive(packageRoot, async bytes => writer.write(bytes))` streams a standard ZIP to a host writer; the existing template ZIP inspector/installer imports it, and `adopt(installedPackageRoot)` copies it into the project. No model file, installed SDK or proprietary asset is bundled in this change.
+`setPackageOrder(ids)` supplies every active ID once. `refreshInstalledPackages()` applies newer installed versions and triggers scene preparation. `createReadSession()`/`listForModel()` support bounded catalog consumers. `exportArchive(packageRoot, async bytes => writer.write(bytes))` streams a standard ZIP to a host writer; the existing template ZIP inspector/installer imports it, and `adopt(installedPackageRoot)` copies it into the project. Legacy single-purpose write helpers (`createFromModel`, `createFromFiles`, `writeDescriptions`, `writeOwners`, `saveRolePerformance`, `removeRolePerformance`) were removed once `savePackage` superseded them; reading existing `rolePerformances` entries in `template/performance-packages.json` remains supported. No model file, installed SDK or proprietary asset is bundled in this change.
 
 ## Implementation and validation
 

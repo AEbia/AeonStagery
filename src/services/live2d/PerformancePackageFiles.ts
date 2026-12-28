@@ -52,7 +52,3 @@ export function preparePackageFile(input: Uint8Array | string, kind: Performance
   }
   return { metadata, text: originalText, bytes: originalBytes, normalized: false };
 }
-
-export function inspectPackageFile(text: string, kind: PerformanceKind, reference: string): Live2DPerformanceFileMetadata {
-  return preparePackageFile(text, kind, reference).metadata;
-}

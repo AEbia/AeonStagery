@@ -13,6 +13,7 @@ import { PerformancePackageService } from '../services/live2d/PerformancePackage
 import { TemplatePackageCatalog } from '../services/template-package/TemplatePackageCatalog';
 import { TemplatePackageDiscovery } from '../services/template-package/TemplatePackageDiscovery';
 import { useAppProjectWorkspace } from '../ui/hooks/useAppProjectWorkspace';
+import { createFixturePackageFromModel } from './helpers/performancePackageFixture';
 
 vi.mock('../ui/SettingsStore', () => ({
   useSettings: () => ({ settings: { externalLibraryMounts: [], hasCompletedExternalLibraryOnboarding: true }, setSetting: vi.fn() }),
@@ -54,8 +55,11 @@ async function fixture(deleteResult: TemplatePackageDeleteResult = { success: tr
   });
   await fs.writeFile(path.join(projectRoot, 'wave.motion3.json'), JSON.stringify({ Version: 3, Meta: { Duration: 2, Fps: 30 },
     Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 2, 10] }] }));
+  await fs.writeFile(path.join(projectRoot, 'source.model3.json'), JSON.stringify({ Version: 3, FileReferences: { Motions: { 'alice/wave': [{ File: 'wave.motion3.json' }] } } }));
+  await fs.writeFile(path.join(projectRoot, 'public.model3.json'), JSON.stringify({ Version: 3, FileReferences: { Motions: { wave: [{ File: 'wave.motion3.json' }] } } }));
   await fs.writeFile(path.join(projectRoot, 'target.model3.json'), JSON.stringify({ Version: 3, FileReferences: {} }));
-  await packages.createFromFiles({ destination, id: 'acting', name: 'Acting', owner: 'alice', resources: [{ kind: 'motion', reference: 'wave.motion3.json' }] });
+  const resolveForRead = async (reference: string) => path.join(projectRoot, reference);
+  await createFixturePackageFromModel(files, resolveForRead, { model: 'source.model3.json', destination, id: 'acting', name: 'Acting', version: '1.0.0' });
   await packages.adopt(destination);
   await templates.refresh();
   const project: ProjectState = { rootPath: projectRoot, projectFilePath: path.join(projectRoot, 'project.json'), metadata: {
@@ -129,7 +133,7 @@ describe('home performance package deletion', () => {
   it('retains unrelated adopted packages and model ownership', async () => {
     const f = await fixture();
     const other = path.join(f.project.rootPath, 'other');
-    await f.packages.createFromFiles({ destination: other, id: 'other', name: 'Other', resources: [{ kind: 'motion', reference: 'wave.motion3.json' }] });
+    await createFixturePackageFromModel(files, async reference => path.join(f.project.rootPath, reference), { model: 'public.model3.json', destination: other, id: 'other', name: 'Other', version: '1.0.0' });
     await f.packages.adopt(other);
     await f.packages.bindModelOwner('target.model3.json', 'alice');
     const before = await f.packages.readState();

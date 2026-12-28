@@ -107,6 +107,3 @@ export function parsePerformanceAnnotationDocument(input: unknown): PerformanceA
   if (result.status !== 'ready') throw new Error(result.status === 'migration_required' ? '标注需要迁移。' : result.issue.message);
   return result.session.document;
 }
-export function performanceAnnotationIdentity(kind: PerformanceAnnotation['kind'], resource: PerformanceAnnotationResource): string {
-  return JSON.stringify(resource.kind === 'modelEntry' ? [kind, resource.kind, resource.model, resource.key] : [kind, resource.kind, resource.file]);
-}
