@@ -131,6 +131,7 @@ function AppContent({ contextValue, sessionBindings }: {
     showExport, setShowExport, showWebGalRegenerate, setShowWebGalRegenerate,
     showAIWorkbench, setShowAIWorkbench, showVoiceWorkbench, setShowVoiceWorkbench,
     showPerformanceWorkbench, setShowPerformanceWorkbench,
+    performanceWorkbenchContext, setPerformanceWorkbenchContext,
     voiceWorkbenchContext, isSettingsOpen, isSettingsClosing, settingsInitialTab,
     hasUnreadChangelog, isChangelogOpen, setIsChangelogOpen,
     showLive2DRuntimeDialog, setShowLive2DRuntimeDialog, live2DRuntimeReport,
@@ -332,7 +333,7 @@ function AppContent({ contextValue, sessionBindings }: {
             <div className="top-bar__creation-capsule">
               <button
                 className={`btn btn--secondary btn--sm top-bar__performance-trigger ${showPerformanceWorkbench ? 'btn--active' : ''}`}
-                onClick={() => setShowPerformanceWorkbench(true)}
+                onClick={() => { setPerformanceWorkbenchContext(undefined); setShowPerformanceWorkbench(true); }}
                 title="管理 Live2D 动作包：整理和预览角色的动作与表情"
                 aria-haspopup="dialog"
                 aria-expanded={showPerformanceWorkbench}
@@ -755,7 +756,8 @@ function AppContent({ contextValue, sessionBindings }: {
       <React.Suspense fallback={null}>
         {showPerformanceWorkbench && <PerformanceWorkbench
           key={currentProject?.rootPath ?? 'no-project'}
-          onClose={() => setShowPerformanceWorkbench(false)}
+          initialContext={performanceWorkbenchContext}
+          onClose={() => { setShowPerformanceWorkbench(false); setPerformanceWorkbenchContext(undefined); }}
           projectName={currentProject?.metadata.name}
         />}
       </React.Suspense>
@@ -819,6 +821,7 @@ function AppContent({ contextValue, sessionBindings }: {
             onHostExistingCollaboration={handleHostExistingCollaboration}
             onJoinCollaboration={handleJoinCollaboration}
             onStopCollaborationServer={handleStopCollaborationServer}
+            onOpenPerformanceWorkbench={() => { setPerformanceWorkbenchContext(undefined); setShowPerformanceWorkbench(true); }}
             onStartTutorial={startFirstLesson}
             onChooseExternalLibrary={handleChooseExternalLibrary}
             onReplaceExternalLibrary={handleReplaceExternalLibrary}

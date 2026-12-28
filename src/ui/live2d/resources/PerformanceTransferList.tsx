@@ -46,12 +46,13 @@ export function useTransferSelection(rows: readonly TransferRow[], fallbackActiv
   };
 }
 
-export function PerformanceTransferList({ rows, side, selection, disabled, empty, onMove, onPreview, onDragStart, onDragEnd }: {
+export function PerformanceTransferList({ rows, side, selection, disabled, empty, resetKey, onMove, onPreview, onDragStart, onDragEnd }: {
   rows: readonly TransferRow[];
   side: 'source' | 'collected';
   selection: ReturnType<typeof useTransferSelection>;
   disabled: boolean;
   empty: string;
+  resetKey?: string;
   onMove: (ids: readonly string[]) => void;
   onPreview: (item: PerformanceItem) => void;
   onDragStart: (event: DragEvent, ids: readonly string[]) => void;
@@ -61,7 +62,7 @@ export function PerformanceTransferList({ rows, side, selection, disabled, empty
   // Description edits keep the row measurements and scroll position intact.
   const rowIdentity = JSON.stringify(rows.map(row => row.id));
   const sizes = useMemo(() => (JSON.parse(rowIdentity) as string[]).map(value => ({ id: value, description: ' ' })), [rowIdentity]);
-  const virtual = useVirtualSelectOptions(sizes, selection.activeIndex, true);
+  const virtual = useVirtualSelectOptions(sizes, selection.activeIndex, true, resetKey);
   const selectedIds = new Set(selection.selected.map(row => row.id));
   const focusRow = (event: MouseEvent, row: TransferRow) => {
     selection.choose(row.id, event.ctrlKey || event.metaKey, event.shiftKey);

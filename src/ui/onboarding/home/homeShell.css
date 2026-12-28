@@ -87,7 +87,7 @@
 @media (width < 960px) {
   .ph-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "rail" "main" "sources"; gap: 24px; }
   .ph-brand { padding-bottom: 16px; }
-  .ph-commands { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ph-commands { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
   .ph-command { gap: 8px; padding: 12px; align-items: flex-start; }
   .ph-command__title { font-size: 13px; }
   .ph-command--primary { margin-bottom: 0; }

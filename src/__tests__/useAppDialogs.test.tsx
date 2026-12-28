@@ -78,6 +78,29 @@ describe('useAppDialogs', () => {
     }
   });
 
+  it('retains launch context when opening the performance workbench and clears it on legacy settings link', async () => {
+    const { result } = renderHook(useAppDialogs);
+    await act(async () => {
+      await eventBus.emit('ui:openPerformanceWorkbench', {
+        characterId: 'anon',
+        characterName: '千早爱音',
+        modelPath: 'figure/anon/model.model3.json',
+        kind: 'motion',
+        key: 'daily@anon:wave',
+      });
+    });
+    expect(result.current.showPerformanceWorkbench).toBe(true);
+    expect(result.current.performanceWorkbenchContext).toEqual({
+      characterId: 'anon',
+      characterName: '千早爱音',
+      modelPath: 'figure/anon/model.model3.json',
+      kind: 'motion',
+      key: 'daily@anon:wave',
+    });
+    await act(async () => { await eventBus.emit('ui:openSettings', { tab: 'live2d-resources' }); });
+    expect(result.current.performanceWorkbenchContext).toBeUndefined();
+  });
+
   it('retains dialogue context when opening voice authoring and defaults free text', async () => {
     const { result } = renderHook(useAppDialogs);
     await act(async () => { await eventBus.emit('ui:openVoiceWorkbench', {

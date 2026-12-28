@@ -75,7 +75,12 @@ async function fixture() {
   const open = vi.fn(async () => ({ canceled: true, filePaths: [] as string[] }));
   const save = vi.fn(async () => ({ canceled: true, filePath: '' }));
   vi.stubGlobal('aeonStageryAPI', { app: { getUserDataPath: async () => userRoot }, dialog: { showOpen: open, showSave: save } });
-  const packages = new PerformancePackageService(files, { getProjectRoot: () => projectRoot, resolveForRead: resolve, catalog: templates });
+  const packages = new PerformancePackageService(files, {
+    getProjectRoot: () => projectRoot,
+    getLibraryRoot: async () => userRoot,
+    resolveForRead: resolve,
+    catalog: templates,
+  });
   const document: CurrentSceneDocument = { schemaVersion: 5, sceneId: 'test', meta: { title: 'Test', characters: [
     { id: 'hero', name: 'Hero', model: 'target.model3.json' }, { id: 'donor', name: 'Donor', model: source },
   ] }, statements: [{ id: 'perform', type: 'characterPerformance', time: 0, params: { target: 'hero', motion: '' } }] };
@@ -100,7 +105,7 @@ async function fixture() {
 }
 
 describe('package editor and Inspector integration', () => {
-  it.each(['motion', 'expression'] as const)('includes other-role native %s in the model source group', async kind => {
+  it.each(['motion', 'expression'] as const)('preserves per-role grouping for other-role native %s under the native source', async kind => {
     const f = await fixture();
     const nativeKeys = ['a/smile', 'b/smile', 'b/wave'];
     await fs.writeFile(path.join(f.projectRoot, f.source), JSON.stringify({ Version: 3, FileReferences: {
@@ -117,10 +122,10 @@ describe('package editor and Inspector integration', () => {
     const catalog = new Live2DPerformanceCatalog(files, async reference => path.join(f.projectRoot, reference), undefined, f.packages);
     const snapshot = await catalog.query({ context, locator: { kind: 'statement', statementId: 'perform' } });
     const items = performanceItems(snapshot, f.source, undefined, false, 'a').filter(item => item.kind === kind);
-    const ownNative = items.find(item => item.sourceKey === 'a/smile' && !item.namespace)!;
-    const modelItems = items.filter(item => item.group === ownNative.group);
-    expect(modelItems.map(item => item.sourceKey).sort()).toEqual(nativeKeys);
-    expect(modelItems.every(item => !item.namespace)).toBe(true);
+    const nativeItems = items.filter(item => !item.namespace);
+    expect(nativeItems.map(item => item.sourceKey).sort()).toEqual(nativeKeys);
+    expect(nativeItems.find(item => item.sourceKey === 'a/smile')?.group).toBe('当前角色');
+    expect(nativeItems.filter(item => item.sourceKey?.startsWith('b/')).map(item => item.group)).toEqual(['b', 'b']);
 
     const change = vi.fn();
     function Inspector() {
@@ -129,8 +134,9 @@ describe('package editor and Inspector integration', () => {
     }
     render(<Inspector />);
     fireEvent.click(screen.getByRole('combobox'));
-    fireEvent.click(await screen.findByRole('button', { name: /切换角色/ }));
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${ownNative.group} \\(`) }));
+    fireEvent.click(await screen.findByRole('button', { name: /模型自带/ }));
+    fireEvent.click(screen.getByRole('button', { name: /切换角色/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'b (2)' }));
     fireEvent.click(screen.getByTitle('b/smile'));
     await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith('b/smile'));
     expect(await f.packages.resolve(f.source, kind, 'b/smile')).toMatchObject({ external: false, sourceKey: 'b/smile' });
@@ -165,8 +171,7 @@ describe('package editor and Inspector integration', () => {
     }
     render(<Inspector />);
     fireEvent.click(screen.getByRole('combobox'));
-    fireEvent.click(await screen.findByRole('button', { name: /切换角色/ }));
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${native.group} \\(`) }));
+    fireEvent.click(await screen.findByRole('button', { name: /模型自带/ }));
     fireEvent.click(screen.getByRole('button', { name: 'wave' }));
     await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith(key));
     expect(await f.packages.resolve(f.source, kind, key)).toMatchObject({ external: false, sourceKey: key });
@@ -383,12 +388,12 @@ describe('package editor and Inspector integration', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
 
     const manifest = (await f.packages.createReadSession()).manifests.find(item => item.performanceResources?.entries.length);
-    expect(manifest?.performanceResources?.roles).toEqual([{ name: 'anon' }, { name: 'c' }, { name: '通用' }]);
+    expect(manifest?.performanceResources?.roles).toEqual([{ name: 'anon' }, { name: 'c' }]);
     expect(manifest?.performanceResources?.entries.map(({ kind, owner, name, sourceKey }) => ({ kind, owner, name, sourceKey }))).toEqual(expect.arrayContaining([
       { kind: 'motion', owner: 'anon', name: 'smile01', sourceKey: 'mygo/anon/smile01' },
       { kind: 'motion', owner: 'c', name: 'd.json', sourceKey: 'a/b/c/d.json' },
       { kind: 'motion', owner: 'c', name: 'smile01', sourceKey: 'mygo/c/smile01' },
-      { kind: 'motion', owner: '通用', name: 'idle', sourceKey: 'idle' },
+      { kind: 'motion', owner: undefined, name: 'idle', sourceKey: 'idle' },
       { kind: 'expression', owner: 'anon', name: 'smile', sourceKey: 'mygo/anon/smile' },
       { kind: 'expression', owner: 'c', name: 'frown', sourceKey: 'a/b/c/frown' },
     ]));
@@ -505,8 +510,8 @@ describe('package editor and Inspector integration', () => {
     expect(screen.getByRole('button', { name: 'haru', pressed: true })).toBeInTheDocument();
     fireEvent.change(input, { target: { value: '春日' } });
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: '移除角色' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确定移除' }));
     fireEvent.click(screen.getByRole('button', { name: '撤销' }));
     fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
@@ -690,7 +695,7 @@ describe('package editor and Inspector integration', () => {
     expect(saved.assets?.index).toHaveLength(1);
   });
 
-  it('adopts installed packages, changes their order and checks scene uses before removal', async () => {
+  it('shares installed packages automatically, changes their order, checks scene uses before removal, and supports re-enabling', async () => {
     const f = await fixture();
     const destination = path.join(f.root, 'shared');
     await f.packages.createFromModel({ model: f.source, destination, id: 'shared', name: 'Shared', version: '1.0.0' });
@@ -701,21 +706,93 @@ describe('package editor and Inspector integration', () => {
     render(<PerformanceWorkbench onClose={vi.fn()} />);
     await screen.findByRole('textbox', { name: '动作包名称' });
     fireEvent.click(screen.getByRole('button', { name: '导入与管理' }));
-    fireEvent.click(screen.getByRole('button', { name: '加入并编辑' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: '导入与管理' }));
-    fireEvent.click(screen.getByRole('button', { name: '上移 Second' }));
+    fireEvent.click(await screen.findByRole('button', { name: '上移 Second' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '下移 Second' })).toBeEnabled());
-    expect((await f.packages.readState()).packages.map(item => item.id)).toEqual(['second', 'shared']);
+    expect((await f.packages.createReadSession()).manifests.map(item => item.template.id)).toEqual(['second', 'shared']);
     f.document.statements = [{ id: 'perform', type: 'characterPerformance', time: 0, params: { target: 'hero', motion: { kind: 'resource', key: 'shared@cast/alice:wave' } } }];
     const manager = screen.getByRole('region', { name: '动作包管理' });
     const shared = within(manager).getByRole('button', { name: '上移 Shared' }).closest('li')!;
     fireEvent.click(within(shared).getByRole('button', { name: '从项目移除' }));
     await screen.findByRole('alert');
-    expect((await f.packages.readState()).packages).toHaveLength(2);
+    expect((await f.packages.createReadSession()).manifests).toHaveLength(2);
     const second = within(manager).getByRole('button', { name: '下移 Second' }).closest('li')!;
     fireEvent.click(within(second).getByRole('button', { name: '从项目移除' }));
-    await waitFor(async () => expect((await f.packages.readState()).packages.map(item => item.id)).toEqual(['shared']));
+    await waitFor(async () => expect((await f.packages.createReadSession()).manifests.map(item => item.template.id)).toEqual(['shared']));
+    fireEvent.click(await screen.findByRole('button', { name: '重新启用' }));
+    await waitFor(async () => expect((await f.packages.createReadSession()).manifests.map(item => item.template.id)).toEqual(['shared', 'second']));
+  });
+
+  it('creates a motion pack without an open project and reuses it across another project in workbench and Inspector', async () => {
+    const f = await fixture(); await groupedModel(f);
+    let activeProject: ProjectState | null = null;
+    const projectBRoot = path.join(f.root, 'project-b'); await fs.mkdir(projectBRoot);
+    await fs.writeFile(path.join(projectBRoot, 'target-b.model3.json'), JSON.stringify({ Version: 3, FileReferences: {} }));
+    const projectB: ProjectState = {
+      rootPath: projectBRoot,
+      projectFilePath: path.join(projectBRoot, 'project.json'),
+      metadata: {
+        projectId: 'project-b', name: 'Project B', projectVersion: 2, createdAt: '', updatedAt: '',
+        defaultSceneId: 'main', scenes: [{ id: 'main', name: 'Main', path: 'main.scene.json' }],
+        assetRoots: DEFAULT_PROJECT_ASSET_ROOTS,
+      },
+    };
+    const projectBDoc: CurrentSceneDocument = {
+      schemaVersion: 5, sceneId: 'main',
+      meta: { title: 'Main', characters: [{ id: 'hero', name: '春日', model: 'target-b.model3.json' }] },
+      statements: [{ id: 'perform', type: 'characterPerformance', time: 0, params: { target: 'hero', motion: '' } }],
+    };
+    const resolveForActive = async (reference: string) => {
+      if (path.isAbsolute(reference)) return reference;
+      return path.join(activeProject?.rootPath ?? f.projectRoot, reference);
+    };
+    const sharedPackages = new PerformancePackageService(files, {
+      getProjectRoot: () => activeProject?.rootPath ?? null,
+      getLibraryRoot: async () => f.userRoot,
+      resolveForRead: resolveForActive,
+      catalog: f.templates,
+    });
+    const projectResources = new ProjectResourceService(files, new ProjectPathResolver(), () => [], () => activeProject);
+    const resourceAuthoring = new ResourceAuthoringService(files, projectResources, f.templates);
+    const subscribe = () => () => {};
+    host.app = {
+      stores: { document: { subscribe, getCurrentSceneDocumentView: () => projectBDoc } },
+      services: {
+        fileAccess: files, performancePackages: sharedPackages, templatePackages: f.templates,
+        projectWorkspace: { subscribe, getCurrentProject: () => activeProject },
+        projectResources, resourceAuthoring, getPerformanceReports: () => [],
+      },
+    };
+
+    // 1. Create and export a motion pack with NO open project.
+    const homeRender = render(<PerformanceWorkbench onClose={vi.fn()} />);
+    await createPackage('跨项目共享包');
+    await createRole('春日');
+    await chooseModel(f);
+    fireEvent.click(screen.getByRole('button', { name: '添加 haru/wave' }));
+    fireEvent.click(screen.getByRole('button', { name: '完成添加' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存动作包' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '导出 ZIP' })).toBeEnabled());
+    f.save.mockResolvedValueOnce({ canceled: false, filePath: path.join(f.root, 'no-project.zip') });
+    fireEvent.click(screen.getByRole('button', { name: '导出 ZIP' }));
+    await waitFor(async () => expect((await fs.stat(path.join(f.root, 'no-project.zip'))).size).toBeGreaterThan(0));
+    homeRender.unmount();
+
+    // 2. Switch to Project B and verify the motion pack is immediately available in both workbench and Inspector.
+    activeProject = projectB;
+    const workbenchB = render(<PerformanceWorkbench onClose={vi.fn()} projectName="Project B" />);
+    expect(await screen.findByRole('textbox', { name: '动作包名称' })).toHaveValue('跨项目共享包');
+    workbenchB.unmount();
+
+    const contextB = new PerformanceSceneContext(projectBDoc);
+    const change = vi.fn();
+    function InspectorB() {
+      const { targetModelPath, performanceCatalog } = useCharacterModelData(contextB, { kind: 'statement', statementId: 'perform' });
+      return <Live2DResourceSelect character={projectBDoc.meta.characters![0]} modelPath={targetModelPath} kind="motion" value="" onChange={change} performanceCatalog={performanceCatalog} />;
+    }
+    render(<InspectorB />);
+    fireEvent.click(screen.getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('button', { name: 'wave' }));
+    await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/@春日:wave$/)));
   });
 
   it('opens saved packages in the three-column edit view, jumps across missing descriptions, and moves entries between roles', async () => {

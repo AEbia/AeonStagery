@@ -1,29 +1,35 @@
-import { useId, useRef } from 'react';
+import { useId } from 'react';
 import type { PerformancePackageRole } from '../../../services/live2d/PerformancePackage';
 import type { PerformancePackageDraftEntry } from '../../../services/live2d/PerformancePackageAuthoring';
+import type { Live2DRuntimeFamily } from '../../../services/collaboration/assets/Live2DModelEntry';
 import { FormSelect } from '../../FormSelect';
 import { IconChevronDown, IconChevronLeft, IconChevronRight, IconChevronUp, IconTrash } from '../../icons';
 import { leafName, type PerformanceItem } from '../performanceBrowserModel';
 import { PerformanceResourcePreview } from './PerformanceResourcePreview';
+import { PUBLIC_ROLE, roleDisplayLabel, roleShortLabel } from './workbenchPackageOperations';
 
-function formatSummary(preview?: PerformanceItem): string {
+function formatSummary(preview?: PerformanceItem, runtimeFamily?: Live2DRuntimeFamily): string {
   const file = preview?.packageEntry?.file;
-  if (!file) return '';
   const parts: string[] = [];
-  if (file.durationSeconds !== undefined) parts.push(`${file.durationSeconds.toFixed(1)}s`);
-  parts.push(file.format.startsWith('cubism2') ? 'Cubism 2' : 'Cubism 3+');
-  if (file.parameterIds.length > 0) parts.push(`${file.parameterIds.length} 个参数`);
+  if (file?.durationSeconds !== undefined) parts.push(`${file.durationSeconds.toFixed(1)}s`);
+  if (file) {
+    parts.push(file.format.startsWith('cubism2') ? 'Cubism 2' : 'Cubism 3+');
+  } else if (runtimeFamily === 'cubism2' || runtimeFamily === 'cubism3-plus') {
+    parts.push(runtimeFamily === 'cubism2' ? 'Cubism 2' : 'Cubism 3+');
+  }
   return parts.join(' · ');
 }
 
 export function PerformanceEntryDetail({
   entry,
   preview,
+  runtimeFamily,
   roles,
-  currentRole,
+  allRolesMode = false,
   disabled,
   modelOptions,
   previewActor,
+  fallbackPreviewModel,
   onPreviewActorChange,
   previewOpen,
   onTogglePreview,
@@ -42,11 +48,13 @@ export function PerformanceEntryDetail({
 }: {
   entry: PerformancePackageDraftEntry;
   preview?: PerformanceItem;
+  runtimeFamily?: Live2DRuntimeFamily;
   roles: readonly PerformancePackageRole[];
-  currentRole: string;
+  allRolesMode?: boolean;
   disabled: boolean;
-  modelOptions: readonly { value: string; label: string }[];
+  modelOptions: readonly { value: string; label: string; title?: string }[];
   previewActor: string;
+  fallbackPreviewModel?: string;
   onPreviewActorChange: (model: string) => void;
   previewOpen: boolean;
   onTogglePreview: () => void;
@@ -64,15 +72,16 @@ export function PerformanceEntryDetail({
   onNextMissing: () => void;
 }) {
   const id = useId();
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const name = leafName(entry.sourceKey);
-  const meta = formatSummary(preview);
-  const roleOptions = roles.map(item => ({ value: item.name, label: item.name || '通用' }));
-
-  const jumpAndFocus = (action: () => void) => {
-    action();
-    requestAnimationFrame(() => textareaRef.current?.focus());
-  };
+  const meta = formatSummary(preview, runtimeFamily);
+  const entryOwner = entry.owner ?? PUBLIC_ROLE;
+  const namedRoleOptions = roles
+    .filter(item => item.name !== PUBLIC_ROLE)
+    .map(item => ({ value: item.name, label: item.name }));
+  const roleOptions = [
+    ...namedRoleOptions,
+    { value: PUBLIC_ROLE, label: roleDisplayLabel(PUBLIC_ROLE) },
+  ];
 
   return (
     <section className="package-detail" aria-label="条目详情">
@@ -80,6 +89,9 @@ export function PerformanceEntryDetail({
         <div className="package-detail__title">
           <h4 title={name}>{name}</h4>
           <span className="package-detail__kind">{entry.kind === 'motion' ? '动作' : '表情'}</span>
+          {allRolesMode && (
+            <span className="package-detail__role-badge">{roleShortLabel(entry.owner)}</span>
+          )}
         </div>
         <button
           className="btn btn--icon package-detail__remove"
@@ -94,18 +106,20 @@ export function PerformanceEntryDetail({
       </header>
 
       <div className="package-detail__meta">
-        <div className="package-detail__key" title={entry.sourceKey}>{entry.sourceKey}</div>
-        {meta && <div className="package-detail__facts">{meta}</div>}
-        {roles.length > 1 && (
+        <div className="package-detail__meta-line">
+          <span className="package-detail__key" title={entry.sourceKey}>{entry.sourceKey}</span>
+          {meta && <span className="package-detail__facts">{meta}</span>}
+        </div>
+        {roleOptions.length > 1 && (
           <label className="package-detail__owner">
             <span>所属角色</span>
             <FormSelect
               aria-label="所属角色"
-              value={currentRole}
+              value={entryOwner}
               disabled={disabled}
               options={roleOptions}
               onChange={target => {
-                if (target !== currentRole) onMoveToRole([entry.id], target);
+                if (target !== entryOwner) onMoveToRole([entry.id], target);
               }}
             />
           </label>
@@ -114,7 +128,7 @@ export function PerformanceEntryDetail({
 
       <div className="package-detail__description">
         <div className="package-detail__description-bar">
-          <label htmlFor={`${id}-description`}>
+          <label htmlFor={`${id}-detail-description`}>
             {entry.kind === 'motion' ? '动作说明' : '表情说明'}
           </label>
           {(canPrev || canNext || hasNextMissing) && (
@@ -124,7 +138,7 @@ export function PerformanceEntryDetail({
                   className="btn package-detail__next-missing"
                   type="button"
                   disabled={disabled}
-                  onClick={() => jumpAndFocus(onNextMissing)}
+                  onClick={onNextMissing}
                 >
                   下一条未写
                 </button>
@@ -137,7 +151,7 @@ export function PerformanceEntryDetail({
                     aria-label="上一项"
                     title="上一项"
                     disabled={disabled || !canPrev}
-                    onClick={() => jumpAndFocus(onPrev)}
+                    onClick={onPrev}
                   >
                     <IconChevronLeft width={15} height={15} aria-hidden="true" />
                   </button>
@@ -147,7 +161,7 @@ export function PerformanceEntryDetail({
                     aria-label="下一项"
                     title="下一项"
                     disabled={disabled || !canNext}
-                    onClick={() => jumpAndFocus(onNext)}
+                    onClick={onNext}
                   >
                     <IconChevronRight width={15} height={15} aria-hidden="true" />
                   </button>
@@ -157,11 +171,10 @@ export function PerformanceEntryDetail({
           )}
         </div>
         <textarea
-          ref={textareaRef}
-          id={`${id}-description`}
-          aria-label={`${entry.sourceKey} 的说明`}
-          rows={4}
-          placeholder={entry.kind === 'motion' ? '写一句用途说明，比如「开心挥手打招呼」' : '写一句用途说明，比如「惊讶睁大眼睛」'}
+          id={`${id}-detail-description`}
+          aria-label="完整说明"
+          rows={2}
+          placeholder={entry.kind === 'motion' ? '约15字用途说明，如「开心挥手打招呼」' : '约15字用途说明，如「惊讶睁大眼睛」'}
           value={entry.description ?? ''}
           disabled={disabled}
           onFocus={() => onDescriptionFocus(entry.id)}
@@ -200,6 +213,7 @@ export function PerformanceEntryDetail({
               playbackId={playbackId}
               modelOptions={modelOptions}
               actor={previewActor}
+              fallbackModel={fallbackPreviewModel}
               onActorChange={onPreviewActorChange}
               onClose={onTogglePreview}
             />

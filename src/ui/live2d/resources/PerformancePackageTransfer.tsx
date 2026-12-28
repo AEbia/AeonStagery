@@ -137,6 +137,7 @@ export function PerformancePackageTransfer({
             side="source"
             selection={sourceSelection}
             disabled={disabled}
+            resetKey={`source|${kind}|${effectivePrefix}|${search}`}
             empty={!candidates.length ? '这个来源里没有可用的动作或表情' : !unassigned.length ? '这里的动作和表情已经全部添加' : '没有匹配项，清空筛选后再看'}
             onMove={ids => move('source', ids)}
             onPreview={onPreview}
@@ -190,6 +191,7 @@ export function PerformancePackageTransfer({
             side="collected"
             selection={collectedSelection}
             disabled={disabled}
+            resetKey={`collected|${collectedKind}|${collectedSearch}`}
             empty={entries.length ? '没有匹配项，清空筛选后查看全部' : '从左侧勾选或直接拖入动作与表情'}
             onMove={ids => move('collected', ids)}
             onPreview={onPreview}

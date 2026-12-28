@@ -7,12 +7,33 @@ import { defaultChangelogService } from '../../services/announcements/ChangelogS
 import { detectLive2DRuntimeStatus } from '../../services/live2d/live2dRuntimeDetection';
 import type { Live2DRuntimeStatusReport } from '../../api/types/live2dRuntime';
 
+export interface PerformanceWorkbenchContext {
+  characterId?: string;
+  characterName?: string;
+  modelPath?: string;
+  kind?: 'motion' | 'expression';
+  key?: string;
+}
+
+function parsePerformanceWorkbenchContext(payload: unknown): PerformanceWorkbenchContext | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const raw = payload as Record<string, unknown>;
+  const context: PerformanceWorkbenchContext = {};
+  if (typeof raw.characterId === 'string' && raw.characterId.trim()) context.characterId = raw.characterId;
+  if (typeof raw.characterName === 'string' && raw.characterName.trim()) context.characterName = raw.characterName;
+  if (typeof raw.modelPath === 'string' && raw.modelPath.trim()) context.modelPath = raw.modelPath;
+  if (raw.kind === 'motion' || raw.kind === 'expression') context.kind = raw.kind;
+  if (typeof raw.key === 'string' && raw.key.trim()) context.key = raw.key;
+  return Object.keys(context).length > 0 ? context : undefined;
+}
+
 export function useAppDialogs() {
   const { settings } = useSettings();
   const [showExport, setShowExport] = useState(false);
   const [showWebGalRegenerate, setShowWebGalRegenerate] = useState(false);
   const [showAIWorkbench, setShowAIWorkbench] = useState(false);
   const [showPerformanceWorkbench, setShowPerformanceWorkbench] = useState(false);
+  const [performanceWorkbenchContext, setPerformanceWorkbenchContext] = useState<PerformanceWorkbenchContext | undefined>(undefined);
   const [showVoiceWorkbench, setShowVoiceWorkbench] = useState(false);
   const [voiceWorkbenchContext, setVoiceWorkbenchContext] = useState<import('../voice/VoiceWorkbench').VoiceWorkbenchContext>({ mode: 'free' });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -55,7 +76,8 @@ export function useAppDialogs() {
     });
   }, []);
 
-  useEffect(() => eventBus.on('ui:openPerformanceWorkbench', () => {
+  useEffect(() => eventBus.on('ui:openPerformanceWorkbench', (payload: unknown) => {
+    setPerformanceWorkbenchContext(parsePerformanceWorkbenchContext(payload));
     setShowPerformanceWorkbench(true);
   }), []);
 
@@ -108,6 +130,7 @@ export function useAppDialogs() {
         : null;
       // Keep older Inspector and external deep links pointed at the standalone workspace.
       if (requestedTab === 'live2d-resources') {
+        setPerformanceWorkbenchContext(undefined);
         setShowPerformanceWorkbench(true);
         return;
       }
@@ -152,6 +175,7 @@ export function useAppDialogs() {
     showExport, setShowExport, showWebGalRegenerate, setShowWebGalRegenerate,
     showAIWorkbench, setShowAIWorkbench, showVoiceWorkbench, setShowVoiceWorkbench,
     showPerformanceWorkbench, setShowPerformanceWorkbench,
+    performanceWorkbenchContext, setPerformanceWorkbenchContext,
     voiceWorkbenchContext, isSettingsOpen, isSettingsClosing, settingsInitialTab,
     hasUnreadChangelog, isChangelogOpen, setIsChangelogOpen,
     showLive2DRuntimeDialog, setShowLive2DRuntimeDialog, live2DRuntimeReport,
