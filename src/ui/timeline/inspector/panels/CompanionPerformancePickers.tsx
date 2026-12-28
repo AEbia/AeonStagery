@@ -3,7 +3,7 @@ import type { DialogueCompanion } from '../../../../api/types/semantic-scene';
 import type { PerformanceSceneContext } from '../../../../services/live2d/PerformanceSceneContext';
 import type { TimelineScene } from '../../semanticTimelineTypes';
 import { characterPerformanceMotionKey } from '../dialogueCompanionModel';
-import { Live2DResourceSelect } from '../Live2DResourceSelect';
+import { buildPerformanceResourcePatch, Live2DResourceSelect } from '../Live2DResourceSelect';
 import { useCharacterModelData } from '../useModelData';
 
 interface CompanionPerformancePickersProps {
@@ -43,7 +43,10 @@ export function CompanionPerformancePickers({
           performanceCatalog={performanceCatalog}
           charId={charId} character={character} modelPath={modelPath}
           placeholder="选择动作..." clearable clearLabel="（无动作）"
-          onChange={(key) => onChange('motion', key ? { kind: 'resource', key } : undefined)}
+          onChange={(key) => {
+            const patch = buildPerformanceResourcePatch(companion.params, 'motion', key);
+            onChange('motion', patch.motion);
+          }}
         />
       )}
       <Live2DResourceSelect
@@ -53,7 +56,10 @@ export function CompanionPerformancePickers({
         performanceCatalog={performanceCatalog}
         charId={charId} character={character} modelPath={modelPath}
         placeholder="选择表情..." clearable clearLabel="（无表情）"
-        onChange={(key) => onChange('expression', key || undefined)}
+        onChange={(key) => {
+          const patch = buildPerformanceResourcePatch(companion.params, 'expression', key);
+          onChange('expression', patch.expression);
+        }}
       />
     </div>
   );

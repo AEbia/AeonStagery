@@ -198,8 +198,7 @@ describe('ActionInspector', () => {
     fireEvent.click(screen.getByTestId(`action-param-${kind}`));
     await screen.findByRole('button', { name: `${kind}-0` });
     expect(view.baseElement.querySelectorAll('[data-resource-row]').length).toBeLessThanOrEqual(40);
-    fireEvent.click(screen.getByRole('combobox', { name: '名称区段' }));
-    fireEvent.click(screen.getByRole('option', { name: `${kind}-990 — ${kind}-999` }));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: `${kind}-999` } });
     expect(screen.getByRole('button', { name: `${kind}-999` })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: `${kind}-999` }));
     await waitFor(() => expect(replaceSourceParams).toHaveBeenCalledWith('performance', {

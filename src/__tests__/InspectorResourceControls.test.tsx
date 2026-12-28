@@ -134,7 +134,7 @@ describe('Inspector resource controls', () => {
     });
     render(<CompanionPerformancePickers {...pickerProps(document)} onChange={onChange} />);
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));
-    await screen.findByText('模型读取失败。请在 Live2D动作资源页检查文件路径。');
+    await screen.findByText('读取模型失败，请在「角色管理」里检查模型路径。');
     expect(screen.queryByRole('button', { name: 'nod' })).toBeNull();
     state.adapter.readModel.mockResolvedValue({ motions: ['mygo/hero/nod'], expressions: ['smile'] });
     fireEvent.click(screen.getByRole('combobox', { name: '动作' }));

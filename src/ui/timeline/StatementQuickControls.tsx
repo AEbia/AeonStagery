@@ -9,7 +9,7 @@ import { FormSelect } from '../FormSelect';
 import { InlineFilePicker } from '../InlineFilePicker';
 import { buildCharacterEntranceModelOptions } from './inspector/entranceModelOptions';
 import { buildCharacterPerformanceTargetSelect } from './characterPerformancePresentation';
-import { Live2DResourceSelect } from './inspector/Live2DResourceSelect';
+import { buildPerformanceResourcePatch, Live2DResourceSelect } from './inspector/Live2DResourceSelect';
 import { useCharacterModelData } from './inspector/useModelData';
 import { characterPerformanceMotionKey } from './inspector/dialogueCompanionModel';
 import { switchCameraFocusTarget } from './semanticTimelineEditing';
@@ -92,17 +92,7 @@ function QuickPerformanceResourceSelect({ item, fieldKey, sceneData, performance
         clearable clearLabel={isMotion ? '（无动作）' : '（无表情）'}
         onChange={(key) => {
           if (disabled) return;
-          if (isMotion) {
-            onChange((current) => ({ motion: key
-              ? { ...(current.motion as Record<string, unknown>), kind: 'resource', key }
-              : '' }));
-          } else {
-            onChange((current) => ({
-              expression: key || undefined,
-              ...(!key && current.motion === undefined && current.lookAt === undefined && current.blink === undefined
-                ? { motion: '' } : {}),
-            }));
-          }
+          onChange((current) => buildPerformanceResourcePatch(current, fieldKey, key, { keepMotionPlaceholder: true }));
         }}
       />
     </div>
