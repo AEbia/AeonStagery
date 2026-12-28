@@ -663,4 +663,111 @@ describe('StandaloneProjectAgentEngine rounds', () => {
     engineA.close();
     engineB.close();
   });
+
+  it('discovers unadopted shared user-library performance packages when libraryRoot is configured', async () => {
+    const libraryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-shared-lib-'));
+    try {
+      const modelRel = 'figure/hero/hero.model3.json';
+      const baseScene = createProjectAgentBenchmarkScene();
+      const scene: CurrentSceneDocument = {
+        ...baseScene,
+        meta: {
+          ...baseScene.meta,
+          characters: [{ id: 'hero', name: 'Hero', model: modelRel }],
+        },
+        statements: [
+          { id: 'act', time: 0, type: 'characterPerformance', params: { target: 'hero', motion: '' } },
+        ],
+      };
+      const project = trackTempProject(createTempProject({ sceneDocument: scene }));
+      const modelAbs = path.join(project.dir, modelRel);
+      fs.mkdirSync(path.dirname(modelAbs), { recursive: true });
+      fs.writeFileSync(modelAbs, JSON.stringify({
+        Version: 3,
+        FileReferences: { Moc: 'hero.moc3', Textures: [], Motions: {} },
+      }), 'utf-8');
+
+      const pkgDir = path.join(libraryRoot, 'templates', 'shared-pack');
+      fs.mkdirSync(path.join(pkgDir, 'resources'), { recursive: true });
+      const motionJson = JSON.stringify({
+        Version: 3,
+        Meta: { Duration: 1.5, FadeInTime: 0.2, FadeOutTime: 0.2 },
+        Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1.5, 10] }],
+      });
+      fs.writeFileSync(path.join(pkgDir, 'resources', 'wave.motion3.json'), motionJson, 'utf-8');
+      fs.writeFileSync(path.join(pkgDir, 'manifest.v2.json'), JSON.stringify({
+        manifestSchemaVersion: 2,
+        template: { id: 'shared-pack', name: '共享动作包', version: '1.0.0', compatibility: { sceneSchemaVersion: 5 } },
+        assets: { index: [{ id: 'resources/wave.motion3.json', path: 'resources/wave.motion3.json' }] },
+        performanceResources: {
+          schemaVersion: 1,
+          roles: [{ name: 'Hero' }],
+          entries: [{
+            id: 'entry-wave',
+            kind: 'motion',
+            name: 'wave',
+            sourceKey: 'Hero/wave',
+            owner: 'Hero',
+            description: '热情挥手',
+            files: [{ file: 'resources/wave.motion3.json', format: 'cubism3-motion', parameterIds: ['ParamAngleX'], durationSeconds: 1.5, fadeInSeconds: 0.2, fadeOutSeconds: 0.2 }],
+          }],
+        },
+      }), 'utf-8');
+
+      const scripted = createScriptedTransport([
+        () => assistantTools([{ name: 'searchCharacterCapabilities', arguments: { characterId: 'hero', kind: 'motion' } }]),
+        () => assistantText('已发现共享动作包'),
+      ]);
+      const requests: AiConversationRequest[] = [];
+      const transport: AiConversationTransport = {
+        async complete(request) {
+          if (!isCapabilityProbe(request)) requests.push(structuredClone(request));
+          return scripted.complete(request);
+        },
+      };
+      const engine = await StandaloneProjectAgentEngine.open({
+        projectDir: project.dir,
+        sceneRelPath: project.sceneRelPath,
+        journalDirectory: path.join(project.dir, 'journal'),
+        libraryRoot,
+        provider: PROVIDER,
+        transport,
+      });
+      expect(engine).toBeInstanceOf(StandaloneProjectAgentEngine);
+      if (!(engine instanceof StandaloneProjectAgentEngine)) return;
+      try {
+        await engine.run('列出角色动作');
+        const toolResults = requests.at(-1)!.messages
+          .filter(message => message.role === 'tool')
+          .map(message => ({
+            name: message.name,
+            payload: message.content.find(block => block.type === 'json')?.value,
+          }));
+        expect(toolResults).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            name: 'searchCharacterCapabilities',
+            payload: expect.objectContaining({
+              ok: true,
+              data: expect.objectContaining({
+                entries: expect.arrayContaining([
+                  expect.objectContaining({
+                    kind: 'motion',
+                    key: 'shared-pack@Hero:wave',
+                    description: '热情挥手',
+                    source: 'package',
+                    owner: 'Hero',
+                    packageName: '共享动作包',
+                  }),
+                ]),
+              }),
+            }),
+          }),
+        ]));
+      } finally {
+        engine.close();
+      }
+    } finally {
+      fs.rmSync(libraryRoot, { recursive: true, force: true });
+    }
+  });
 });

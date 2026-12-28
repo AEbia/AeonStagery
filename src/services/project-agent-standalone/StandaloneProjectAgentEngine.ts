@@ -68,6 +68,9 @@ export interface StandaloneProjectAgentEngineOptions {
   readonly provider: StandaloneAgentProviderConfig;
   readonly accessMode?: ProjectAgentAccessMode;
   readonly externalMounts?: readonly ExternalLibraryMount[];
+  /** Optional shared user-library root (`<userData>`) for cross-project performance packages. */
+  readonly libraryRoot?: string;
+  readonly getLibraryRoot?: () => Promise<string | null> | string | null;
   readonly transport?: AiConversationTransport;
   readonly capabilityService?: ProjectAgentCapabilityService;
   readonly onStatus?: (status: ProjectAgentTaskStatusPayload) => void;
@@ -224,10 +227,22 @@ export class StandaloneProjectAgentEngine {
         name: entry.name, isDirectory: entry.isDirectory, path: await fsAdapter.join(directory, entry.name),
       }))),
     };
+    const resolveLibraryRoot = async (): Promise<string | null> => {
+      const configured = await options.getLibraryRoot?.();
+      return configured ?? options.libraryRoot ?? null;
+    };
     const templateDiscovery = new TemplatePackageDiscovery(performanceFiles);
-    const discoverPackages = () => templateDiscovery.discoverFromLibraryRoots({
-      projectRoot: options.projectDir, libraryRoots: [options.projectDir, ...getExternalMounts().map(mount => mount.path)],
-    });
+    const discoverPackages = async () => {
+      const libraryRoot = await resolveLibraryRoot();
+      return templateDiscovery.discoverFromLibraryRoots({
+        projectRoot: options.projectDir,
+        libraryRoots: [
+          options.projectDir,
+          ...(libraryRoot ? [libraryRoot] : []),
+          ...getExternalMounts().map(mount => mount.path),
+        ],
+      });
+    };
     let discovered = await discoverPackages();
     if (discovered.issues.length) return failed('invalid_template_packages', discovered.issues.map(issue => issue.message).join('; '));
     let performanceProfiles = createPerformanceProfileProviderFromTemplatePackages(discovered.packages, metadata.templates?.enabledTemplateIds);
@@ -258,6 +273,7 @@ export class StandaloneProjectAgentEngine {
     };
     const performancePackages = new PerformancePackageService(packageFiles, {
       getProjectRoot: () => projectState.rootPath,
+      getLibraryRoot: resolveLibraryRoot,
       resolveForRead: resourcePorts.resolveForRead,
       catalog: { getPackages: () => discovered.packages, refresh: async () => { discovered = await discoverPackages(); } },
     });

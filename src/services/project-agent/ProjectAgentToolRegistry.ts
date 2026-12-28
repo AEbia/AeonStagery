@@ -360,7 +360,7 @@ export class ProjectAgentToolRegistry {
     );
     this.register(
       'searchCharacterCapabilities',
-      'Browse motion/expression resources with model sources, status and descriptions, or use purpose apply with position to get only values writable on its active model. Browsing keys do not authorize writes at any position. Filter by text (key or description) and kind; 30 entries by default, at most 100 and 16 KB. Follow nextOffset only when more candidates are needed. Other-character namespaces declared by the model remain valid.',
+      'Browse motion/expression resources with model sources, status and descriptions, or use purpose apply with position to get only values writable on its active model. Browsing keys do not authorize writes at any position. Prefer described performance-package entries (source: "package", using pkg@owner:name, pkg@name, or short name); other package roles can be explicitly borrowed via pkg@owner:name, and other-character model namespaces remain valid. Filter by text (key or description) and kind; 30 entries by default, at most 100 and 16 KB. Follow nextOffset only when more candidates are needed.',
       true,
       {
         type: 'object', additionalProperties: false, required: ['characterId'],
@@ -380,7 +380,7 @@ export class ProjectAgentToolRegistry {
           },
           models: { type: 'array', items: { type: 'string' }, description: 'Optional exact model references to narrow browsing.' },
           kind: { type: 'string', enum: ['motion', 'expression'] },
-          text: { type: 'string', description: 'Case-insensitive substring in key or description. With * or ?, match the whole key only (* any string including /, ? one character). Example: mygo/anon/*angry*_live_01. Filtering happens before pagination.' },
+          text: { type: 'string', description: 'Case-insensitive substring in key or description. With * or ?, match the whole key only (* any string including /, ? one character). Example: shared@anon:* or mygo/anon/*angry*_live_01. Filtering happens before pagination.' },
           offset: { type: 'integer', minimum: 0 },
           limit: { type: 'integer', minimum: 1, maximum: 100 },
         },

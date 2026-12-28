@@ -470,7 +470,9 @@ export interface AgentCharacterCapabilitiesResult extends AgentPaginationMeta {
     readonly key: string;
     readonly value?: string | { readonly kind: 'resource'; readonly key: string };
     readonly model?: string;
-    readonly source?: 'externalFile';
+    readonly source?: 'package' | 'native' | 'externalFile';
+    readonly owner?: string;
+    readonly packageName?: string;
     readonly provenance?: readonly { readonly namespace: string; readonly ownerId?: string; readonly outfitId?: string }[];
     readonly applicationStatus?: 'unsupported';
     readonly status?: 'selectable' | 'target-mismatch' | 'unsupported' | 'failed' | 'discovered';

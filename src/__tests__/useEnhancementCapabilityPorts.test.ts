@@ -206,4 +206,34 @@ describe('buildEnhancementCapabilityPorts', () => {
     const empty = await buildEnhancementCapabilityPorts({ performanceCatalog: fixture.catalog }).modelCapabilityPort.queryAt(query);
     expect(empty).toMatchObject({ status: 'ready', motions: [], expressions: [] });
   });
+
+  it('refreshes enhancement capability ports when performancePackages publishes a change', async () => {
+    const { act } = await import('@testing-library/react');
+    const listeners = new Set<() => void>();
+    let revision = 1;
+    const performancePackages = {
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getRevision: () => revision,
+      createReadSession: async () => ({
+        state: { schemaVersion: 1 as const, packages: [], modelOwners: {} },
+        manifests: [],
+        diagnostics: [],
+        models: new Map(),
+        projectRoot: null,
+      }),
+      listForModel: async () => [],
+      resolve: async () => { throw new Error('not-found'); },
+    } as unknown as import('../services/live2d/PerformancePackageService').PerformancePackageService;
+    const fileAccess = {
+      readFile: async (path: string) => ({ path, data: modelDeclaration(['wave']) }),
+      readAsset: async (path: string) => ({ path, data: '' }),
+    };
+    const { result } = renderHook(() => useEnhancementCapabilityPorts({ fileAccess, performancePackages }));
+    const before = result.current.modelCapabilityPort;
+    act(() => {
+      revision += 1;
+      for (const listener of listeners) listener();
+    });
+    expect(result.current.modelCapabilityPort).not.toBe(before);
+  });
 });

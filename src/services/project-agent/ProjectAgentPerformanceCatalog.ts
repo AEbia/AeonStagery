@@ -75,6 +75,9 @@ export interface ProjectAgentPerformanceCapabilityKey {
   readonly model?: string;
   readonly status?: 'selectable' | 'target-mismatch' | 'unsupported' | 'failed';
   readonly value?: string | { readonly kind: 'resource'; readonly key: string };
+  readonly source?: 'package' | 'native';
+  readonly owner?: string;
+  readonly packageName?: string;
 }
 
 export type ProjectAgentCapabilityCatalog = PerformanceCapabilityCatalogV1 | ProjectAgentPerformanceCapabilityCatalogProjection;
@@ -140,6 +143,9 @@ function projectResourceKey(entry: ProjectAgentPerformanceCapabilityKey): Projec
     ...(entry.model !== undefined ? { model: entry.model } : {}),
     ...(entry.status !== undefined ? { status: entry.status } : {}),
     ...(entry.value !== undefined ? { value: typeof entry.value === 'string' ? entry.value : { kind: entry.value.kind, key: entry.value.key } } : {}),
+    ...(entry.source !== undefined ? { source: entry.source } : {}),
+    ...(entry.owner !== undefined ? { owner: entry.owner } : {}),
+    ...(entry.packageName !== undefined ? { packageName: entry.packageName } : {}),
   };
 }
 
@@ -163,13 +169,23 @@ interface CapabilityCharacterSummary {
   namespacesTruncated: boolean;
 }
 
-/** Namespace is the exact key prefix through its last slash; bare keys use "". */
+/** Group package keys by `pkg@owner:` / `pkg@`, owner-qualified keys by `owner:`, and slash keys by prefix through last `/`; bare keys use "". */
+function capabilityNamespacePrefix(key: string): string {
+  const at = key.indexOf('@');
+  if (at > 0) {
+    const colon = key.indexOf(':', at + 1);
+    return colon > at ? key.slice(0, colon + 1) : key.slice(0, at + 1);
+  }
+  const colon = key.indexOf(':');
+  if (colon > 0) return key.slice(0, colon + 1);
+  return key.slice(0, key.lastIndexOf('/') + 1);
+}
+
 function summarizeCapabilityNamespaces(character: ProjectAgentPerformanceCapabilityCatalogProjection['characters'][number]): CapabilityNamespaceSummary[] {
   const namespaces = new Map<string, CapabilityNamespaceSummary>();
   for (const [kind, keys] of [['motionCount', character.motions], ['expressionCount', character.expressions]] as const) {
     for (const resource of keys) {
-      const key = resource.key;
-      const prefix = key.slice(0, key.lastIndexOf('/') + 1);
+      const prefix = capabilityNamespacePrefix(resource.key);
       const entry = namespaces.get(prefix) ?? { prefix, motionCount: 0, expressionCount: 0 };
       entry[kind] += 1;
       namespaces.set(prefix, entry);

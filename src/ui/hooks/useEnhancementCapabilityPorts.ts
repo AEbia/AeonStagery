@@ -85,6 +85,11 @@ export function useEnhancementCapabilityPorts(input: {
     () => templateCatalog?.getRevision() ?? 0,
     () => 0,
   );
+  const packageRevision = useSyncExternalStore(
+    listener => performancePackages?.subscribe(listener) ?? (() => {}),
+    () => performancePackages?.getRevision() ?? 0,
+    () => 0,
+  );
   const enabledTemplateKey = JSON.stringify(input.enabledTemplateIds ?? null);
   return useMemo(() => buildEnhancementCapabilityPorts({
     templatePackages: templateCatalog,
@@ -101,5 +106,5 @@ export function useEnhancementCapabilityPorts(input: {
         libraryRoots?.getRoots(),
       ]);
     },
-  }), [templateCatalog, templateRevision, enabledTemplateKey, performanceCatalog, resources, libraryRoots]);
+  }), [templateCatalog, templateRevision, packageRevision, enabledTemplateKey, performanceCatalog, resources, libraryRoots]);
 }

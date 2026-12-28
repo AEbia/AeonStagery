@@ -1,11 +1,17 @@
 import type { AgentPerformancePosition, AgentSearchCharacterCapabilitiesArgs } from '../../api/types/project-agent';
 import type { CurrentSceneDocument } from '../../api/types/semantic-scene';
+import {
+  deduplicatePackageCapabilities,
+  matchPackageOwnerForCharacter,
+  packageEntryCoversNativeKey,
+} from '../ai-authoring/ModelCapabilityPort';
 import type { PerformanceProfileProvider } from '../ai-authoring/performance';
 import type { Live2DPerformanceCatalog } from '../live2d/Live2DPerformanceCatalog';
 import { PerformanceSceneContext, type PerformanceSceneLocator } from '../live2d/PerformanceSceneContext';
 import {
   fingerprintPerformanceCapabilityCatalog,
   type ProjectAgentPerformanceCapabilityCatalogProjection,
+  type ProjectAgentPerformanceCapabilityKey,
   type ProjectAgentPerformanceCatalogResolver,
 } from '../project-agent/ProjectAgentPerformanceCatalog';
 
@@ -48,16 +54,91 @@ export function createProjectAgentPerformanceCatalogResolver(options: {
           sourceRevision: options.sourceRevision?.(),
         });
         const ownedModels = new Set(snapshot.reads.filter(read => read.model && models.includes(read.model)).flatMap(read => read.entries.map(entry => entry.identity.model)));
-        const resources = (kind: 'motion' | 'expression') => snapshot.entries
-          .filter(entry => entry.identity.kind === kind && (apply ? entry.status === 'selectable' : ownedModels.has(entry.identity.model)
-            && (!query?.models || query.models.includes(entry.identity.model))))
-          .flatMap(entry => {
-            const selection = apply ? options.catalog.resolveSelection(snapshot, { kind: 'modelEntry', identity: entry.identity }) : undefined;
-            if (apply && !selection?.ok) return [];
-            const description = entry.annotations.find(annotation => annotation.annotationId || annotation.characterId === character.id)?.description;
-            return [{ key: entry.identity.key, model: entry.identity.model, status: entry.status,
-              ...(selection?.ok ? { value: selection.value } : {}), ...(description ? { description } : {}) }];
-          }).concat((snapshot.packageEntries ?? []).filter(entry => entry.kind === kind && (apply ? snapshot.position.ok && entry.model === snapshot.position.value.model : models.includes(entry.model) && (!query?.models || query.models.includes(entry.model)))).map(entry => ({ key: entry.key, model: entry.model, status: 'selectable' as const, ...(apply ? { value: kind === 'motion' ? { kind: 'resource' as const, key: entry.key } : entry.key } : {}), ...(entry.description ? { description: entry.description } : {}) })));
+        const hasPackages = (snapshot.packageEntries ?? []).some(entry => entry.namespace !== '');
+        const resources = (kind: 'motion' | 'expression'): ProjectAgentPerformanceCapabilityKey[] => {
+          const applicablePackages = (snapshot.packageEntries ?? []).filter(entry =>
+            entry.kind === kind && (apply
+              ? snapshot.position.ok && entry.model === snapshot.position.value.model
+              : models.includes(entry.model) && (!query?.models || query.models.includes(entry.model))),
+          );
+          const dedupedPackages = deduplicatePackageCapabilities(applicablePackages.filter(entry => entry.namespace !== ''));
+          const nativeShortNames = applicablePackages.filter(entry => entry.namespace === '');
+
+          const orderedPackages = [...dedupedPackages].sort((left, right) =>
+            Number(Boolean(right.description?.trim())) - Number(Boolean(left.description?.trim())),
+          );
+          const packagesByModelSourceKey = new Map<string, typeof orderedPackages>();
+          for (const entry of orderedPackages) {
+            const id = JSON.stringify([entry.model, entry.sourceKey]);
+            const list = packagesByModelSourceKey.get(id) ?? [];
+            list.push(entry);
+            packagesByModelSourceKey.set(id, list);
+          }
+          const matchedOwnerByModel = new Map<string, string | undefined>();
+          const getMatchedOwner = (model: string): string | undefined => {
+            if (!matchedOwnerByModel.has(model)) {
+              const owners = [...new Set(
+                orderedPackages
+                  .filter(entry => entry.model === model)
+                  .map(entry => entry.owner)
+                  .filter((owner): owner is string => Boolean(owner)),
+              )];
+              matchedOwnerByModel.set(
+                model,
+                matchPackageOwnerForCharacter(model, owners, snapshot.modelOwners?.[model], character.name, character.id),
+              );
+            }
+            return matchedOwnerByModel.get(model);
+          };
+          const nativeShortByModelSourceKey = new Map<string, typeof nativeShortNames[number]>();
+          for (const entry of nativeShortNames) {
+            const id = JSON.stringify([entry.model, entry.sourceKey]);
+            if (!nativeShortByModelSourceKey.has(id)) nativeShortByModelSourceKey.set(id, entry);
+          }
+
+          const packageResults: ProjectAgentPerformanceCapabilityKey[] = orderedPackages.map(entry => ({
+            key: entry.key,
+            model: entry.model,
+            status: 'selectable' as const,
+            source: 'package' as const,
+            ...(entry.owner ? { owner: entry.owner } : {}),
+            ...(entry.packageName ? { packageName: entry.packageName } : {}),
+            ...(apply ? { value: kind === 'motion' ? { kind: 'resource' as const, key: entry.key } : entry.key } : {}),
+            ...(entry.description ? { description: entry.description } : {}),
+          }));
+          const seenModelKey = new Set(packageResults.map(entry => JSON.stringify([entry.model, entry.key])));
+
+          const nativeResults: ProjectAgentPerformanceCapabilityKey[] = snapshot.entries
+            .filter(entry => entry.identity.kind === kind && (apply ? entry.status === 'selectable' : ownedModels.has(entry.identity.model)
+              && (!query?.models || query.models.includes(entry.identity.model))))
+            .flatMap(entry => {
+              const selection = apply ? options.catalog.resolveSelection(snapshot, { kind: 'modelEntry', identity: entry.identity }) : undefined;
+              if (apply && !selection?.ok) return [];
+              const nativeDescription = entry.annotations.find(annotation => annotation.annotationId || annotation.characterId === character.id)?.description;
+              const lookupId = JSON.stringify([entry.identity.model, entry.identity.key]);
+              const matchedOwner = getMatchedOwner(entry.identity.model);
+              const coveringPackage = (packagesByModelSourceKey.get(lookupId) ?? [])
+                .find(pkg => packageEntryCoversNativeKey(pkg, entry.identity.key, matchedOwner));
+              if (coveringPackage && (Boolean(coveringPackage.description?.trim()) || !nativeDescription?.trim())) return [];
+              const shortNative = nativeShortByModelSourceKey.get(lookupId);
+              const key = entry.identity.key;
+              const description = nativeDescription ?? (entry.annotations.length === 0 ? shortNative?.description : undefined);
+              const dedupKey = JSON.stringify([entry.identity.model, key]);
+              if (seenModelKey.has(dedupKey)) return [];
+              seenModelKey.add(dedupKey);
+              const value = apply && selection?.ok ? selection.value : undefined;
+              return [{
+                key,
+                model: entry.identity.model,
+                status: entry.status,
+                ...(hasPackages ? { source: 'native' as const } : {}),
+                ...(value !== undefined ? { value } : {}),
+                ...(description ? { description } : {}),
+              }];
+            });
+
+          return [...packageResults, ...nativeResults];
+        };
         return {
           characterId: character.id, name: character.name, fieldLevelDegrade: apply ? snapshot.status === 'unconfigured' : !character.model,
           ...(snapshot.position.ok ? { position: { ...snapshot.position.value, model: snapshot.position.value.model ?? null } } : {}),

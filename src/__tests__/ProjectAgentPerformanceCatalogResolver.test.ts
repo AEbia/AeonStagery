@@ -140,4 +140,175 @@ describe('Agent shared performance catalog tools', () => {
     }
   });
 
+  it('deduplicates package and native entries, surfaces package provenance, and retains borrowable roles for Agent', async () => {
+    const document: CurrentSceneDocument = {
+      schemaVersion: SCENE_SCHEMA_VERSION,
+      sceneId: 'pkg-agent',
+      meta: { title: 'Pkg', characters: [{ id: 'a', name: 'Anon', model: 'base.model3.json' }] },
+      statements: [{ id: 'act', time: 0, type: 'characterPerformance', params: { target: 'a', motion: '' } }],
+    };
+    const modelJson = JSON.stringify({
+      Version: 3,
+      FileReferences: {
+        Moc: 'm.moc3',
+        Textures: [],
+        Motions: {
+          'mygo/anon/wave': [{ File: 'wave.motion3.json' }],
+          'native_extra': [{ File: 'extra.motion3.json' }],
+        },
+      },
+    });
+    const fakePackages = {
+      createReadSession: async () => ({
+        state: { schemaVersion: 1 as const, packages: [], modelOwners: { 'base.model3.json': 'mygo/anon' } },
+        manifests: [{ manifestSchemaVersion: 2 as const, template: { id: 'daily', name: '日常动作包', version: '1.0.0' }, performanceResources: { schemaVersion: 1 as const, entries: [] } }],
+        diagnostics: [],
+        models: new Map(),
+        projectRoot: '/project',
+      }),
+      listForModel: async (model: string) => [
+        { kind: 'motion' as const, key: 'daily@mygo/anon:wave', sourceKey: 'mygo/anon/wave', model, namespace: 'daily', packageName: '日常动作包', owner: 'mygo/anon', description: '挥手打招呼', runtimeFamily: 'cubism3-plus' as const, parameterIds: ['ParamAngleX'] },
+        { kind: 'motion' as const, key: 'wave', sourceKey: 'mygo/anon/wave', model, namespace: 'daily', packageName: '日常动作包', owner: 'mygo/anon', description: '挥手打招呼', runtimeFamily: 'cubism3-plus' as const, parameterIds: ['ParamAngleX'] },
+        { kind: 'motion' as const, key: 'daily@mygo/soyo:bow', sourceKey: 'mygo/soyo/bow', model, namespace: 'daily', packageName: '日常动作包', owner: 'mygo/soyo', description: '鞠躬致意', runtimeFamily: 'cubism3-plus' as const, parameterIds: ['ParamAngleX'] },
+      ],
+      resolve: async () => { throw new Error('unused'); },
+    };
+    const catalog = new Live2DPerformanceCatalog({ readFile: async path => ({ path, data: modelJson }) }, async ref => ref, undefined, fakePackages);
+    const resolver = createProjectAgentPerformanceCatalogResolver({ getSceneSnapshot: () => document, catalog, profileProvider: null });
+    const resolved = await resolver.resolve({ characterId: 'a', purpose: 'apply', position: { kind: 'statement', statementId: 'act' } });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    const motions = resolved.value.catalog.characters[0]!.motions;
+    // Duplicate qualified/unqualified package keys and raw native key covered by package are deduplicated,
+    // while other borrowable role (soyo:bow) and uncovered native_extra remain available.
+    expect(motions.map(entry => (typeof entry === 'string' ? entry : entry.key))).toEqual(['daily@mygo/anon:wave', 'daily@mygo/soyo:bow', 'native_extra']);
+    expect(motions[0]).toMatchObject({ source: 'package', owner: 'mygo/anon', packageName: '日常动作包', description: '挥手打招呼' });
+    expect(motions[1]).toMatchObject({ source: 'package', owner: 'mygo/soyo', packageName: '日常动作包', description: '鞠躬致意' });
+    expect(motions[2]).toMatchObject({ source: 'native' });
+  });
+
+  it('preserves unrelated characters bare native keys, canonical native prefixes, and character-matched annotations', async () => {
+    const document: CurrentSceneDocument = {
+      schemaVersion: SCENE_SCHEMA_VERSION,
+      sceneId: 'pkg-edge-cases',
+      meta: {
+        title: 'Edge',
+        characters: [
+          { id: 'villain', name: 'Villain', model: 'villain.model3.json' },
+          { id: 'anon', name: 'Anon', model: 'anon.model3.json' },
+        ],
+      },
+      statements: [
+        { id: 'act-villain', time: 0, type: 'characterPerformance', params: { target: 'villain', motion: '' } },
+        { id: 'act-anon', time: 1, type: 'characterPerformance', params: { target: 'anon', motion: '' } },
+      ],
+    };
+    const villainModelJson = JSON.stringify({
+      Version: 3,
+      FileReferences: { Moc: 'v.moc3', Textures: [], Motions: { Idle: [{ File: 'idle.motion3.json' }] } },
+    });
+    const anonModelJson = JSON.stringify({
+      Version: 3,
+      FileReferences: { Moc: 'a.moc3', Textures: [], Motions: { 'mygo/anon/native_idle': [{ File: 'idle.motion3.json' }] } },
+    });
+    const fakePackages = {
+      createReadSession: async () => ({
+        state: { schemaVersion: 1 as const, packages: [], modelOwners: { 'anon.model3.json': 'mygo/anon' } },
+        manifests: [{ manifestSchemaVersion: 2 as const, template: { id: 'daily', name: '日常动作包', version: '1.0.0' }, performanceResources: { schemaVersion: 1 as const, entries: [] } }],
+        diagnostics: [],
+        models: new Map(),
+        projectRoot: '/project',
+      }),
+      listForModel: async (model: string) => [
+        { kind: 'motion' as const, key: 'daily@Hero:Idle', sourceKey: 'Idle', model, namespace: 'daily', packageName: '日常动作包', owner: 'Hero', description: 'Hero idle', runtimeFamily: 'cubism3-plus' as const, parameterIds: ['ParamAngleX'] },
+      ],
+      resolve: async () => { throw new Error('unused'); },
+    };
+    const profileProvider = new StaticPerformanceProfileProvider({
+      sources: [{
+        priority: 1,
+        profile: {
+          schemaVersion: 1,
+          id: 'p',
+          name: 'P',
+          characters: [
+            { id: 'other', motions: [{ key: 'mygo/anon/native_idle', description: 'Other character note' }], expressions: [] },
+            { id: 'anon', motions: [{ key: 'mygo/anon/native_idle', description: 'Anon matched note' }], expressions: [] },
+          ],
+        },
+      }],
+    });
+    const catalog = new Live2DPerformanceCatalog(
+      { readFile: async file => ({ path: file, data: file.includes('villain') ? villainModelJson : anonModelJson }) },
+      async ref => ref,
+      undefined,
+      fakePackages,
+    );
+    const resolver = createProjectAgentPerformanceCatalogResolver({
+      getSceneSnapshot: () => document,
+      catalog,
+      profileProvider,
+    });
+    const ports: ProjectAgentReadPorts = {
+      overview: { getOverview: () => ({ projectId: 'p', name: 'P', assetRoots: {}, projectVersion: 1, scenes: [] }) },
+      files: { listFiles: () => [] }, text: { readText: () => ({ lines: [], binary: false }) },
+      textSearch: { searchText: () => [] }, resources: { searchResources: () => [] },
+      resourceInspect: { inspectResource: reference => ({ reference, exists: false, scope: 'project', bindable: false }) },
+      scene: { getSnapshot: () => ({ document, version: 1 }) }, validation: { validate: () => [] },
+    };
+    const tools = new ProjectAgentReadTools({ ports, taskState: new ProjectAgentTaskState() });
+    tools.setPerformanceCatalogResolver(resolver);
+
+    // 1. Cross-role bare sourceKey ('Idle' owned by Hero) must NOT delete Villain's own native 'Idle'.
+    const villainResolved = await resolver.resolve({ characterId: 'villain', purpose: 'apply', position: { kind: 'statement', statementId: 'act-villain' } });
+    expect(villainResolved.ok).toBe(true);
+    if (!villainResolved.ok) return;
+    const villainMotions = villainResolved.value.catalog.characters[0]!.motions;
+    expect(villainMotions.map(entry => (typeof entry === 'string' ? entry : entry.key))).toEqual(['daily@Hero:Idle', 'Idle']);
+
+    // 2. Bound model keeps canonical 'mygo/anon/native_idle' (preserving glob search and namespace summaries)
+    // and prefers the character-matched annotation over annotations[0] from the omitted native short alias.
+    const anonResolved = await resolver.resolve({ characterId: 'anon', purpose: 'apply', position: { kind: 'statement', statementId: 'act-anon' } });
+    expect(anonResolved.ok).toBe(true);
+    if (!anonResolved.ok) return;
+    const anonMotions = anonResolved.value.catalog.characters[0]!.motions;
+    expect(anonMotions.map(entry => (typeof entry === 'string' ? entry : entry.key))).toEqual(['daily@Hero:Idle', 'mygo/anon/native_idle']);
+    expect(anonMotions[1]).toMatchObject({ key: 'mygo/anon/native_idle', source: 'native', description: 'Anon matched note' });
+
+    const globSearch = await tools.searchCharacterCapabilities({ characterId: 'anon', purpose: 'browse', text: 'mygo/anon/*' });
+    expect(globSearch.ok).toBe(true);
+    if (globSearch.ok) {
+      expect(globSearch.data.entries).toEqual([
+        expect.objectContaining({ key: 'mygo/anon/native_idle', source: 'native', description: 'Anon matched note' }),
+      ]);
+    }
+    const anonMotionEntries = anonMotions.map(entry => (typeof entry === 'string' ? { key: entry } : entry));
+    const serialized = serializePerformanceCapabilityCatalogForAgent({
+      version: 2,
+      lookAtTargets: ['anon'],
+      reactionTargets: ['anon'],
+      diagnostics: [],
+      characters: [{
+        characterId: 'anon',
+        name: 'Anon',
+        fieldLevelDegrade: false,
+        motions: [
+          ...anonMotionEntries,
+          ...Array.from({ length: 800 }, (_, i) => ({ key: `mygo/anon/mtn_bulk_motion_${i}`, source: 'native' as const })),
+        ],
+        expressions: [],
+      }],
+    });
+    expect(JSON.parse(serialized)).toMatchObject({
+      truncated: true,
+      characters: [{
+        characterId: 'anon',
+        namespaces: expect.arrayContaining([
+          { prefix: 'daily@Hero:', motionCount: 1, expressionCount: 0 },
+          { prefix: 'mygo/anon/', motionCount: 801, expressionCount: 0 },
+        ]),
+      }],
+    });
+  });
+
 });
