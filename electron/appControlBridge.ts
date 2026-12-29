@@ -107,15 +107,35 @@ function sendError(response: http.ServerResponse, status: number, code: string, 
   sendJson(response, status, { ok: false, error: { code, message } });
 }
 
+async function drainUpTo(request: http.IncomingMessage, maxBytes: number): Promise<boolean> {
+  if (request.readableEnded) return true;
+  let drained = 0;
+  const chunks: AsyncIterable<Buffer> = request.iterator({ destroyOnReturn: false });
+  for await (const chunk of chunks) {
+    drained += chunk.length;
+    if (drained > maxBytes) return false;
+  }
+  return true;
+}
+
 async function readBody(request: http.IncomingMessage): Promise<string | null> {
-  if (Number(request.headers['content-length']) > MAX_BODY_BYTES) return null;
+  const declaredLength = Number(request.headers['content-length']);
+  if (declaredLength > MAX_BODY_BYTES) {
+    if (declaredLength <= MAX_BODY_BYTES * 2) {
+      await drainUpTo(request, MAX_BODY_BYTES * 2);
+    }
+    return null;
+  }
   const buffers: Buffer[] = [];
   let size = 0;
   // Keep the socket writable for a 413 even if the client streams a chunked body.
   const chunks: AsyncIterable<Buffer> = request.iterator({ destroyOnReturn: false });
   for await (const chunk of chunks) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) return null;
+    if (size > MAX_BODY_BYTES) {
+      await drainUpTo(request, MAX_BODY_BYTES);
+      return null;
+    }
     buffers.push(chunk);
   }
   return Buffer.concat(buffers, size).toString('utf8');
@@ -191,16 +211,18 @@ export class AppControlBridgeServer {
     expected: Buffer,
   ): Promise<void> {
     if (request.headers.origin !== undefined) {
+      response.setHeader('Connection', 'close');
       return sendError(response, 403, 'forbidden_origin', 'Origin headers are not allowed.');
     }
     const authorization = Buffer.from(request.headers.authorization ?? '');
     if (authorization.length !== expected.length || !timingSafeEqual(authorization, expected)) {
+      response.setHeader('Connection', 'close');
       return sendError(response, 401, 'unauthorized', 'A valid bearer token is required.');
     }
 
     const body = await readBody(request);
     if (body === null) {
-      response.setHeader('Connection', 'close');
+      if (!request.readableEnded) response.setHeader('Connection', 'close');
       return sendError(response, 413, 'payload_too_large', 'Request body exceeds 1 MiB.');
     }
     if (request.method !== 'POST') {
