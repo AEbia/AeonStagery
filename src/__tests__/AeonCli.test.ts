@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CLI_EXIT_CONFLICT,
   CLI_EXIT_FAILURE,
@@ -15,6 +15,7 @@ import { HeadlessProjectWorkspace, isHeadlessOpenError, NodeFileAccess } from '.
 import { modelPerformanceSourceId } from '../services/live2d/PerformancePackageAuthoring';
 import { Live2DPerformanceSourceReader } from '../services/live2d/Live2DPerformanceSourceReader';
 import { PerformancePackageService } from '../services/live2d/PerformancePackageService';
+import { sceneDocumentCodec } from '../services/semantic-scene';
 
 const createdTempDirs: string[] = [];
 
@@ -27,7 +28,14 @@ async function makeTempDir(prefix: string): Promise<string> {
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
+beforeEach(() => {
+  // Only tests that supply their own environment should load a profile.
+  vi.stubEnv('AEON_NO_DEFAULT_PROFILE', '1');
+  vi.stubEnv('AEON_CLI_PROFILE', undefined);
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (createdTempDirs.length > 0) {
     const dir = createdTempDirs.pop()!;
     await fs.rm(dir, { recursive: true, force: true });
@@ -35,6 +43,80 @@ afterEach(async () => {
 });
 
 describe('AeonCli args parser', () => {
+  it('discovers cli-profile.json and overrides the library root and individual mounts by source', async () => {
+    const userData = await makeTempDir('aeon-cli-profile-');
+    const profileRoot = path.join(userData, 'profile');
+    const envRoot = path.join(userData, 'env');
+    const flagRoot = path.join(userData, 'flag');
+    const externalMounts = ['base', 'music', 'art'].map((id) => ({ id, path: path.join(profileRoot, id) }));
+    await fs.writeFile(path.join(userData, 'cli-profile.json'), JSON.stringify({
+      version: 1, libraryRoot: profileRoot, externalMounts,
+    }));
+
+    const env = { AEON_USER_DATA: userData };
+    expect(parseCliArgs(['catalog'], env)).toMatchObject({
+      ok: true, invocation: { libraryRoot: profileRoot, mounts: externalMounts },
+    });
+
+    const overrides = {
+      ...env,
+      AEON_LIBRARY_ROOT: envRoot,
+      AEON_CLI_MOUNTS: `music=${path.join(envRoot, 'music')};art=${path.join(envRoot, 'art')}`,
+    };
+    expect(parseCliArgs(['catalog'], overrides)).toMatchObject({
+      ok: true, invocation: { libraryRoot: envRoot },
+    });
+    const parsed = parseCliArgs(['catalog', '--library-root', flagRoot, '--mount', `art=${flagRoot}`], overrides);
+    expect(parsed).toMatchObject({
+      ok: true,
+      invocation: {
+        libraryRoot: flagRoot,
+        mounts: [
+          { id: 'base', path: path.join(profileRoot, 'base') },
+          { id: 'music', path: path.join(envRoot, 'music') },
+          { id: 'art', path: flagRoot },
+        ],
+      },
+    });
+  });
+
+  it('uses only an initialized userData directory and tolerates missing or corrupt profiles', async () => {
+    const userData = await makeTempDir('aeon-cli-user-data-');
+    const env = { AEON_E2E_USER_DATA: userData };
+    const empty = parseCliArgs(['catalog'], {});
+    expect(empty).toMatchObject({ ok: true, invocation: { mounts: [] } });
+    if (empty.ok) expect(empty.invocation.libraryRoot).toBeUndefined();
+    expect(parseCliArgs(['catalog'], env)).toEqual(empty);
+
+    const filename = path.join(userData, 'cli-profile.json');
+    await fs.writeFile(filename, '{broken');
+    expect(parseCliArgs(['catalog'], env)).toMatchObject({
+      ok: true, invocation: { libraryRoot: userData, mounts: [] },
+    });
+    await fs.unlink(filename);
+    await fs.mkdir(path.join(userData, 'templates'));
+    expect(parseCliArgs(['catalog'], env)).toMatchObject({
+      ok: true, invocation: { libraryRoot: userData, mounts: [] },
+    });
+  });
+
+  it('can disable automatic discovery while still using an explicitly selected profile', async () => {
+    const userData = await makeTempDir('aeon-cli-custom-profile-');
+    const custom = path.join(userData, 'custom.json');
+    const libraryRoot = path.join(userData, 'shared');
+    await fs.writeFile(path.join(userData, 'cli-profile.json'), JSON.stringify({
+      version: 1, externalMounts: [{ id: 'local', path: userData }],
+    }));
+    await fs.writeFile(custom, JSON.stringify({ version: 1, libraryRoot }));
+    const env = { AEON_USER_DATA: userData, AEON_NO_DEFAULT_PROFILE: '1' };
+    const disabled = parseCliArgs(['catalog'], env);
+    expect(disabled).toMatchObject({ ok: true, invocation: { mounts: [] } });
+    if (disabled.ok) expect(disabled.invocation.libraryRoot).toBeUndefined();
+    expect(parseCliArgs(['catalog'], { ...env, AEON_CLI_PROFILE: custom })).toMatchObject({
+      ok: true, invocation: { libraryRoot, mounts: [] },
+    });
+  });
+
   it('parses flat domain commands, env defaults, and repeatable mounts', () => {
     const parsed = parseCliArgs(
       ['catalog', '--mount', 'extra=/tmp/extra', '--kind', 'background', '--dry-run', '--compact'],
@@ -80,7 +162,7 @@ describe('AeonCli args parser', () => {
   });
 });
 
-describe('AeonCli 6-command domain surface', () => {
+describe('AeonCli command surface', () => {
   it('exposes schema and command reference without requiring a project', async () => {
     const res = await runAeonCli(['schema', '--family', 'dialogue']);
     expect(res.outcome.exitCode).toBe(CLI_EXIT_OK);
@@ -88,7 +170,9 @@ describe('AeonCli 6-command domain surface', () => {
     if (res.outcome.envelope.ok) {
       const data = res.outcome.envelope.data as {
         commands: Array<{ name: string }>;
+        appSubcommands: Array<{ name: string }>;
         families: Array<{ family: string }>;
+        minimalSceneTemplate: unknown;
         transactionSchema: unknown;
         authoringReference: string;
       };
@@ -99,15 +183,40 @@ describe('AeonCli 6-command domain surface', () => {
         'apply',
         'catalog',
         'schema',
+        'app',
+      ]);
+      expect(data.appSubcommands.map((c) => c.name)).toEqual([
+        'status', 'open', 'reload', 'snapshot', 'render', 'cancel', 'quit',
       ]);
       expect(data.families).toHaveLength(1);
       expect(data.families[0]!.family).toBe('dialogue');
+      const scene = sceneDocumentCodec.parseAndValidate(data.minimalSceneTemplate);
+      expect(data.minimalSceneTemplate).toEqual(scene);
+      expect(scene).toMatchObject({
+        schemaVersion: 5,
+        sceneId: expect.stringMatching(/\S/),
+        meta: { title: 'Untitled Scene' },
+        statements: [],
+      });
       expect(data.transactionSchema).toBeDefined();
       expect(data.authoringReference).toContain('dialogue');
     }
 
     const badFamily = await runAeonCli(['schema', '--family', 'notARealFamily']);
     expect(badFamily.outcome.exitCode).toBe(CLI_EXIT_USAGE);
+  });
+
+  it.each([
+    ['repeated flags', ['--template', 'demo.base', '--templates', 'demo.art', '--template', 'demo.audio']],
+    ['JSON payload', ['--payload', JSON.stringify({ template: 'demo.base', templates: ['demo.art', 'demo.audio'] })]],
+  ] as const)('persists enabled template IDs in selection order from %s', async (_, args) => {
+    const projectDir = await makeTempDir('aeon-cli-templates-');
+    const { outcome } = await runAeonCli(['init', '--project', projectDir, ...args], { env: {} });
+    expect(outcome.exitCode, JSON.stringify(outcome.envelope)).toBe(CLI_EXIT_OK);
+    const project: unknown = JSON.parse(await fs.readFile(path.join(projectDir, 'project.json'), 'utf8'));
+    expect(project).toMatchObject({
+      templates: { enabledTemplateIds: ['demo.base', 'demo.art', 'demo.audio'] },
+    });
   });
 
   it('runs init, apply (--dry-run, revision lock, ADR-0031 round-trip), validate, and compile', async () => {

@@ -15,13 +15,27 @@ export {
   type CliSuccessEnvelope,
 } from './CliProtocol';
 export {
+  APP_SUBCOMMANDS,
   CLI_COMMANDS,
   kebabToCamel,
   parseCliArgs,
   parseEnvMounts,
   parseMountSpec,
+  type AppSubcommand,
   type CliCommandName,
   type CliParseResult,
   type ParsedCliInvocation,
 } from './CliArgsParser';
 export { runAeonCli, type CliRunOptions } from './CliCommands';
+export { CLI_PROFILE_FILENAME, resolveAeonUserDataDir, type CliProfileData } from './CliProfileDiscovery';
+export {
+  AppControlLaunchError,
+  discoverAppControlConnection,
+  launchManagedApp,
+  sendAppControlQuit,
+  sendAppControlRequest,
+  type AppControlConnection,
+  type AppControlDiscoveryResult,
+  type AppControlOptions,
+  type ManagedApp,
+} from './AppControlClient';

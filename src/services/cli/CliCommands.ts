@@ -9,10 +9,14 @@ import {
 } from '../headless/HeadlessProjectWorkspace';
 import { buildAgentWriteToolSchemas } from '../project-agent/ProjectAgentWriteSchemas';
 import { PROJECT_AGENT_STATEMENT_AUTHORING_REFERENCE } from '../project-agent/StatementAuthoringReference';
-import { sceneStatementDefinitionRegistry } from '../semantic-scene';
+import { sceneDocumentCodec, sceneStatementDefinitionRegistry } from '../semantic-scene';
+import { createTemplateInitializedScene } from '../template-package';
+import { appOptions, runApp } from './CliAppCommand';
 import {
+  APP_SUBCOMMANDS,
   CLI_COMMANDS,
   parseCliArgs,
+  type AppSubcommand,
   type CliCommandName,
   type ParsedCliInvocation,
 } from './CliArgsParser';
@@ -31,16 +35,27 @@ export interface CliRunOptions {
 }
 
 const COMMAND_SUMMARIES: Readonly<Record<CliCommandName, string>> = {
-  init: 'Create a project, register a new v5 scene (--scene), or update canvas format (--width/--height/--fps).',
+  init: 'Create a project with optional templates (repeat --template <id> or --templates <id>), register a new v5 scene (--scene), or update canvas format (--width/--height/--fps).',
   validate: 'Run full schema, semantic, compiler, disk-resource, and Live2D performance validation (--strict exits 1 on errors).',
   compile: 'Compile the scene to runtime timeline actions and return duration, counts, and optional --include-actions.',
   apply: 'Apply one or more semantic authoring operations atomically via --input <file|-> or --payload (supports --dry-run and --expected-revision).',
   catalog: 'Query @mount/template resources, inspect a --reference, or query --character Live2D motion/expression capabilities.',
-  schema: 'Print statement families, transaction operation JSON schema, and concise authoring reference (optional --family).',
+  schema: 'Print a minimal v5 scene, statement families, transaction operation JSON schema, and concise authoring reference (optional --family).',
+  app: 'Control the Electron editor through its local bridge. See appSubcommands for actions and options.',
+};
+
+const APP_SUMMARIES: Readonly<Record<AppSubcommand, string>> = {
+  status: 'Report readiness, active operation, project and scene.',
+  open: 'Open --project <dir> (or AEON_PROJECT_DIR) with an optional --scene <rel>.',
+  reload: 'Reload the project scene or select --scene <rel>.',
+  snapshot: 'Capture --at <seconds,...> (repeatable) or a JSON times array. --out <path> selects a file for one .png frame, otherwise a directory. Explicit --output-path or --output-dir also work. Options include --width, --height, --scale, --no-subtitles and --include-subtitles <true|false>.',
+  render: 'Export to --out or --output-path with optional --format mp4|mov, --codec, --fps, --width, --height, --start/--range-start, --end/--range-end, --no-audio/--include-audio, --no-subtitles/--include-subtitles, --subtitle-only, --subtitle-chroma, --bitrate/--bitrate-mbps or --crf, --speed and --encoder.',
+  cancel: 'Cancel the active operation.',
+  quit: 'Ask the editor to quit.',
 };
 
 const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<CliCommandName, ReadonlySet<string>>> = {
-  init: new Set(['name', 'title', 'sceneId', 'width', 'height', 'fps', 'overwrite', 'noRegister']),
+  init: new Set(['name', 'title', 'sceneId', 'width', 'height', 'fps', 'overwrite', 'noRegister', 'template', 'templates']),
   validate: new Set(['strict']),
   compile: new Set(['includeActions']),
   apply: new Set([]),
@@ -65,6 +80,7 @@ const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<CliCommandName, ReadonlySet<stri
     'pathPrefix',
   ]),
   schema: new Set(['family']),
+  app: new Set(['controlFile', 'controlUrl', 'controlToken', 'launch', 'headless', 'keepAlive', 'timeoutMs']),
 };
 
 type ParsedValue<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
@@ -137,7 +153,7 @@ function parseOptionalRecord(
 function validateCommandFlags(invocation: ParsedCliInvocation): string | null {
   const allowed = ALLOWED_FLAGS_BY_COMMAND[invocation.command];
   for (const key of Object.keys(invocation.flags)) {
-    if (!allowed.has(key)) {
+    if (!allowed.has(key) && !appOptions(invocation.subcommand).has(key)) {
       const cliName = key.replace(/([A-Z])/g, '-$1').toLowerCase();
       return `Unknown option "--${cliName}" for command "${invocation.command}"`;
     }
@@ -288,7 +304,9 @@ async function loadPayload(
   }
 
   if (invocation.command !== 'apply') {
-    const allowed = ALLOWED_FLAGS_BY_COMMAND[invocation.command];
+    const allowed = invocation.command === 'app'
+      ? appOptions(invocation.subcommand)
+      : ALLOWED_FLAGS_BY_COMMAND[invocation.command];
     for (const key of Object.keys(baseObject)) {
       if (!allowed.has(key)) {
         return { ok: false, error: `Unknown payload key "${key}" for command "${invocation.command}"` };
@@ -362,6 +380,16 @@ async function runInit(
   const noRegisterParsed = parseOptionalBoolean('no-register', payload.noRegister);
   if (!noRegisterParsed.ok) {
     return makeCliError('init', { code: 'invalid_arguments', message: noRegisterParsed.error }, CLI_EXIT_USAGE, startedAt);
+  }
+  let enabledTemplateIds: string[] | undefined;
+  for (const key of ['template', 'templates']) {
+    const parsed = parseOptionalStringArray(key, payload[key]);
+    if (!parsed.ok) {
+      return makeCliError('init', { code: 'invalid_arguments', message: parsed.error }, CLI_EXIT_USAGE, startedAt);
+    }
+    if (parsed.value) {
+      enabledTemplateIds = [...(enabledTemplateIds ?? []), ...parsed.value];
+    }
   }
 
   const width = widthParsed.value;
@@ -474,6 +502,7 @@ async function runInit(
     projectDir,
     ...(asString(payload.name) ? { name: asString(payload.name) } : {}),
     ...(videoFormat ? { videoFormat } : {}),
+    ...(enabledTemplateIds ? { templates: { enabledTemplateIds } } : {}),
     externalMounts: invocation.mounts,
     ...(invocation.libraryRoot ? { libraryRoot: invocation.libraryRoot } : {}),
   });
@@ -730,17 +759,27 @@ function runSchema(
     'schema',
     {
       commands: CLI_COMMANDS.map((name) => ({ name, summary: COMMAND_SUMMARIES[name] })),
+      appSubcommands: APP_SUBCOMMANDS.map((name) => ({ name, summary: APP_SUMMARIES[name] })),
+      appFlags: {
+        '--control-url <url> --control-token <token>': 'Use a local HTTP bridge directly (AEON_CONTROL_URL and AEON_CONTROL_TOKEN).',
+        '--control-file <path>': 'Read the bridge file (AEON_CONTROL_BRIDGE_FILE or <userData>/control-bridge.json).',
+        '--launch': 'Start Electron if the editor is absent. For snapshot and render, open the supplied project and scene first on a new instance.',
+        '--headless': 'Launch without a visible editor if the editor is absent.',
+        '--keep-alive': 'Leave a newly launched editor running after this command.',
+        '--timeout-ms <ms>': 'Set the startup and per-request timeout in milliseconds.',
+      },
       globalFlags: {
         '--project <dir>': 'Project directory (fallback: AEON_PROJECT_DIR)',
         '--scene <rel>': 'Project-relative scene JSON path (default: project defaultSceneId or first scene; fallback: AEON_SCENE_REL_PATH)',
-        '--mount <id=path>': 'External library mount for @mount/<id>/... (repeatable; fallback: AEON_CLI_MOUNTS)',
-        '--library-root <dir>': 'Shared user-library root (<userData>) containing templates/ for cross-project performance packages (fallback: AEON_LIBRARY_ROOT)',
+        '--mount <id=path>': 'Repeat to mount libraries at @mount/<id>/... Each ID overrides AEON_CLI_MOUNTS and then the profile (AEON_CLI_PROFILE or <userData>/cli-profile.json).',
+        '--library-root <dir>': 'Shared library containing templates/. Defaults to AEON_LIBRARY_ROOT, then profile.libraryRoot, then <userData>. Set AEON_NO_DEFAULT_PROFILE=1 to disable automatic discovery.',
         '--input <file|->': 'Read JSON payload from file or stdin ("-")',
         '--payload <json>': 'Inline JSON payload',
         '--dry-run': 'Validate apply without writing to disk',
         '--expected-revision <rev>': 'Optimistic concurrency guard for apply',
         '--compact': 'Emit single-line JSON',
       },
+      minimalSceneTemplate: sceneDocumentCodec.parseAndValidate(createTemplateInitializedScene('Untitled Scene')),
       families: matched.map((def) => ({
         family: def.family,
         minimumSceneSchemaVersion: def.minimumSceneSchemaVersion ?? 4,
@@ -825,6 +864,9 @@ export async function runAeonCli(
         break;
       case 'schema':
         outcome = runSchema(loaded.merged, startedAt);
+        break;
+      case 'app':
+        outcome = await runApp(invocation, loaded.merged, options.env ?? process.env, startedAt);
         break;
     }
     return { outcome, compact: invocation.compact };

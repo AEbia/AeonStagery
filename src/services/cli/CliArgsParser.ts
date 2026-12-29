@@ -1,6 +1,8 @@
 import * as path from 'node:path';
+import { APP_CONTROL_ACTIONS } from '../../api/types/app-control';
 import type { ExternalLibraryMount } from '../../api/types/project';
 import { MOUNT_ID_PATTERN } from '../../api/types/project';
+import { discoverCliProfile } from './CliProfileDiscovery';
 
 export const CLI_COMMANDS = [
   'init',
@@ -9,12 +11,16 @@ export const CLI_COMMANDS = [
   'apply',
   'catalog',
   'schema',
+  'app',
 ] as const;
 
 export type CliCommandName = (typeof CLI_COMMANDS)[number];
+export const APP_SUBCOMMANDS = [...APP_CONTROL_ACTIONS, 'quit'] as const;
+export type AppSubcommand = (typeof APP_SUBCOMMANDS)[number];
 
 export interface ParsedCliInvocation {
   readonly command: CliCommandName;
+  readonly subcommand?: AppSubcommand;
   readonly projectDir?: string;
   readonly sceneRelPath?: string;
   readonly sceneRelPathExplicit: boolean;
@@ -61,7 +67,10 @@ const COMMAND_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   'strict',
 ]);
 
-const REPEATABLE_FLAGS: ReadonlySet<string> = new Set(['model', 'models']);
+const APP_BOOLEAN_FLAGS = new Set([
+  'launch', 'headless', 'keep-alive', 'no-audio', 'no-subtitles', 'subtitle-only', 'subtitle-chroma',
+]);
+const REPEATABLE_FLAGS: ReadonlySet<string> = new Set(['model', 'models', 'template', 'templates', 'at']);
 
 export function kebabToCamel(value: string): string {
   return value.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
@@ -154,17 +163,24 @@ export function parseCliArgs(
     };
   }
   const command = rawCommand as CliCommandName;
+  const subcommand = command === 'app' ? APP_SUBCOMMANDS.find(name => name === argv[1]) : undefined;
+  if (command === 'app' && !subcommand && argv[1] !== '--help' && argv[1] !== '-h') {
+    return { ok: false, error: `Expected an app subcommand: ${APP_SUBCOMMANDS.join(', ')}` };
+  }
 
   const envMounts = parseEnvMounts(env.AEON_CLI_MOUNTS);
   if (!envMounts.ok) return envMounts;
-  const mountsById = new Map<string, ExternalLibraryMount>(
-    envMounts.mounts.map((mount) => [mount.id, mount] as const),
-  );
+  const profile = discoverCliProfile(env);
+  const mountsById = new Map<string, ExternalLibraryMount>();
+  for (const mount of [...profile.externalMounts, ...envMounts.mounts]) {
+    mountsById.set(mount.id, mount);
+  }
 
   let projectDir = env.AEON_PROJECT_DIR?.trim() || undefined;
   let sceneRelPath = env.AEON_SCENE_REL_PATH?.trim() || undefined;
   let sceneRelPathExplicit = false;
-  let libraryRoot = env.AEON_LIBRARY_ROOT?.trim() ? path.resolve(env.AEON_LIBRARY_ROOT.trim()) : undefined;
+  const envLibraryRoot = env.AEON_LIBRARY_ROOT?.trim();
+  let libraryRoot = envLibraryRoot ? path.resolve(envLibraryRoot) : profile.libraryRoot;
   let inputSource: string | undefined;
   let inlinePayload: string | undefined;
   let dryRun = false;
@@ -173,7 +189,7 @@ export function parseCliArgs(
   let help = false;
   const flags: Record<string, string | boolean | string[]> = {};
 
-  let cursor = 1;
+  let cursor = subcommand ? 2 : 1;
   while (cursor < argv.length) {
     const raw = argv[cursor]!;
     cursor += 1;
@@ -236,8 +252,14 @@ export function parseCliArgs(
       continue;
     }
 
-    const camelName = kebabToCamel(name);
-    if (COMMAND_BOOLEAN_FLAGS.has(name)) {
+    // Template order determines package priority, including when the aliases are interleaved.
+    const camelName = command === 'init' && name === 'templates' ? 'template' : kebabToCamel(name);
+    if (subcommand === 'render' && (name === 'include-audio' || name === 'include-subtitles')
+      && inlineValue === undefined && (argv[cursor] === undefined || argv[cursor]?.startsWith('-'))) {
+      flags[camelName] = true;
+      continue;
+    }
+    if (COMMAND_BOOLEAN_FLAGS.has(name) || (command === 'app' && APP_BOOLEAN_FLAGS.has(name))) {
       if (inlineValue !== undefined) {
         if (inlineValue === 'true') flags[camelName] = true;
         else if (inlineValue === 'false') flags[camelName] = false;
@@ -276,6 +298,7 @@ export function parseCliArgs(
     ok: true,
     invocation: {
       command,
+      ...(subcommand ? { subcommand } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
       ...(sceneRelPath !== undefined ? { sceneRelPath } : {}),
       sceneRelPathExplicit,

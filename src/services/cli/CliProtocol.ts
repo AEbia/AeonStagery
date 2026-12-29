@@ -90,7 +90,8 @@ export function exitCodeForErrorCode(code: string): CliExitCode {
     return CLI_EXIT_USAGE;
   }
   if (
-    code === 'revision_conflict'
+    code === 'busy'
+    || code === 'revision_conflict'
     || code === 'version_conflict'
     || code === 'scene_already_exists'
     || code === 'project_already_exists'
