@@ -1,5 +1,7 @@
 import type { CrashReport, CrashRecordResult, CrashEnvironmentInfo } from './crash';
 import type { OpenDialogOptions, SaveDialogOptions } from 'electron';
+import type { AppControlIpcRequest, AppControlIpcResponse } from './app-control';
+import type { ExternalLibraryMount } from './project';
 import type { LayerName, Vec2 } from './common';
 import type { UpdateSource, UpdateStatus } from './updater';
 import type {
@@ -155,6 +157,12 @@ export interface AeonStageryElectronAPI {
     showOpenDialog?(options: OpenDialogOptions): Promise<{ canceled: boolean; filePaths?: string[] }>;
     restart(): Promise<{ success: boolean }>;
     openExternal?(url: string): Promise<{ success: boolean }>;
+  };
+  appControl: {
+    onRequest(callback: (request: AppControlIpcRequest) => void): () => void;
+    sendResponse(response: AppControlIpcResponse): void;
+    notifyReady(): void;
+    syncCliProfile(mounts: readonly ExternalLibraryMount[]): Promise<{ success: boolean; error?: string }>;
   };
   crash?: {
     record(report: CrashReport): Promise<CrashRecordResult | { success: false; error: string }>;

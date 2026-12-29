@@ -8,6 +8,7 @@ import * as path from 'path';
 import type { IpcWindowContext } from './windows';
 export interface RendererLifecycle {
   isDev: boolean;
+  isHeadless: boolean;
   loadFromDist: boolean;
   loadRenderer(window: BrowserWindow): Promise<void>;
 }

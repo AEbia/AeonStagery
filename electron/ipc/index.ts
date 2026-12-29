@@ -6,6 +6,7 @@ import { registerAiConversationHandlers } from './aiConversation';
 import { createAiDebugLogBroadcaster } from './aiDebug';
 import { registerAiProseHandlers } from './aiProse';
 import { registerAppHandlers, registerExternalUrlHandler, type RendererLifecycle } from './app';
+import { registerAppControlHandlers } from './appControl';
 import { registerBetaStateHandlers } from './betaState';
 import { registerCollaborationHandlers } from './collaboration';
 import { registerCrashHandlers } from './crash';
@@ -29,6 +30,7 @@ export function registerIpcHandlers(windows: IpcWindowContext, renderer: Rendere
   registerDialogHandlers(windows);
   registerTemplateHandlers(windows);
   registerAppHandlers(windows, renderer);
+  const appControl = registerAppControlHandlers(windows, renderer.isHeadless);
   registerBetaStateHandlers(windows);
   registerCrashHandlers();
   registerWorkspaceToolsHandlers(windows);
@@ -40,6 +42,7 @@ export function registerIpcHandlers(windows: IpcWindowContext, renderer: Rendere
 
   return {
     aiConversation,
+    appControl,
     projectAgent,
     onReady() {
       setAiConversationLogSink(({ tag, payload }) => broadcastAiLlmDebugLog(tag, payload));
@@ -49,11 +52,13 @@ export function registerIpcHandlers(windows: IpcWindowContext, renderer: Rendere
       registerFFmpegHandlers();
       registerGptSovitsHandlers();
       registerVoiceAuthoringHandlers();
+      return appControl.onReady();
     },
     beforeQuit() {
       stopGptSovitsProcess('Stopping GPT-SoVITS API before app quit.');
       clearAllVoiceSessionsSync();
       void collaboration.stop();
+      return appControl.beforeQuit();
     },
   };
 }

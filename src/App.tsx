@@ -60,6 +60,7 @@ import { useAppDialogs } from './ui/hooks/useAppDialogs';
 import { useAppInitialization } from './ui/hooks/useAppInitialization';
 import { useAppLayout } from './ui/hooks/useAppLayout';
 import { useAppProjectWorkspace } from './ui/hooks/useAppProjectWorkspace';
+import { useAppControlBridge } from './ui/hooks/useAppControlBridge';
 import { useAppProjectClose } from './ui/hooks/useAppProjectClose';
 import { useAppShortcuts } from './ui/hooks/useAppShortcuts';
 import { useWorkspaceToolsBridge } from './ui/hooks/useWorkspaceToolsBridge';
@@ -138,6 +139,7 @@ function AppContent({ contextValue, sessionBindings }: {
     handleCloseSettings, handleRestartApp,
   } = useAppDialogs();
   const project = useAppProjectWorkspace(contextValue, hasLoadedScene);
+  useAppControlBridge(contextValue, initialized, settings.externalLibraryMounts);
   const { setIsCollaborationJoinHomeLocked } = project;
   const {
     currentProject, templatePackages, isCollaborationJoinHomeLocked,

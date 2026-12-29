@@ -39,6 +39,12 @@ function createCapability(): ElectronCapability {
       getDefaultProjectsPath: vi.fn(async () => 'D:/projects'),
       restart: vi.fn(async () => ({ success: true })),
     },
+    appControl: {
+      onRequest: vi.fn(() => vi.fn()),
+      sendResponse: vi.fn(),
+      notifyReady: vi.fn(),
+      syncCliProfile: vi.fn(async () => ({ success: true })),
+    },
     aiProse: {
       complete: vi.fn(async () => ({ content: '{}' })),
       probeCapabilities: vi.fn(async () => ({ jsonOutputSupported: true })),

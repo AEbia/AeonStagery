@@ -6,6 +6,8 @@ import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ProjectAgentSupplementRequest } from '../api/types/project-agent-ipc';
 import type { AiConversationResponse } from '../api/types/ai-conversation';
+import type { AppControlAction, AppControlBridgeInfo, AppControlIpcRequest } from '../api/types/app-control';
+import { discoverCliProfile } from '../services/cli/CliProfileDiscovery';
 import type { IpcWindowContext } from '../../electron/ipc/windows';
 
 const electron = vi.hoisted(() => ({
@@ -93,6 +95,7 @@ const response: AiConversationResponse = {
   message: { role: 'assistant', content: [{ type: 'text', text: 'done' }], toolCalls: [] },
 };
 const endpoint = 'https://ai.example.test/v1';
+const loopbackFetch = globalThis.fetch;
 function conversationRequest(requestId: string, targetEndpoint = endpoint) {
   return {
     requestId,
@@ -129,32 +132,36 @@ beforeEach(async () => {
     createAgentWindow: vi.fn(() => agent.window),
   };
   loadRenderer = vi.fn(async (_window: BrowserWindow) => {});
-  ipc = registerIpcHandlers(windows, { isDev: true, loadFromDist: false, loadRenderer });
+  ipc = registerIpcHandlers(windows, { isDev: true, isHeadless: true, loadFromDist: false, loadRenderer });
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ id: 'model', context_length: 8192 }] })));
 });
 
 afterEach(async () => {
+  await ipc.appControl.beforeQuit();
   aiProvider.setAiConversationLogSink(undefined);
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await rm(electron.userData, { recursive: true, force: true });
 });
 
 describe('Electron IPC domain composition', () => {
-  it('registers every domain once and waits for readiness before native integrations', () => {
+  it('registers every domain once and waits for readiness before native integrations', async () => {
     const channels = [...electron.handlers.keys(), ...electron.listeners.keys()];
     const counts = Object.fromEntries([
       ['aiProse', 8], ['aiConversation', 2], ['fs', 14], ['dialog', 2], ['templates', 4],
-      ['app', 5], ['betaState', 2], ['crash', 4], ['workspaceTools', 8], ['projectAgent', 30],
+      ['app', 5], ['appControl', 3], ['betaState', 2], ['crash', 4], ['workspaceTools', 8], ['projectAgent', 30],
       ['collaborationServer', 5], ['path', 7], ['updater', 4], ['export', 1],
     ]);
-    expect(channels).toHaveLength(96);
+    expect(channels).toHaveLength(99);
     expect(channels).toContain('fs:openFolder');
     for (const [domain, count] of Object.entries(counts)) {
       expect(channels.filter(channel => channel.startsWith(`${domain}:`))).toHaveLength(count);
     }
     expect(electron.protocols.size).toBe(0);
-    ipc.onReady();
+    vi.stubEnv('AEON_DISABLE_CONTROL_BRIDGE', '1');
+    await ipc.onReady();
+    await expect(readFile(join(electron.userData, 'control-bridge.json'))).rejects.toMatchObject({ code: 'ENOENT' });
     for (const channel of [
       'runtime:getLive2DAvailability', 'runtime:getLive2DStatus', 'runtime:refreshLive2DStatus',
       'runtime:openLive2DDirectory', 'app:openExternal', 'ffmpeg:convert',
@@ -163,6 +170,76 @@ describe('Electron IPC domain composition', () => {
       expect(electron.handlers.has(channel), channel).toBe(true);
     }
     expect([...electron.protocols.keys()].sort()).toEqual(['aeon-runtime', 'asset']);
+  });
+
+  it('accepts CLI profile updates only from the editor main frame', async () => {
+    const mounts = [{ id: 'art', path: join(electron.userData, 'art') }];
+    const sync = (event: IpcMainInvokeEvent) => invoke('appControl:syncCliProfile', event, mounts);
+    expect(await sync(eventFor(agent.window))).toMatchObject({ success: false });
+    expect(await sync(eventFor(editor.window, tools.window.webContents.mainFrame))).toMatchObject({ success: false });
+    expect(await sync(eventFor(editor.window))).toEqual({ success: true });
+    const invalid = [{ id: '../invalid', path: 'art' }];
+    expect(await invoke('appControl:syncCliProfile', eventFor(editor.window), invalid)).toMatchObject({ success: false });
+    expect(discoverCliProfile({ AEON_USER_DATA: electron.userData })).toEqual({
+      libraryRoot: electron.userData, externalMounts: mounts,
+    });
+  });
+
+  it('routes concurrent HTTP requests to the ready editor and fails pending work on renderer loss', async () => {
+    const filename = join(electron.userData, 'custom-control.json');
+    vi.stubEnv('AEON_DISABLE_CONTROL_BRIDGE', undefined);
+    vi.stubEnv('AEON_CONTROL_BRIDGE_FILE', `  ${filename}  `);
+    vi.stubEnv('AEON_CONTROL_PORT', undefined);
+    await ipc.onReady();
+    const info: AppControlBridgeInfo = JSON.parse(await readFile(filename, 'utf8'));
+    const control = async (action: AppControlAction, payload?: unknown) => {
+      const response = await loopbackFetch(`http://${info.host}:${info.port}/v1/control`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${info.token}` },
+        body: JSON.stringify({ action, payload }),
+      });
+      const body: unknown = await response.json();
+      return body;
+    };
+    const requests = new Map<string, AppControlIpcRequest>();
+    editor.webContents.send.mockImplementation((channel: string, request: AppControlIpcRequest) => {
+      if (channel === 'appControl:request') requests.set(request.action, request);
+    });
+    publish('appControl:rendererReady', eventFor(tools.window), undefined);
+    const unavailable = await control('status');
+    expect(unavailable).toMatchObject({
+      ok: true, action: 'status', data: { ready: false, busy: false, headless: true, loadedCharacterIds: [] },
+    });
+    expect(await control('open')).toMatchObject({ ok: false, error: { code: 'renderer_not_ready' } });
+    expect(requests.size).toBe(0);
+
+    const editorEvent = eventFor(editor.window);
+    publish('appControl:rendererReady', editorEvent, undefined);
+    const status = control('status');
+    await vi.waitFor(() => expect(requests.has('status')).toBe(true));
+    publish('appControl:response', editorEvent, {
+      requestId: requests.get('status')!.requestId, ok: true, data: { ready: true, busy: true, headless: false },
+    });
+    expect(await status).toMatchObject({ ok: true, data: { ready: true, busy: true, headless: true } });
+    requests.clear();
+    const payload = { outputPath: 'demo.mp4' };
+    const render = control('render', payload);
+    const snapshot = control('snapshot');
+    const cancel = control('cancel');
+    await vi.waitFor(() => expect(requests.size).toBe(3));
+    expect(requests.get('render')?.payload).toEqual(payload);
+    const requestId = requests.get('cancel')!.requestId;
+    publish('appControl:response', eventFor(agent.window), { requestId, ok: true, data: { cancelled: false } });
+    publish('appControl:response', editorEvent, { requestId, ok: true, data: { cancelled: true } });
+    expect(await cancel).toEqual({ ok: true, action: 'cancel', data: { cancelled: true } });
+    ipc.appControl.onRendererLost();
+    for (const response of await Promise.all([render, snapshot])) {
+      expect(response).toMatchObject({ ok: false, error: { code: 'renderer_unavailable' } });
+    }
+    expect(await control('status')).toEqual(unavailable);
+    publish('appControl:rendererReady', editorEvent, undefined);
+    editor.destroyed.mockReturnValue(true);
+    expect(await control('status')).toEqual(unavailable);
   });
 
   it('keeps workspace relay permissions and follows recreated editor windows', async () => {
