@@ -8,6 +8,7 @@ interface PlaybackEngine {
   isPlaying(): boolean;
   onPlayingChange(callback: (playing: boolean) => void): () => void;
   seek(time: number, forceReconstruct?: boolean): Promise<void>;
+  prepareForExport?(signal?: AbortSignal): Promise<{ assertCurrent(): void }>;
   setLoop(start: number, end: number): void;
   setLoopEnabled(v: boolean): void;
   setSpeed(s: number): void;
@@ -22,6 +23,7 @@ interface PlaybackEngine {
 }
 
 export class PlaybackAdapter implements IPlaybackAdapter {
+  readonly prepareForExport?: PlaybackEngine['prepareForExport'];
   private store: PlaybackStore;
   private engine: PlaybackEngine;
   private unsubscribes: (() => void)[] = [];
@@ -33,9 +35,12 @@ export class PlaybackAdapter implements IPlaybackAdapter {
   constructor(store: PlaybackStore, engine: PlaybackEngine) {
     this.store = store;
     this.engine = engine;
+    this.prepareForExport = engine.prepareForExport?.bind(engine);
     this.unsubscribes.push(engine.onPlayingChange(playing => this.syncPlayingState(playing)));
     this.syncPlayingState(engine.isPlaying());
   }
+
+  isPlaying(): boolean { return this.engine.isPlaying(); }
 
   play(): void {
     this.engine.play();

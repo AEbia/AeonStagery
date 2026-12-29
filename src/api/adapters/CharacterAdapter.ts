@@ -59,6 +59,10 @@ export class CharacterAdapter implements ICharacterAdapter {
     return this.manager.listCharacters();
   }
 
+  waitForAllLoaded(): Promise<void> {
+    return this.manager.waitForAllLoaded();
+  }
+
   getModelDataFromPath(modelPath: string): Promise<{ motions: string[]; expressions: string[] }> {
     return this.manager.getModelDataFromPath(modelPath);
   }
