@@ -15,10 +15,13 @@ import {
   type ProjectAgentPerformanceCatalogResolver,
 } from '../project-agent/ProjectAgentPerformanceCatalog';
 
+type PerformanceCatalogResolverPort = Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'>
+  & { readonly createReadSession?: () => PerformanceCatalogResolverPort };
+
 /** Non-playing Agent read model. Preserve model identities from the shared catalog. */
 export function createProjectAgentPerformanceCatalogResolver(options: {
   getSceneSnapshot: () => CurrentSceneDocument | null;
-  catalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'>;
+  catalog: PerformanceCatalogResolverPort;
   profileProvider: PerformanceProfileProvider | null;
   sourceRevision?: () => string;
 }): ProjectAgentPerformanceCatalogResolver {
@@ -26,6 +29,7 @@ export function createProjectAgentPerformanceCatalogResolver(options: {
     async resolve(query?: AgentSearchCharacterCapabilitiesArgs) {
       const document = options.getSceneSnapshot();
       if (!document) return { ok: false, code: 'scene_unavailable', message: 'No active scene document is available' };
+      const sessionCatalog = options.catalog.createReadSession?.() ?? options.catalog;
       const context = new PerformanceSceneContext(document);
       const characters = document.meta.characters ?? [];
       const apply = query?.purpose === 'apply';
@@ -48,7 +52,7 @@ export function createProjectAgentPerformanceCatalogResolver(options: {
         const models = [character.model, ...(character.variants ?? []).map(variant => variant.model),
           ...(entranceModelsByCharacter.get(character.id) ?? [])]
           .filter((model): model is string => typeof model === 'string' && model.trim() !== '');
-        const snapshot = await options.catalog.query({
+        const snapshot = await sessionCatalog.query({
           context, locator: locator ?? { kind: 'insert-statement', statementIndex: 0, time: 0, target: character.id },
           purpose: apply ? 'apply' : 'browse', models: apply ? undefined : models, includeFileMetadata: false, profileProvider: options.profileProvider,
           sourceRevision: options.sourceRevision?.(),
@@ -112,7 +116,7 @@ export function createProjectAgentPerformanceCatalogResolver(options: {
             .filter(entry => entry.identity.kind === kind && (apply ? entry.status === 'selectable' : ownedModels.has(entry.identity.model)
               && (!query?.models || query.models.includes(entry.identity.model))))
             .flatMap(entry => {
-              const selection = apply ? options.catalog.resolveSelection(snapshot, { kind: 'modelEntry', identity: entry.identity }) : undefined;
+              const selection = apply ? sessionCatalog.resolveSelection(snapshot, { kind: 'modelEntry', identity: entry.identity }) : undefined;
               if (apply && !selection?.ok) return [];
               const nativeDescription = entry.annotations.find(annotation => annotation.annotationId || annotation.characterId === character.id)?.description;
               const lookupId = JSON.stringify([entry.identity.model, entry.identity.key]);

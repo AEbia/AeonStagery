@@ -45,6 +45,8 @@ export type ModelCapabilitySelectionResult =
 export interface ModelCapabilityPort {
   readonly queryAt: (input: ModelCapabilityQuery) => Promise<ModelCapabilitiesAtPosition>;
   readonly resolveSelectionAt: (input: PerformanceSelectionAtPosition) => Promise<ModelCapabilitySelectionResult>;
+  /** Share read facts only within one validation/build pass; discard afterwards. */
+  readonly createReadSession?: () => ModelCapabilityPort;
 }
 
 /** Only the fixed-context adapter may consume the V1 character-key contract. */
@@ -192,37 +194,70 @@ function projectScopedModelResources(
   return [...projectedPackages, ...projectedNative];
 }
 
-export function createModelCapabilityPort(
-  catalog: Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'> & Partial<Pick<Live2DPerformanceCatalog, 'resolveAuthoredSelection'>>,
-  options: () => CatalogQueryOptions = () => ({}),
+type ModelCapabilityCatalogPort =
+  Pick<Live2DPerformanceCatalog, 'query' | 'resolveSelection'>
+  & Partial<Pick<Live2DPerformanceCatalog, 'resolveAuthoredSelection'>>
+  & { readonly createReadSession?: () => ModelCapabilityCatalogPort };
+
+function buildCatalogCapabilityPort(
+  catalog: ModelCapabilityCatalogPort,
+  options: () => CatalogQueryOptions,
+  reuseContext: boolean,
 ): ModelCapabilityPort {
+  const contexts = reuseContext ? new WeakMap<CurrentSceneDocument, PerformanceSceneContext>() : null;
+  const contextFor = (document: CurrentSceneDocument): PerformanceSceneContext => {
+    if (!contexts) return new PerformanceSceneContext(document);
+    let context = contexts.get(document);
+    if (!context) {
+      context = new PerformanceSceneContext(document);
+      contexts.set(document, context);
+    }
+    return context;
+  };
   const query = ({ document, locator }: ModelCapabilityQuery) => catalog.query({
-    ...options(), context: new PerformanceSceneContext(document), locator, purpose: 'apply',
+    ...options(), context: contextFor(document), locator, purpose: 'apply',
   });
+  const queryAt: ModelCapabilityPort['queryAt'] = async (input) => {
+    const snapshot = await query(input);
+    const characterId = snapshot.position.ok ? snapshot.position.value.characterId : undefined;
+    const characterName = input.document.meta.characters?.find(character => character.id === characterId)?.name;
+    return {
+      revision: snapshot.revision, position: snapshot.position, status: snapshot.status,
+      motions: projectScopedModelResources(snapshot, 'motion', characterId, characterName),
+      expressions: projectScopedModelResources(snapshot, 'expression', characterId, characterName),
+      diagnostics: [...snapshot.diagnostics, ...snapshot.reads.flatMap(read => read.diagnostics.map(item => ({ code: `performance_source_${item.stage}_failed`, message: item.message })))],
+    };
+  };
+  const resolveSelectionAt: ModelCapabilityPort['resolveSelectionAt'] = async (input) => {
+    const snapshot = await query(input);
+    const result = catalog.resolveAuthoredSelection
+      ? await catalog.resolveAuthoredSelection(snapshot, input.selection)
+      : catalog.resolveSelection(snapshot, input.selection);
+    if (!result.ok && result.reason === 'failed') return {
+      ...result,
+      message: result.message || snapshot.reads.flatMap(read => read.diagnostics.map(item => item.message)).join('; '),
+    };
+    return result;
+  };
   return {
-    async queryAt(input) {
-      const snapshot = await query(input);
-      const characterId = snapshot.position.ok ? snapshot.position.value.characterId : undefined;
-      const characterName = input.document.meta.characters?.find(character => character.id === characterId)?.name;
-      return {
-        revision: snapshot.revision, position: snapshot.position, status: snapshot.status,
-        motions: projectScopedModelResources(snapshot, 'motion', characterId, characterName),
-        expressions: projectScopedModelResources(snapshot, 'expression', characterId, characterName),
-        diagnostics: [...snapshot.diagnostics, ...snapshot.reads.flatMap(read => read.diagnostics.map(item => ({ code: `performance_source_${item.stage}_failed`, message: item.message })))],
-      };
-    },
-    async resolveSelectionAt(input) {
-      const snapshot = await query(input);
-      const result = catalog.resolveAuthoredSelection
-        ? await catalog.resolveAuthoredSelection(snapshot, input.selection)
-        : catalog.resolveSelection(snapshot, input.selection);
-      if (!result.ok && result.reason === 'failed') return {
-        ...result,
-        message: snapshot.reads.flatMap(read => read.diagnostics.map(item => item.message)).join('; '),
-      };
-      return result;
+    queryAt,
+    resolveSelectionAt,
+    createReadSession() {
+      // Preserve shallow overrides such as `{ ...port, resolveSelectionAt }`.
+      if (this.queryAt !== queryAt || this.resolveSelectionAt !== resolveSelectionAt) {
+        return this;
+      }
+      const sessionCatalog = catalog.createReadSession?.() ?? catalog;
+      return buildCatalogCapabilityPort(sessionCatalog, options, true);
     },
   };
+}
+
+export function createModelCapabilityPort(
+  catalog: ModelCapabilityCatalogPort,
+  options: () => CatalogQueryOptions = () => ({}),
+): ModelCapabilityPort {
+  return buildCatalogCapabilityPort(catalog, options, false);
 }
 
 /** Never use a character-level union here: this adapter cannot follow outfits. */

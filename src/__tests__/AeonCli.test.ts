@@ -822,4 +822,159 @@ describe('AeonCli command surface', () => {
       if (!res.ok) expect(res.code).toBe('scene_not_found');
     }
   });
+
+  it('reuses a per-pass catalog read session during apply/validate and reports motion_unavailable for missing slash-prefixed keys', async () => {
+    const tempDir = await makeTempDir('aeon-cli-perf-session-');
+    const projectDir = path.join(tempDir, 'proj');
+    const mountDir = path.join(tempDir, 'mount');
+    const libraryRoot = path.join(tempDir, 'lib');
+    const modelDir = path.join(mountDir, 'figure', 'soyo');
+    const modelPath = path.join(modelDir, 'soyo.model3.json');
+    await fs.mkdir(modelDir, { recursive: true });
+    await fs.mkdir(path.join(libraryRoot, 'templates'), { recursive: true });
+    await fs.writeFile(
+      path.join(modelDir, 'mtn.motion3.json'),
+      JSON.stringify({ Version: 3, Meta: { Duration: 1 }, Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, 0, 0, 1, 1] }] }),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(modelDir, 'exp.exp3.json'),
+      JSON.stringify({ Type: 'Live2D Expression', Parameters: [{ Id: 'ParamEyeLOpen', Value: 1, Blend: 'Add' }] }),
+      'utf8',
+    );
+    const motions: Record<string, Array<{ File: string }>> = {};
+    for (let i = 0; i < 200; i++) {
+      motions[`mygo/soyo/mtn_bulk_${i}`] = [{ File: 'mtn.motion3.json' }];
+    }
+    await fs.writeFile(
+      modelPath,
+      JSON.stringify({
+        Version: 3,
+        FileReferences: {
+          Moc: 'soyo.moc3',
+          Textures: [],
+          Motions: motions,
+          Expressions: [{ Name: 'mygo/soyo/exp_smile01', File: 'exp.exp3.json' }],
+        },
+      }),
+      'utf8',
+    );
+
+    // Install a shared performance package so resolveAuthoredSelection exercises the package fallback path.
+    const nodeFiles = new NodeFileAccess();
+    const resolveModel = async (ref: string) => ref === '@mount/game/figure/soyo/soyo.model3.json'
+      ? modelPath
+      : path.resolve(modelDir, ref.replace(/^@mount\/game\/figure\/soyo\//, ''));
+    const read = await new Live2DPerformanceSourceReader(nodeFiles, resolveModel).read('@mount/game/figure/soyo/soyo.model3.json');
+    const firstMotion = read.entries.find((entry) => entry.identity.key === 'mygo/soyo/mtn_bulk_0')!;
+    const pkgService = new PerformancePackageService(nodeFiles, {
+      getProjectRoot: () => null,
+      getLibraryRoot: async () => libraryRoot,
+      resolveForRead: resolveModel,
+    });
+    await pkgService.savePackage({
+      id: 'actions.test-pack',
+      name: 'Test Pack',
+      roles: [{ name: 'mygo/soyo' }],
+      entries: [{
+        id: 'bulk-0',
+        kind: 'motion',
+        sourceKey: 'mygo/soyo/mtn_bulk_0',
+        owner: 'mygo/soyo',
+        description: 'Bulk 0',
+        source: { kind: 'model', model: '@mount/game/figure/soyo/soyo.model3.json', resourceId: modelPerformanceSourceId(firstMotion) },
+      }],
+    });
+
+    expect((await runAeonCli(['init', '--project', projectDir, '--name', 'Perf Session'])).outcome.exitCode).toBe(CLI_EXIT_OK);
+    const scenePath = path.join(projectDir, 'project', 'main.scene.json');
+    const scene = JSON.parse(await fs.readFile(scenePath, 'utf8')) as {
+      meta: Record<string, unknown>;
+    };
+    scene.meta.characters = [{
+      id: 'soyo',
+      name: 'Soyo',
+      model: '@mount/game/figure/soyo/soyo.model3.json',
+    }];
+    await fs.writeFile(scenePath, JSON.stringify(scene, null, 2), 'utf8');
+
+    const validOps = Array.from({ length: 25 }, (_, i) => ({
+      kind: 'insertStatement',
+      time: i,
+      statement: {
+        type: 'characterPerformance',
+        params: {
+          target: 'soyo',
+          motion: { kind: 'resource', key: `mygo/soyo/mtn_bulk_${i}` },
+          expression: 'mygo/soyo/exp_smile01',
+        },
+      },
+    }));
+
+    const readSpy = vi.spyOn(NodeFileAccess.prototype, 'readFile');
+    try {
+      const applied = await runAeonCli([
+        'apply',
+        '--project', projectDir,
+        '--mount', `game=${mountDir}`,
+        '--library-root', libraryRoot,
+        '--payload', JSON.stringify({ version: 1, operations: validOps }),
+      ]);
+      expect(applied.outcome.exitCode, JSON.stringify(applied.outcome.envelope)).toBe(CLI_EXIT_OK);
+      const modelReadsDuringApply = readSpy.mock.calls.filter(([filePath]) => path.resolve(filePath) === path.resolve(modelPath));
+      expect(modelReadsDuringApply).toHaveLength(1);
+
+      readSpy.mockClear();
+      const validated = await runAeonCli([
+        'validate',
+        '--strict',
+        '--project', projectDir,
+        '--mount', `game=${mountDir}`,
+        '--library-root', libraryRoot,
+      ]);
+      expect(validated.outcome.exitCode, JSON.stringify(validated.outcome.envelope)).toBe(CLI_EXIT_OK);
+      const modelReadsDuringValidate = readSpy.mock.calls.filter(([filePath]) => path.resolve(filePath) === path.resolve(modelPath));
+      expect(modelReadsDuringValidate).toHaveLength(1);
+
+      // Missing opaque SDK key with '/' must fail with motion_unavailable, not model_capabilities_unavailable.
+      readSpy.mockClear();
+      const missingKeyApply = await runAeonCli([
+        'apply',
+        '--dry-run',
+        '--project', projectDir,
+        '--mount', `game=${mountDir}`,
+        '--library-root', libraryRoot,
+        '--payload', JSON.stringify({
+          version: 1,
+          operations: [{
+            kind: 'insertStatement',
+            time: 30,
+            statement: {
+              type: 'characterPerformance',
+              params: {
+                target: 'soyo',
+                motion: { kind: 'resource', key: 'mygo/soyo/mtn_nonexistent_999' },
+              },
+            },
+          }],
+        }),
+      ]);
+      expect(missingKeyApply.outcome.exitCode).toBe(CLI_EXIT_FAILURE);
+      expect(missingKeyApply.outcome.envelope.ok).toBe(false);
+      if (!missingKeyApply.outcome.envelope.ok) {
+        expect(missingKeyApply.outcome.envelope.error.code).toBe('resource_validation_failed');
+        expect(missingKeyApply.outcome.envelope.error.diagnostics).toContainEqual(
+          expect.objectContaining({
+            code: 'motion_unavailable',
+            message: expect.stringContaining('mygo/soyo/mtn_nonexistent_999'),
+          }),
+        );
+      }
+      // Fallback resolution must also reuse the read session's model read without re-reading disk.
+      const modelReadsDuringMissing = readSpy.mock.calls.filter(([filePath]) => path.resolve(filePath) === path.resolve(modelPath));
+      expect(modelReadsDuringMissing).toHaveLength(1);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
 });

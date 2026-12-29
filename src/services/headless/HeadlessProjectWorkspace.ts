@@ -531,32 +531,6 @@ export class HeadlessProjectWorkspace {
       performancePackages,
     );
 
-    const performanceCatalog: Pick<
-      Live2DPerformanceCatalog,
-      'query' | 'resolveSelection' | 'resolveAuthoredSelection'
-    > = {
-      async query(input) {
-        const fresh = await discoverPackages();
-        if (fresh.issues.length > 0) {
-          throw new Error(fresh.issues.map((issue) => issue.message).join('; '));
-        }
-        discovered = fresh;
-        performanceProfiles = createPerformanceProfileProviderFromTemplatePackages(
-          fresh.packages,
-          metadata.templates?.enabledTemplateIds,
-        );
-        return rawPerformanceCatalog.query({
-          ...input,
-          profileProvider: performanceProfiles,
-          sourceRevision: performanceRevision(),
-        });
-      },
-      resolveAuthoredSelection: (snapshot, selection) =>
-        rawPerformanceCatalog.resolveAuthoredSelection(snapshot, selection),
-      resolveSelection: (snapshot, selection) =>
-        rawPerformanceCatalog.resolveSelection(snapshot, selection),
-    };
-
     const performanceRevision = () => JSON.stringify([
       projectState.rootPath,
       metadata.projectId,
@@ -566,6 +540,56 @@ export class HeadlessProjectWorkspace {
       lastResolvedLibraryRoot,
       metadata.templates?.enabledTemplateIds,
     ]);
+
+    const refreshPackages = async (): Promise<void> => {
+      const fresh = await discoverPackages();
+      if (fresh.issues.length > 0) {
+        throw new Error(fresh.issues.map((issue) => issue.message).join('; '));
+      }
+      discovered = fresh;
+      performanceProfiles = createPerformanceProfileProviderFromTemplatePackages(
+        fresh.packages,
+        metadata.templates?.enabledTemplateIds,
+      );
+    };
+
+    type WrappedPerformanceCatalog = Pick<
+      Live2DPerformanceCatalog,
+      'query' | 'resolveSelection' | 'resolveAuthoredSelection'
+    > & { readonly createReadSession: () => WrappedPerformanceCatalog };
+
+    const wrapPerformanceCatalog = (
+      target: Live2DPerformanceCatalog,
+      refreshOnce: boolean,
+    ): WrappedPerformanceCatalog => {
+      let refreshed: Promise<void> | undefined;
+      const ensureFresh = (): Promise<void> => {
+        if (!refreshOnce) return refreshPackages();
+        refreshed ??= refreshPackages().catch((error) => {
+          refreshed = undefined;
+          throw error;
+        });
+        return refreshed;
+      };
+      return {
+        async query(input) {
+          await ensureFresh();
+          return target.query({
+            ...input,
+            profileProvider: performanceProfiles,
+            sourceRevision: performanceRevision(),
+          });
+        },
+        resolveAuthoredSelection: (snapshot, selection) =>
+          target.resolveAuthoredSelection(snapshot, selection),
+        resolveSelection: (snapshot, selection) =>
+          target.resolveSelection(snapshot, selection),
+        createReadSession: () =>
+          wrapPerformanceCatalog(rawPerformanceCatalog.createReadSession(), true),
+      };
+    };
+
+    const performanceCatalog = wrapPerformanceCatalog(rawPerformanceCatalog, false);
 
     const performanceCapabilities = createModelCapabilityPort(performanceCatalog, () => ({
       profileProvider: performanceProfiles,

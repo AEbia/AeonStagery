@@ -9,7 +9,7 @@ import { parseTemplatePackageManifest, type TemplatePackageManifest } from '../t
 import { Live2DPerformanceSourceReader } from './Live2DPerformanceSourceReader';
 import { readLive2DPerformanceFileMetadata } from './Live2DPerformanceFileMetadata';
 import type { Live2DPerformanceReadResult } from './Live2DPerformanceSources';
-import { packageId, packagePath, packageRecord, packageString, parsePerformanceShortName, type PerformanceKind, type PerformancePackageEntry, type PerformancePackageFile } from './PerformancePackage';
+import { packageId, packagePath, packageRecord, packageString, parsePerformanceShortName, type PerformanceKind, type PerformancePackageEntry, type PerformancePackageFile, type PerformanceShortName } from './PerformancePackage';
 
 export interface AdoptedPerformancePackage {
   readonly id: string;
@@ -706,7 +706,12 @@ export class PerformancePackageService {
     const owner = read.state.modelOwners[model];
     // Opaque original SDK keys remain exact, including keys containing '/'.
     if (exact) return this.modelSelection(model, kind, key, exact);
-    const input = parsePerformanceShortName(key);
+    let input: PerformanceShortName;
+    try {
+      input = parsePerformanceShortName(key);
+    } catch {
+      throw new PerformancePackageResolutionError('not-found', `Performance is unavailable: ${model} · ${kind} · ${key}`);
+    }
     const eligible = (entryOwner: string | undefined) => input.owner
       ? entryOwner === input.owner || entryOwner?.split('/').at(-1) === input.owner
       : entryOwner === owner || entryOwner === undefined;

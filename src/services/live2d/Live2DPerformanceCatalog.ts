@@ -76,7 +76,71 @@ export type PerformanceCatalogSelection =
 export type PerformanceSelectionResult =
   | { readonly ok: true; readonly kind: 'motion'; readonly value: Extract<CharacterMotionOutput, { kind: 'resource' }>; readonly entry: PerformanceCatalogEntry | PerformancePackageCapability }
   | { readonly ok: true; readonly kind: 'expression'; readonly value: string; readonly entry: PerformanceCatalogEntry | PerformancePackageCapability }
-  | { readonly ok: false; readonly reason: 'unconfigured' | 'failed' | 'target-mismatch' | 'unsupported' | 'resource-not-found'; readonly revision: string };
+  | { readonly ok: false; readonly reason: 'unconfigured' | 'failed' | 'target-mismatch' | 'unsupported' | 'resource-not-found'; readonly revision: string; readonly message?: string };
+
+const EMPTY_ANNOTATIONS: readonly PerformanceCatalogAnnotation[] = Object.freeze([]);
+
+interface FrozenEntryLookupIndex {
+  readonly bySavedKey: ReadonlyMap<Live2DPerformanceIdentity['kind'], ReadonlyMap<string, readonly PerformanceCatalogEntry[]>>;
+  readonly byModelIdentity: ReadonlyMap<string, readonly PerformanceCatalogEntry[]>;
+}
+
+const entryLookupCache = new WeakMap<readonly PerformanceCatalogEntry[], FrozenEntryLookupIndex>();
+const packageLookupCache = new WeakMap<
+  readonly PerformancePackageCapability[],
+  ReadonlyMap<string, ReadonlyMap<Live2DPerformanceIdentity['kind'], ReadonlyMap<string, PerformancePackageCapability>>>
+>();
+
+function getEntryLookupIndex(entries: readonly PerformanceCatalogEntry[]): FrozenEntryLookupIndex {
+  let index = entryLookupCache.get(entries);
+  if (!index) {
+    const bySavedKey = new Map<Live2DPerformanceIdentity['kind'], Map<string, PerformanceCatalogEntry[]>>();
+    const byModelIdentity = new Map<string, PerformanceCatalogEntry[]>();
+    for (const entry of entries) {
+      let byKey = bySavedKey.get(entry.identity.kind);
+      if (!byKey) {
+        byKey = new Map();
+        bySavedKey.set(entry.identity.kind, byKey);
+      }
+      const savedList = byKey.get(entry.identity.key);
+      if (savedList) savedList.push(entry);
+      else byKey.set(entry.identity.key, [entry]);
+
+      const id = identityKey(entry.identity);
+      const idList = byModelIdentity.get(id);
+      if (idList) idList.push(entry);
+      else byModelIdentity.set(id, [entry]);
+    }
+    index = { bySavedKey, byModelIdentity };
+    entryLookupCache.set(entries, index);
+  }
+  return index;
+}
+
+function getPackageLookupIndex(
+  packageEntries: readonly PerformancePackageCapability[],
+): ReadonlyMap<string, ReadonlyMap<Live2DPerformanceIdentity['kind'], ReadonlyMap<string, PerformancePackageCapability>>> {
+  let byModel = packageLookupCache.get(packageEntries);
+  if (!byModel) {
+    const built = new Map<string, Map<Live2DPerformanceIdentity['kind'], Map<string, PerformancePackageCapability>>>();
+    for (const entry of packageEntries) {
+      let byKind = built.get(entry.model);
+      if (!byKind) {
+        byKind = new Map();
+        built.set(entry.model, byKind);
+      }
+      let byKey = byKind.get(entry.kind);
+      if (!byKey) {
+        byKey = new Map();
+        byKind.set(entry.kind, byKey);
+      }
+      if (!byKey.has(entry.key)) byKey.set(entry.key, entry);
+    }
+    byModel = built;
+    packageLookupCache.set(packageEntries, byModel);
+  }
+  return byModel;
+}
 
 function identityKey(identity: Live2DPerformanceIdentity): string {
   return JSON.stringify([identity.model, identity.kind, identity.key]);
@@ -88,16 +152,33 @@ function annotationKey(kind: PerformanceAnnotation['kind'], resource: Performanc
     : `external:${JSON.stringify([kind, resource.file])}`;
 }
 
+/** Iteratively deep-freeze an already-owned object graph, skipping frozen subtrees. */
+function deepFreeze<T>(root: T): T {
+  if (!root || typeof root !== 'object' || Object.isFrozen(root)) return root;
+  const stack: object[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (Object.isFrozen(current)) continue;
+    Object.freeze(current);
+    if (Array.isArray(current)) {
+      for (let i = 0; i < current.length; i++) {
+        const child = current[i];
+        if (child && typeof child === 'object' && !Object.isFrozen(child)) stack.push(child);
+      }
+    } else {
+      const keys = Object.keys(current);
+      for (let i = 0; i < keys.length; i++) {
+        const child = (current as Record<string, unknown>)[keys[i]];
+        if (child && typeof child === 'object' && !Object.isFrozen(child)) stack.push(child);
+      }
+    }
+  }
+  return root;
+}
+
 /** Own cloned facts; freezing a read model must never freeze its input document/profile. */
 function immutable<T>(value: T): T {
-  const copy: T = structuredClone(value);
-  const freeze = (item: unknown): void => {
-    if (!item || typeof item !== 'object' || Object.isFrozen(item)) return;
-    Object.values(item).forEach(freeze);
-    Object.freeze(item);
-  };
-  freeze(copy);
-  return copy;
+  return deepFreeze(structuredClone(value));
 }
 
 function revisionOf(value: unknown): string {
@@ -117,12 +198,21 @@ interface PerformanceFileVersion {
 interface PerformanceModelRead {
   readonly result: Live2DPerformanceReadResult;
   readonly versions: readonly PerformanceFileVersion[];
+  readonly readRevision: string;
+}
+
+interface CachedApplyBase {
+  readonly snapshot: Omit<PerformanceCatalogSnapshot, 'position' | 'revision'>;
+  readonly baseRevision: string;
 }
 
 /** Derived, non-playing read model. Independent queries and sessions read fresh. */
 export class Live2DPerformanceCatalog {
   private sessionReads?: Map<string, Promise<PerformanceModelRead>>;
   private sessionPackages?: Promise<PerformancePackageReadSession>;
+  private sessionApplySnapshots?: Map<string, Promise<CachedApplyBase>>;
+  private sessionObjectIds?: WeakMap<object, number>;
+  private nextSessionObjectId = 1;
 
   constructor(
     private readonly fileAccess: Pick<IFileAccess, 'readFile' | 'stat'>,
@@ -135,7 +225,19 @@ export class Live2DPerformanceCatalog {
   createReadSession(): Live2DPerformanceCatalog {
     const session = new Live2DPerformanceCatalog(this.fileAccess, this.resolveForRead, this.discoverExternalFiles, this.performancePackages);
     session.sessionReads = new Map();
+    session.sessionApplySnapshots = new Map();
+    session.sessionObjectIds = new WeakMap();
     return session;
+  }
+
+  private sessionObjectId(value: object): number {
+    const map = this.sessionObjectIds!;
+    let id = map.get(value);
+    if (id === undefined) {
+      id = this.nextSessionObjectId++;
+      map.set(value, id);
+    }
+    return id;
   }
 
   private readPackages(): Promise<PerformancePackageReadSession> | undefined {
@@ -151,39 +253,84 @@ export class Live2DPerformanceCatalog {
       readFile: async (path) => {
         const file = await this.fileAccess.readFile(path);
         const stat = await this.fileAccess.stat?.(path).catch(() => null);
-        versions.push({ path, content: revisionOf(file.data), mtimeMs: stat?.mtimeMs, sizeBytes: stat?.sizeBytes });
+        versions.push(Object.freeze({ path, content: revisionOf(file.data), mtimeMs: stat?.mtimeMs, sizeBytes: stat?.sizeBytes }));
         return file;
       },
     }, this.resolveForRead);
-    const result = await reader.read(model, { includeFileMetadata });
-    return { result, versions };
+    const result = deepFreeze(await reader.read(model, { includeFileMetadata }));
+    // Each entry shares its model declaration. Hash each read once instead of
+    // re-serializing every Motion/Expression identity on repeated queries.
+    const readRevision = revisionOf([
+      result.status,
+      result.model,
+      result.diagnostics,
+      result.models.map(item => [item.model, item.resolvedPath, item.composition]),
+      result.entries.map(entry => entry.identity),
+    ]);
+    return { result, versions: Object.freeze(versions), readRevision };
   }
 
   async query(input: PerformanceCatalogQuery): Promise<PerformanceCatalogSnapshot> {
     const position = input.context.resolve(input.locator);
-    const packageSession = await this.readPackages();
     const activeModel = position.ok ? position.value.model : undefined;
+    const cacheKey = this.sessionApplySnapshots && input.purpose === 'apply' && !input.includeExternalFiles
+      ? JSON.stringify([
+        position.ok ? position.value.characterId : null,
+        activeModel ?? null,
+        input.context.bindingRevision,
+        input.sourceRevision ?? null,
+        input.kind ?? null,
+        Boolean(input.includeFileMetadata),
+        input.models ?? null,
+        input.profileProvider ? this.sessionObjectId(input.profileProvider) : null,
+        input.profileProvider?.version ?? null,
+        input.annotationSources ? input.annotationSources.map(source => this.sessionObjectId(source)) : null,
+      ])
+      : undefined;
+    let base: CachedApplyBase;
+    if (cacheKey && this.sessionApplySnapshots) {
+      let pendingBase = this.sessionApplySnapshots.get(cacheKey);
+      if (!pendingBase) {
+        pendingBase = this.buildQueryBase(input, position, activeModel).catch((error) => {
+          this.sessionApplySnapshots?.delete(cacheKey);
+          throw error;
+        });
+        this.sessionApplySnapshots.set(cacheKey, pendingBase);
+      }
+      base = await pendingBase;
+    } else {
+      base = await this.buildQueryBase(input, position, activeModel);
+    }
+    return Object.freeze({
+      ...base.snapshot,
+      position: immutable(position),
+      revision: revisionOf([base.baseRevision, input.locator]),
+    });
+  }
+
+  private async buildQueryBase(
+    input: PerformanceCatalogQuery,
+    position: PerformanceSceneResolution,
+    activeModel: string | undefined,
+  ): Promise<CachedApplyBase> {
+    const packageSession = await this.readPackages();
     const characters = input.context.document.meta.characters ?? [];
     const diagnostics: PerformanceCatalogDiagnostic[] = [];
-    const versions: PerformanceFileVersion[] = [];
     const sharedReads = this.sessionReads ?? new Map<string, Promise<PerformanceModelRead>>();
-    const pending = new Map<string, Promise<Live2DPerformanceReadResult>>();
-    const read = (model: string) => {
-      let result = pending.get(model);
-      if (!result) {
+    const pending = new Map<string, Promise<PerformanceModelRead>>();
+    const read = (model: string): Promise<Live2DPerformanceReadResult> => {
+      let entry = pending.get(model);
+      if (!entry) {
         const readKey = JSON.stringify([model, input.includeFileMetadata ?? false]);
         let facts = sharedReads.get(readKey);
         if (!facts) {
           facts = this.readModel(model, input.includeFileMetadata ?? false);
           sharedReads.set(readKey, facts);
         }
-        result = facts.then(facts => {
-          versions.push(...facts.versions);
-          return facts.result;
-        });
-        pending.set(model, result);
+        entry = facts;
+        pending.set(model, entry);
       }
-      return result;
+      return entry.then(facts => facts.result);
     };
     const activeRead = activeModel ? await read(activeModel) : undefined;
     const annotations = new Map<string, PerformanceCatalogAnnotation[]>();
@@ -290,6 +437,16 @@ export class Live2DPerformanceCatalog {
       // Preserve the first occurrence, including a primary model repeated as a submodel.
       if (!activeEntries.has(id)) activeEntries.set(id, entry);
     }
+    const frozenAnnotations = new Map<string, readonly PerformanceCatalogAnnotation[]>();
+    const annotationsFor = (id: string): readonly PerformanceCatalogAnnotation[] => {
+      let frozen = frozenAnnotations.get(id);
+      if (!frozen) {
+        const list = annotations.get(id);
+        frozen = list?.length ? immutable(list) : EMPTY_ANNOTATIONS;
+        frozenAnnotations.set(id, frozen);
+      }
+      return frozen;
+    };
     const entries: PerformanceCatalogEntry[] = [];
     const seen = new Set<string>();
     for (const result of displayedReads) {
@@ -300,9 +457,12 @@ export class Live2DPerformanceCatalog {
         seen.add(id);
         const applicable = activeEntries.get(id);
         const primary = applicable?.modelSource.composition.every((member) => member.slot === 'modelRelativePath');
-        entries.push({ ...resource, annotations: annotations.get(id) ?? [], status:
-          result.status === 'failed' ? 'failed' : !applicable ? 'target-mismatch'
-            : !primary || !resource.identity.key.trim() ? 'unsupported' : 'selectable' });
+        entries.push(Object.freeze({
+          ...resource,
+          annotations: annotationsFor(id),
+          status: result.status === 'failed' ? 'failed' : !applicable ? 'target-mismatch'
+            : !primary || !resource.identity.key.trim() ? 'unsupported' : 'selectable',
+        }));
       }
     }
     const external = (input.purpose === 'browse' || input.includeExternalFiles) && this.discoverExternalFiles
@@ -376,19 +536,31 @@ export class Live2DPerformanceCatalog {
         }
       }
     }
-    const reads = await Promise.all(pending.values());
+    const completedReads = await Promise.all(pending.values());
+    const reads = Object.freeze(completedReads.map(item => item.result));
+    const readRevisions = completedReads.map(item => item.readRevision);
+    const versions = completedReads.flatMap(item => item.versions).sort((left, right) => left.path.localeCompare(right.path));
     const status = !position.ok ? 'target-mismatch' : activeRead?.status ?? 'unconfigured';
-    // Each entry shares its model declaration. Hash each file once instead of
-    // serializing the full model again for every Motion/Expression it declares.
-    const readRevisions = reads.map(result => [result.status, result.model, result.diagnostics,
-      result.models.map(model => [model.model, model.resolvedPath, model.composition]),
-      result.entries.map(entry => entry.identity)]);
-    return immutable({
-      status, position, entries, reads, diagnostics, externalFiles, modelOwners: packageSession?.state.modelOwners, ...(packageEntries.length ? { packageEntries } : {}), unresolvedAnnotations, externalDiagnostics: external.diagnostics,
-      revision: revisionOf([input.sourceRevision, input.locator, input.context.bindingRevision, input.purpose, input.kind,
-        external, packageSession?.state, packageSession?.manifests, input.models, input.profileProvider?.version, input.profileProvider?.listProfiles(), exactSources, matches, readRevisions,
-        versions.sort((left, right) => left.path.localeCompare(right.path))]),
+    const baseRevision = revisionOf([
+      input.sourceRevision, input.context.bindingRevision, input.purpose, input.kind,
+      external, packageSession?.state, packageSession?.manifests, input.models,
+      input.profileProvider?.version, input.profileProvider?.listProfiles(), exactSources, matches, readRevisions,
+      versions,
+    ]);
+    // Read results and entry declarations are already owned and deep-frozen in readModel();
+    // clone and freeze only caller-derived or mutable fields so large models avoid structuredClone.
+    const snapshot: Omit<PerformanceCatalogSnapshot, 'position' | 'revision'> = Object.freeze({
+      status,
+      entries: Object.freeze(entries),
+      reads,
+      diagnostics: immutable(diagnostics),
+      externalFiles: immutable(externalFiles),
+      modelOwners: immutable(packageSession?.state.modelOwners),
+      ...(packageEntries.length ? { packageEntries: immutable(packageEntries) } : {}),
+      unresolvedAnnotations: immutable(unresolvedAnnotations),
+      externalDiagnostics: immutable(external.diagnostics),
     });
+    return { snapshot, baseRevision };
   }
 
   /** Validate an authored qualifier on demand without enumerating every spelling. */
@@ -397,8 +569,17 @@ export class Live2DPerformanceCatalog {
     if (listed.ok || listed.reason !== 'resource-not-found' || selection.kind !== 'saved' || !this.performancePackages || !snapshot.position.ok || !snapshot.position.value.model) return listed;
     const session = (await this.readPackages())!;
     if (!session.manifests.length && !Object.keys(session.state.modelOwners).length) return listed;
+    const model = snapshot.position.value.model;
+    if (session.models instanceof Map && !session.models.has(model)) {
+      const existing = this.sessionReads?.get(JSON.stringify([model, false]))?.then(facts => facts.result)
+        ?? (() => {
+          const match = snapshot.reads.find(read => read.model === model);
+          return match ? Promise.resolve(match) : undefined;
+        })();
+      if (existing) session.models.set(model, existing);
+    }
     try {
-      const selected = await this.performancePackages.resolve(snapshot.position.value.model, selection.resourceKind, selection.key, session);
+      const selected = await this.performancePackages.resolve(model, selection.resourceKind, selection.key, session);
       if (selected.external && !selected.file.parameterIds.length) return { ok: false, reason: 'unsupported', revision: snapshot.revision };
       const entry: PerformancePackageCapability = {
         kind: selected.kind, key: selected.key, sourceKey: selected.sourceKey, model: selected.model,
@@ -410,7 +591,18 @@ export class Live2DPerformanceCatalog {
         ? { ok: true, kind: 'motion', value: { kind: 'resource', key: selection.key }, entry }
         : { ok: true, kind: 'expression', value: selection.key, entry };
     } catch (error) {
-      return { ok: false, reason: error instanceof PerformancePackageResolutionError ? error.code === 'incompatible' ? 'unsupported' : 'resource-not-found' : 'failed', revision: snapshot.revision };
+      if (error instanceof PerformancePackageResolutionError) {
+        const reason = error.code === 'incompatible' ? 'unsupported'
+          : error.code === 'model-unavailable' || error.code === 'stale-session' ? 'failed'
+            : 'resource-not-found';
+        return { ok: false, reason, revision: snapshot.revision, ...(reason === 'failed' ? { message: error.message } : {}) };
+      }
+      return {
+        ok: false,
+        reason: 'failed',
+        revision: snapshot.revision,
+        message: error instanceof Error ? error.message : String(error),
+      };
     }
   }
 
@@ -419,16 +611,26 @@ export class Live2DPerformanceCatalog {
       ({ ok: false, reason, revision: snapshot.revision });
     if (selection.kind === 'externalFile') return failure('unsupported');
     if (snapshot.status !== 'ready') return failure(snapshot.status);
-    if (selection.kind === 'saved') {
-      const entry = snapshot.packageEntries?.find(entry => entry.kind === selection.resourceKind && entry.key === selection.key && snapshot.position.ok && entry.model === snapshot.position.value.model);
+    if (selection.kind === 'saved' && snapshot.packageEntries?.length && snapshot.position.ok && snapshot.position.value.model) {
+      const activeModel = snapshot.position.value.model;
+      const entry = Object.isFrozen(snapshot.packageEntries)
+        ? getPackageLookupIndex(snapshot.packageEntries)
+          .get(activeModel)
+          ?.get(selection.resourceKind)
+          ?.get(selection.key)
+        : snapshot.packageEntries.find(item => item.kind === selection.resourceKind && item.key === selection.key && item.model === activeModel);
       if (entry) return entry.kind === 'motion'
         ? { ok: true, kind: 'motion', value: { kind: 'resource', key: entry.key }, entry }
         : { ok: true, kind: 'expression', value: entry.key, entry };
     }
 
-    const candidates = snapshot.entries.filter((entry) => selection.kind === 'modelEntry'
-      ? identityKey(entry.identity) === identityKey(selection.identity)
-      : entry.identity.kind === selection.resourceKind && entry.identity.key === selection.key);
+    const candidates = Object.isFrozen(snapshot.entries)
+      ? (selection.kind === 'modelEntry'
+        ? getEntryLookupIndex(snapshot.entries).byModelIdentity.get(identityKey(selection.identity))
+        : getEntryLookupIndex(snapshot.entries).bySavedKey.get(selection.resourceKind)?.get(selection.key)) ?? []
+      : snapshot.entries.filter((entry) => selection.kind === 'modelEntry'
+        ? identityKey(entry.identity) === identityKey(selection.identity)
+        : entry.identity.kind === selection.resourceKind && entry.identity.key === selection.key);
     const entry = candidates.find((candidate) => candidate.status === 'selectable');
     if (!entry) {
       const status = candidates[0]?.status;

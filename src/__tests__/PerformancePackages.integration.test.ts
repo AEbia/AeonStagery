@@ -553,6 +553,29 @@ describe('performance package service and scene integration', () => {
     expect(await f.service.resolve('target.model3.json', 'motion', 'mygo/anon/wave')).toMatchObject({ external: false });
     await f.service.bindModelOwner('target.model3.json', 'unknown');
     await expect(f.service.resolve('target.model3.json', 'motion', 'wave')).rejects.toMatchObject({ code: 'not-found' });
+    // Missing opaque SDK keys containing '/' must report not-found (motion_unavailable),
+    // never an unreadable model (model_capabilities_unavailable).
+    await expect(f.service.resolve('target.model3.json', 'motion', 'mygo/anon/nonexistent_motion')).rejects.toMatchObject({ code: 'not-found' });
+    const catalog = new Live2DPerformanceCatalog(nodeFiles, f.resolve, undefined, f.service);
+    const port = createModelCapabilityPort(catalog);
+    const missingNativeDoc: CurrentSceneDocument = {
+      schemaVersion: 5,
+      sceneId: 'missing-opaque-key',
+      meta: { title: 'Missing Opaque', characters: [{ id: 'anon', name: 'Anon', model: 'target.model3.json' }] },
+      statements: [{
+        id: 'act',
+        time: 0,
+        type: 'characterPerformance',
+        params: { target: 'anon', motion: { kind: 'resource', key: 'mygo/anon/nonexistent_motion' } },
+      }],
+    };
+    const missingDiagnostics = await validatePerformanceResourceCapabilities(missingNativeDoc, port);
+    expect(missingDiagnostics).toEqual([
+      expect.objectContaining({
+        code: 'motion_unavailable',
+        path: 'statement:act.params.motion',
+      }),
+    ]);
     const doc = made.manifest.performanceResources!;
     made.manifest.performanceResources = { ...doc, entries: [...doc.entries, { ...doc.entries[0], id: 'duplicate' }] };
     await fs.writeFile(path.join(made.destination, 'manifest.v2.json'), JSON.stringify(made.manifest)); await f.service.adopt(made.destination);
