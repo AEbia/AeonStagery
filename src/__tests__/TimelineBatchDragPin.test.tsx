@@ -65,10 +65,26 @@ describe('pinTransientUntilCommitSettles', () => {
         ? (action as (prev: TrackTransientStates) => TrackTransientStates)(box.current)
         : action;
     };
-    pinTransientUntilCommitSettles(setState, pinned, runCommit, 5000);
+    pinTransientUntilCommitSettles(setState, pinned, runCommit);
     afterPin(box.current);
     return { setState, getState: () => box.current };
   }
+
+  it('keeps a slow resize and its companion pinned until projection finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const pinned = { line: { duration: 4.2 }, companion: { time: 5.2 } };
+      let finish!: () => void;
+      const { getState } = drive(pinned, () => new Promise<void>(resolve => { finish = resolve; }), () => {});
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(getState()).toEqual(pinned);
+      finish();
+      await Promise.resolve();
+      expect(getState()).toEqual({});
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('keeps the pinned transients until the commit promise settles, then clears exactly those entries', async () => {
     let resolveCommit!: () => void;
@@ -114,7 +130,8 @@ describe('pinTransientUntilCommitSettles', () => {
 
   it('never clears a newer transient pinned after this commit (re-drag race)', async () => {
     type DispatchTransient = (action: TrackTransientStates | ((prev: TrackTransientStates) => TrackTransientStates)) => void;
-    let transientState: TrackTransientStates = { a: { time: 11 } };
+    const pinned = { a: { time: 11 }, b: { time: 12 } };
+    let transientState: TrackTransientStates = { ...pinned };
     let resolveCommit!: () => void;
     const setState: DispatchTransient = (action) => {
       transientState = typeof action === 'function'
@@ -123,20 +140,19 @@ describe('pinTransientUntilCommitSettles', () => {
     };
     pinTransientUntilCommitSettles(
       setState,
-      { a: { time: 11 } },
+      pinned,
       () => new Promise<void>((resolve) => { resolveCommit = resolve; }),
-      5000,
     );
     // A second interaction re-pins the same block to a newer value before
     // the first commit settles.
     act(() => {
-      transientState = { a: { time: 9 } };
+      transientState = { a: { time: 9 }, b: { time: 12 } };
     });
     await act(async () => {
       resolveCommit();
     });
     // The first commit must not clobber the newer pin.
-    expect(transientState).toEqual({ a: { time: 9 } });
+    expect(transientState).toEqual({ a: { time: 9 }, b: { time: 12 } });
   });
 });
 

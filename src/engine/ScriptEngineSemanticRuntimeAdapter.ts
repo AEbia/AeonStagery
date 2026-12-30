@@ -6,7 +6,10 @@ import type {
 } from '../services/document/DocumentProjectionPorts';
 
 export class ScriptEngineSemanticRuntimeAdapter implements SemanticDocumentProjectionRuntimePort {
-  constructor(private readonly getScriptEngine: () => ScriptEngine | undefined) {}
+  constructor(
+    private readonly getScriptEngine: () => ScriptEngine | undefined,
+    readonly suspendBackgroundWork?: () => () => void,
+  ) {}
 
   async projectPreparedScene(scene: PreparedCompiledScene): Promise<void> {
     await this.getScriptEngine()?.loadPreparedScene(scene);

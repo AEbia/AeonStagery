@@ -58,6 +58,7 @@ export class PreBakeDaemon {
   private bakeToken: number = 0;
   private isPlaying: boolean = false;
   private isSeeking: boolean = false;
+  private pendingProjections = 0;
   private processPromise: Promise<void> | null = null;
 
   // Event unsubscribers
@@ -134,33 +135,27 @@ export class PreBakeDaemon {
     this.logger.info('Attached to scene, preserved BakeEngine to prevent CppHeap leak.');
   }
 
-  /**
-   * Notify the daemon that the user's edit position has changed.
-   * This is the primary input that drives priority scheduling.
-   */
+  /** Covers asset preparation as well as the eventual detach/attach pair.
+   * A failed or unchanged edit may leave the old scene attached throughout. */
+  suspendForProjection(): () => void {
+    this.pendingProjections++;
+    if (this.currentScene) this.suspend();
+    return () => {
+      this.pendingProjections--;
+      if (this.pendingProjections === 0) this.triggerColdScan();
+    };
+  }
+
   notifyEditPosition(time: number): void {
     if (!settingsManager.get('preBakeEnabled')) return;
-    if (this.state === 'disposed') return;
+    if (!this.currentScene || this.isPlaying) return;
 
     this.editPosition = time;
-    if (this.isSeeking) {
-      this.isSeeking = false;
-    }
-
-    // 核心修复：当用户拖拽时间轴或点击时，立即取消正在后台执行的烘焙任务！
-    // 否则后台 BakeEngine 会疯狂占用 CPU 和 全局锁，导致前台严重卡顿甚至崩溃。
-    if (this.currentBakeEngine) {
-      this.currentBakeEngine.cancel();
-    }
-    this.bakeToken++; // 使得正在执行的 while 循环立即 break
-    this.state = 'suspended'; // 在防抖期间标记为挂起
+    this.isSeeking = false;
+    if (this.pendingProjections) return;
+    this.suspend();
 
     // Debounce: wait for the user to stop scrubbing before scheduling
-    if (this.resumeTimer) {
-      clearTimeout(this.resumeTimer);
-      this.resumeTimer = null;
-    }
-    if (this.debounceTimer) clearTimeout(this.debounceTimer);
     const debounceMs = settingsManager.get('preBakeDebounce');
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
@@ -170,43 +165,30 @@ export class PreBakeDaemon {
   }
 
   /**
-   * Force an immediate full-scene cold scan (e.g. after initial scene load).
+   * Fill missing baseline coverage after load. Soft reloads retain snapshots
+   * before the first changed action, including the seed for the next gap.
    */
   triggerColdScan(): void {
     if (!settingsManager.get('preBakeEnabled')) return;
-    if (this.state === 'disposed' || !this.currentScene) return;
+    if (!this.currentScene || this.isPlaying || this.isSeeking || this.pendingProjections) return;
 
-    // Cancel running background tasks to prevent locking the main thread
-    if (this.currentBakeEngine) {
-      this.currentBakeEngine.cancel();
-    }
-    this.bakeToken++;
-    this.state = 'suspended';
-
-    // Debounce cold scan for 1s to prevent spam during rapid edits
-    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.suspend();
     const debounceMs = settingsManager.get('preBakeDebounce') || 1000;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
+      if (!this.snapshotStore || this.isPlaying || this.isSeeking) return;
       this.state = 'idle';
 
       const totalDuration = this.getSceneDuration();
       const coldPrecision = settingsManager.get('preBakeColdPrecision') || 2;
-
-      this.taskQueue.push({
-        priority: 'cold',
-        rangeStart: 0,
-        rangeEnd: totalDuration,
-        precision: coldPrecision,
-      });
-
-      this.ensureProcessing();
+      for (const gap of this.snapshotStore.getGaps(0, totalDuration, coldPrecision * 1.5)) {
+        this.taskQueue.push({ priority: 'cold', rangeStart: gap.from, rangeEnd: gap.to, precision: coldPrecision });
+      }
+      if (this.taskQueue.length) this.ensureProcessing();
     }, debounceMs);
   }
 
-  /**
-   * Suspend all baking. Called when playback starts.
-   */
+  /** Cancel scheduled and in-flight work while keeping loaded models alive. */
   private suspend(): void {
     if (this.state === 'disposed') return;
 
@@ -216,13 +198,7 @@ export class PreBakeDaemon {
       this.resumeTimer = null;
     }
 
-    this.logger.info('Suspended — playback active.');
-
-    // 核心修复：仅取消任务，切勿销毁 BakeEngine，否则底层 Live2DModel 会被销毁，导致 CppHeap 发生泄漏
-    if (this.currentBakeEngine) {
-      this.currentBakeEngine.cancel();
-      // DO NOT DESTROY
-    }
+    this.currentBakeEngine?.cancel();
     this.bakeToken++;
     this.taskQueue = [];
 
@@ -252,8 +228,8 @@ export class PreBakeDaemon {
    * Resume baking. Only called via debouncedResume() to prevent race conditions.
    */
   private resume(): void {
-    if (this.state === 'disposed') return;
-    if (this.isPlaying) return; // Double-check
+    if (!this.currentScene || this.isPlaying || this.isSeeking || this.pendingProjections) return;
+    if (!settingsManager.get('preBakeEnabled')) return;
 
     this.state = 'idle';
     this.logger.info('Resumed — scheduling from current position.');

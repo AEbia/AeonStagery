@@ -1,6 +1,11 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
 export async function chooseInspectorView(page: Page, label: string): Promise<void> {
+  const tab = page.getByRole('tab', { name: label === '剧本动作' ? '剧本时间轴' : label, exact: true });
+  if (await tab.isVisible()) {
+    await tab.click();
+    return;
+  }
   await page.locator('.inspector-view-picker summary').click();
   await page.getByRole('menuitemradio', { name: new RegExp(label) }).click();
 }
@@ -68,6 +73,12 @@ export async function dragBy(
 }
 
 export async function openFixtureProject(page: Page, projectName = 'E2E Editing Smoke'): Promise<void> {
+  // A fresh Electron profile can show startup dialogs after the home page renders.
+  const closeChangelog = page.getByRole('button', { name: '关闭更新日志' });
+  await page.addLocatorHandler(closeChangelog, () => closeChangelog.click(), { times: 1 });
+  const closeRuntimeGuide = page.getByRole('dialog', { name: 'Live2D 运行时配置引导' })
+    .getByRole('button', { name: '关闭引导' });
+  await page.addLocatorHandler(closeRuntimeGuide, () => closeRuntimeGuide.click(), { times: 1 });
   await page.getByRole('button', { name: '打开项目' }).first().click();
   await expect(page.getByText(projectName).first()).toBeVisible();
   await expect(page.getByTestId('timeline-track-area')).toBeVisible();

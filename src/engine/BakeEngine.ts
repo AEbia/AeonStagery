@@ -119,21 +119,8 @@ export class BakeEngine {
     resolvedModelPaths: Map<string, string>,
     token: number,
   ): Promise<BakeResult> {
-    await this.modelResources.configurePerformances(
-      scene.live2dPerformances ?? [],
-      scene.live2dMotionSelections ?? [],
-    );
-    const step = settingsManager.get('bakePrecision');
-    return this.bakeRuntimeRange(
-      preparedSceneToRuntimeTimelineScene(scene),
-      buildPreparedBakeModelPathMap(scene, resolvedModelPaths),
-      token,
-      0,
-      scene.durationSeconds,
-      step,
-      undefined,
-      false,
-      buildPreparedBakeModelSourceMap(scene),
+    return this.bakePreparedRange(
+      scene, resolvedModelPaths, token, 0, scene.durationSeconds, settingsManager.get('bakePrecision'),
     );
   }
 
@@ -147,14 +134,20 @@ export class BakeEngine {
     seedSnapshot?: Snapshot,
     silent = false,
   ): Promise<BakeResult> {
+    if (this.closed) return { snapshotHistory: [] };
+    // A new edit can cancel this task while external performances are loading.
+    // Claim the version before the first await, even for a reused caller token.
+    const taskVersion = ++this.taskVersion;
+    this.token = token;
     await this.modelResources.configurePerformances(
       scene.live2dPerformances ?? [],
       scene.live2dMotionSelections ?? [],
     );
+    if (!this.checkToken(token, taskVersion)) return { snapshotHistory: [] };
     return this.bakeRuntimeRange(
       preparedSceneToRuntimeTimelineScene(scene),
       buildPreparedBakeModelPathMap(scene, resolvedModelPaths),
-      token,
+      () => this.checkToken(token, taskVersion),
       rangeStart,
       Math.min(rangeEnd, scene.durationSeconds),
       precision,
@@ -172,7 +165,7 @@ export class BakeEngine {
   private async bakeRuntimeRange(
     script: RuntimeTimelineScene,
     resolvedModelPaths: Map<string, string>,
-    token: number,
+    isCurrent: () => boolean,
     rangeStart: number,
     rangeEnd: number,
     precision: number,
@@ -180,11 +173,7 @@ export class BakeEngine {
     silent: boolean = false,
     modelSources: ReadonlyMap<string, string> = new Map(),
   ): Promise<BakeResult> {
-    if (this.closed) return { snapshotHistory: [] };
     this.modelResources.cancelLoads();
-    const taskVersion = ++this.taskVersion;
-    this.token = token;
-    const isCurrent = () => this.checkToken(token, taskVersion);
 
     this.snapshotHistory = [];
 
@@ -479,8 +468,9 @@ export class BakeEngine {
         simTime += step;
         stepCount++;
 
-        // Yield aggressively (time-based) to keep the UI at 60+ FPS (16ms budget)
-        if (performance.now() - lastYieldTime > 12) {
+        // Leave the bulk of the frame for input, layout and stage rendering
+        // while the daemon is filling snapshots on the renderer thread.
+        if (performance.now() - lastYieldTime > (silent ? 4 : 12)) {
           if (stepCount % 5 === 0) {
             eventBus.emit(silent ? 'pb-daemon:progress' : 'bake:progress', {
               progress: Math.min(0.99, simTime / (totalDuration || 1)),

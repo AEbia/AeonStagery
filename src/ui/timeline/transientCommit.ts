@@ -27,32 +27,24 @@ export type SetTrackTransientStates = React.Dispatch<React.SetStateAction<TrackT
  *
  * `pinned` maps block ids to the transient values already applied for this
  * commit (callers must set them before calling). When `runCommit` settles,
- * only entries whose current value still equals the pinned value are
- * cleared, so a newer interaction (e.g. an immediate re-drag before the
- * commit lands) is never clobbered.
+ * only the original entry objects are cleared. A newer gesture may have
+ * snapped to the same numeric value while waiting for the previous edit.
  *
  * A synchronous `runCommit` return (commit skipped, e.g. by the offline
  * gate) clears immediately; a rejected promise also clears (block snaps
- * back, which is the correct outcome when the edit did not commit). A
- * safety timer guarantees the pin can never leak forever.
+ * back, which is the correct outcome when the edit did not commit).
+ * A slow projection is still pending, so elapsed time cannot release a pin.
  */
 export function pinTransientUntilCommitSettles(
   setTransientStates: SetTrackTransientStates,
   pinned: TrackTransientStates,
   runCommit: () => unknown,
-  fallbackTimeoutMs = 2000,
 ): void {
-  let settled = false;
-
   const clear = () => {
-    if (settled) return;
-    settled = true;
     setTransientStates((prev) => {
       let next: TrackTransientStates | null = null;
       for (const [id, expected] of Object.entries(pinned)) {
-        const current = prev[id];
-        if (!current) continue;
-        if (current.time !== expected.time || current.duration !== expected.duration) continue;
+        if (prev[id] !== expected) continue;
         if (!next) next = { ...prev };
         delete next[id];
       }
@@ -73,6 +65,4 @@ export function pinTransientUntilCommitSettles(
   } else {
     clear();
   }
-
-  window.setTimeout(clear, fallbackTimeoutMs);
 }

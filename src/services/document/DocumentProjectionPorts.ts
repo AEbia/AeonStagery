@@ -10,6 +10,8 @@ export interface EditorSaveStatusPort {
 }
 
 export interface SemanticDocumentProjectionRuntimePort {
+  /** Keep background work out of preparation, projection and any rollback. */
+  suspendBackgroundWork?(): () => void;
   projectPreparedScene(scene: PreparedCompiledScene): Promise<void>;
 }
 

@@ -62,32 +62,37 @@ export async function materializeResourceMotionDurations(
   resolveModelPath: (reference: string) => Promise<string>,
   resolvePerformanceDuration?: ResourceMotionDurationResolver,
 ): Promise<void> {
-  const resolver = new ResourceMotionDurationReader(fileAccess);
+  const resolver = new ResourceMotionDurationReader(fileAccess, resolveModelPath, resolvePerformanceDuration);
   const context = new PerformanceSceneContext(scene);
 
-  let sceneEnd = 0;
-  for (const event of context.events) {
-    const source = event.source;
-    if (source.type === 'characterPerformance' && source.params.motion && source.params.motion.kind === 'resource') {
+  // The context has already resolved the canonical order of entrances and
+  // companions. Read independent files concurrently without flooding IPC.
+  const events = context.events.values();
+  const readDurations = async () => {
+    for (const event of events) {
+      const source = event.source;
+      if (source.type !== 'characterPerformance') continue;
       const motion = source.params.motion;
+      if (!motion || motion.kind !== 'resource') continue;
       const resolved = context.resolve(event.locator);
       const target = resolved.ok ? resolved.value.characterId : source.params.target;
       const model = resolved.ok ? resolved.value.model : undefined;
       let duration = motion.durationSeconds && motion.durationSeconds > 0 ? motion.durationSeconds : 1;
       try {
         if (!model) throw new Error('No model bound to the motion target');
-        const selected = await resolvePerformanceDuration?.(model, motion.key);
-        duration = typeof selected === 'number'
-          ? selected
-          : await resolver.read(await resolveModelPath(model), selected?.nativeKey ?? motion.key);
+        duration = await resolver.read(model, motion.key);
       } catch (error) {
         console.warn(`[Live2D] Cannot resolve duration for ${target ?? source.params.target}/${motion.key}; reserving ${duration}s`, error);
       }
       source.params.motion = { ...motion, durationSeconds: Math.max(duration, motion.fadeInSeconds ?? 0) };
     }
-    sceneEnd = Math.max(sceneEnd, event.time + sceneStatementDefinitionRegistry.temporalExtent(source as SceneStatement));
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, context.events.length) }, readDurations));
   if (scene.meta.durationSeconds !== undefined) {
+    let sceneEnd = 0;
+    for (const { time, source } of context.events) {
+      sceneEnd = Math.max(sceneEnd, time + sceneStatementDefinitionRegistry.temporalExtent(source as SceneStatement));
+    }
     scene.meta.durationSeconds = Math.max(scene.meta.durationSeconds, sceneEnd);
   }
 }
@@ -95,14 +100,19 @@ export async function materializeResourceMotionDurations(
 class ResourceMotionDurationReader {
   private readonly files = new Map<string, Promise<string>>();
   private readonly durations = new Map<string, Promise<number>>();
+  private readonly models = new Map<string, Promise<ResourceMotionModel[]>>();
 
-  constructor(private readonly fileAccess: IFileAccess) {}
+  constructor(
+    private readonly fileAccess: IFileAccess,
+    private readonly resolveModelPath: (reference: string) => Promise<string>,
+    private readonly resolvePerformanceDuration?: ResourceMotionDurationResolver,
+  ) {}
 
-  read(modelPath: string, key: string): Promise<number> {
-    const cacheKey = JSON.stringify([modelPath, key]);
+  read(model: string, key: string): Promise<number> {
+    const cacheKey = JSON.stringify([model, key]);
     let result = this.durations.get(cacheKey);
     if (!result) {
-      result = this.readDuration(modelPath, key);
+      result = this.readDuration(model, key);
       this.durations.set(cacheKey, result);
     }
     return result;
@@ -117,17 +127,26 @@ class ResourceMotionDurationReader {
     return result;
   }
 
-  private async readDuration(modelPath: string, key: string): Promise<number> {
-    const models = await this.readModels(modelPath, new Set());
+  private async readDuration(model: string, key: string): Promise<number> {
+    const selected = await this.resolvePerformanceDuration?.(model, key);
+    if (typeof selected === 'number') return selected;
+    // Cache only the root traversal. Recursive WMDL reads must keep their
+    // own ancestor sets for cycle detection.
+    let pending = this.models.get(model);
+    if (!pending) {
+      pending = this.resolveModelPath(model).then(path => this.readModels(path, new Set()));
+      this.models.set(model, pending);
+    }
+    const models = await pending;
     // Match runtime playback: resolve once across the whole composition, then
     // play only that exact group in each constituent model.
-    const availableGroups = [...new Set(models.flatMap((model) => Object.keys(model.groups)))];
-    const requestedKey = key.trim();
-    const leaf = requestedKey.split('/').at(-1);
-    const matches = availableGroups.filter((group) => group.split('/').at(-1) === leaf);
-    const groupKey = availableGroups.includes(requestedKey)
-      ? requestedKey
-      : matches.length === 1 ? matches[0] : requestedKey;
+    let groupKey = (selected?.nativeKey ?? key).trim();
+    if (!models.some(({ groups }) => Object.hasOwn(groups, groupKey))) {
+      const availableGroups = [...new Set(models.flatMap(({ groups }) => Object.keys(groups)))];
+      const leaf = groupKey.split('/').at(-1);
+      const matches = availableGroups.filter((group) => group.split('/').at(-1) === leaf);
+      if (matches.length === 1) groupKey = matches[0];
+    }
     const durations = await Promise.allSettled(models.map(async ({ directory, groups }) => {
       const group = groups[groupKey];
       const definition = Array.isArray(group) ? asRecord(group[0]) : undefined;

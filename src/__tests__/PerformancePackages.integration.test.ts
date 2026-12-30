@@ -79,6 +79,20 @@ async function fixture() {
 }
 
 describe('performance package service and scene integration', () => {
+  it('shares native motion metadata during preparation and reads it afresh on the next edit', async () => {
+    const f = await fixture();
+    const files = { ...nodeFiles, readFile: vi.fn(nodeFiles.readFile) };
+    const service = new PerformancePackageService(files, { getProjectRoot: () => f.project, resolveForRead: f.resolve });
+    const session = await service.createReadSession();
+    const model = path.join(f.source, 'model.model3.json');
+    const select = () => service.resolve(model, 'motion', 'mygo/anon/wave', session);
+    await Promise.all([select(), select()]);
+    await select();
+    expect(files.readFile.mock.calls.filter(([file]) => file.endsWith('wave.motion3.json'))).toHaveLength(1);
+    await fs.writeFile(path.join(f.source, 'wave.motion3.json'), motion(4));
+    expect((await service.resolve(model, 'motion', 'mygo/anon/wave')).file.durationSeconds).toBe(4);
+  });
+
   it('keeps character-specific meanings for a shared model across rename and explicit model rebinding', async () => {
     const f = await fixture();
     const pkg = await f.create(); await f.service.adopt(pkg.destination);
