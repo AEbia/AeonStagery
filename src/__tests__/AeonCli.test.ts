@@ -163,6 +163,55 @@ describe('AeonCli args parser', () => {
 });
 
 describe('AeonCli command surface', () => {
+  it('reports command flags and scopes help without opening a workspace', async () => {
+    const help = await runAeonCli(['catalog', '--help']);
+    expect(help.outcome.envelope).toMatchObject({ ok: true, data: {
+      name: 'catalog', flags: expect.arrayContaining(['--path-prefix', '--capability-text', '--limit']),
+    } });
+    if (help.outcome.envelope.ok) expect(help.outcome.envelope.data).not.toHaveProperty('transactionSchema');
+    const schema = await runAeonCli(['--help']);
+    expect(schema.outcome.envelope).toMatchObject({ ok: true, data: {
+      commands: expect.arrayContaining([expect.objectContaining({ name: 'init', flags: expect.arrayContaining(['--overwrite']) })]),
+      authoringReference: expect.stringContaining('[0.5, 1.15]'),
+    } });
+  });
+
+  it('protects an existing first scene before writing project metadata', async () => {
+    const dir = await makeTempDir('aeon-cli-existing-');
+    const file = path.join(dir, 'act1.json');
+    await fs.writeFile(file, 'original');
+    const result = await runAeonCli(['init', '--project', dir, '--scene', 'act1.json']);
+    expect(result.outcome.exitCode).not.toBe(CLI_EXIT_OK);
+    expect(await fs.readFile(file, 'utf8')).toBe('original');
+    await expect(fs.stat(path.join(dir, 'project.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('creates a custom default scene and applies a camera move to narration', async () => {
+    const project = path.join(await makeTempDir('aeon-cli-first-'), 'new');
+    const args = ['--project', project];
+    for (const invalid of ['../outside.json', 'project.json', 'file.txt']) {
+      expect((await runAeonCli(['init', ...args, '--scene', invalid])).outcome.exitCode).not.toBe(CLI_EXIT_OK);
+    }
+    const scene = 'scenes/act1.json';
+    const init = await runAeonCli(['init', ...args, '--scene', scene, '--scene-id', 'act1', '--title', 'Act 1']);
+    expect(init.outcome.envelope).toMatchObject({ ok: true, data: { project: {
+      defaultSceneId: 'act1', scenes: [{ id: 'act1', path: scene, name: 'Act 1' }],
+    } } });
+    await expect(fs.stat(path.join(project, 'project/main.scene.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const result = await runAeonCli(['apply', ...args, '--payload', JSON.stringify({
+      kind: 'insertStatement', time: 0, statement: {
+        type: 'dialogue', params: { text: 'Narration', durationSeconds: 2 },
+        companions: [{ anchor: 'start', offset: 0, type: 'camera', params: {
+          mode: 'move', zoom: { kind: 'absolute', value: 1.34 }, durationSeconds: 1,
+        } }],
+      },
+    })]);
+    expect(result.outcome.envelope).toMatchObject({ ok: true });
+    const saved = JSON.parse(await fs.readFile(path.join(project, scene), 'utf8'));
+    expect(saved.sceneId).toBe('act1');
+    expect(saved.statements[0].companions[0].params.mode).toBe('move');
+  });
+
   it('exposes schema and command reference without requiring a project', async () => {
     const res = await runAeonCli(['schema', '--family', 'dialogue']);
     expect(res.outcome.exitCode).toBe(CLI_EXIT_OK);

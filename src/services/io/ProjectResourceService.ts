@@ -78,6 +78,7 @@ export interface ImportedResource {
 }
 
 export interface CreateProjectMetadataOptions {
+  readonly initialScene?: { path: string; id: string; title: string };
   videoFormat?: import('../../api/types/video-format').ProjectVideoFormat;
   templates?: ProjectTemplateConfiguration;
 }
@@ -149,8 +150,8 @@ export class ProjectResourceService {
       projectVersion: PROJECT_SCHEMA_VERSION_V2,
       createdAt: now,
       updatedAt: now,
-      defaultSceneId: 'main',
-      scenes: [{ id: 'main', name: 'Main Scene', path: scenePath }],
+      defaultSceneId: options.initialScene?.id ?? 'main',
+      scenes: [{ id: options.initialScene?.id ?? 'main', name: options.initialScene?.title ?? 'Main Scene', path: scenePath }],
       assetRoots: { ...DEFAULT_PROJECT_ASSET_ROOTS },
       ...(options.videoFormat ? { videoFormat: options.videoFormat } : {}),
       templates: normalizeProjectTemplateConfiguration(options.templates),
@@ -163,7 +164,7 @@ export class ProjectResourceService {
     name: string,
     options: CreateProjectMetadataOptions = {},
   ): Promise<ProjectState> {
-    const sceneRelativePath = `${DEFAULT_PROJECT_ASSET_ROOTS.project}/main.scene.json`;
+    const sceneRelativePath = options.initialScene?.path ?? `${DEFAULT_PROJECT_ASSET_ROOTS.project}/main.scene.json`;
     const metadata = await this.createProjectMetadata(name, sceneRelativePath, options);
     const sessionOutcome = this.coordinator.inspect(metadata, this.projectAdapter);
     const compatibleSession = sessionOutcome.status === 'ready' ? sessionOutcome.session : undefined;

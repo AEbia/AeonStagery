@@ -16,6 +16,7 @@ function makeDocument(statements: unknown[]): CurrentSceneDocument {
     meta: {
       title: 'Semantic audio diagnostics',
       characters: [
+        { id: 'guest', name: 'Guest' },
         { id: 'tomori', name: 'Tomori', model: 'figure/tomori/model.json' },
       ],
     },
@@ -24,6 +25,18 @@ function makeDocument(statements: unknown[]): CurrentSceneDocument {
 }
 
 describe('semantic audio diagnostics', () => {
+  it('skips disabled lip sync for offstage speakers and model-less characters', () => {
+    const document = makeDocument([
+      { id: 'enter', time: 1, type: 'characterPresence', params: { id: 'guest', mode: 'enter' } },
+      ...['tomori', 'guest'].map((speakerId, index) => ({
+        id: 'line' + index, time: index * 3, type: 'dialogue',
+        params: { speakerId, text: 'Voice', voice: 'vocal/line.wav', durationSeconds: 2, lipSync: false },
+      })),
+    ]);
+    expect(validateSemanticSceneStructure(document).map(issue => issue.code))
+      .not.toContain(SEMANTIC_AUDIO_DIAGNOSTIC_CODES.dialogueVoiceLipSyncDisabled);
+  });
+
   it('does not warn when dialogue voice duration is unspecified or within duration window', () => {
     const documentUnspecified = makeDocument([
       {
@@ -109,6 +122,9 @@ describe('semantic audio diagnostics', () => {
 
   it('diagnoses dialogue voice with disabled lipSync', () => {
     const document = makeDocument([
+      {
+        id: 'enter', time: 0, type: 'characterPresence', params: { id: 'tomori', mode: 'enter' },
+      },
       {
         id: 'line_lipsync_off',
         time: 1,

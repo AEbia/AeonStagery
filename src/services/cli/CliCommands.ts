@@ -35,7 +35,7 @@ export interface CliRunOptions {
 }
 
 const COMMAND_SUMMARIES: Readonly<Record<CliCommandName, string>> = {
-  init: 'Create a project with optional templates (repeat --template <id> or --templates <id>), register a new v5 scene (--scene), or update canvas format (--width/--height/--fps).',
+  init: 'Create a project with optional templates (repeat --template <id> or --templates <id>), choose the first scene or register another on an existing project (--scene), or update canvas format (--width/--height/--fps).',
   validate: 'Run full schema, semantic, compiler, disk-resource, and Live2D performance validation (--strict exits 1 on errors).',
   compile: 'Compile the scene to runtime timeline actions and return duration, counts, and optional --include-actions.',
   apply: 'Apply one or more semantic authoring operations atomically via --input <file|-> or --payload (supports --dry-run and --expected-revision).',
@@ -154,8 +154,7 @@ function validateCommandFlags(invocation: ParsedCliInvocation): string | null {
   const allowed = ALLOWED_FLAGS_BY_COMMAND[invocation.command];
   for (const key of Object.keys(invocation.flags)) {
     if (!allowed.has(key) && !appOptions(invocation.subcommand).has(key)) {
-      const cliName = key.replace(/([A-Z])/g, '-$1').toLowerCase();
-      return `Unknown option "--${cliName}" for command "${invocation.command}"`;
+      return `Unknown option "${cliFlag(key)}" for command "${invocation.command}"`;
     }
   }
   return null;
@@ -477,18 +476,6 @@ async function runInit(
     );
   }
 
-  if (explicitSceneRelPath) {
-    return makeCliError(
-      'init',
-      {
-        code: 'invalid_arguments',
-        message: 'Cannot pass --scene before the project exists; create the project first, then add scenes with init --scene',
-      },
-      CLI_EXIT_USAGE,
-      startedAt,
-    );
-  }
-
   const videoFormat: ProjectVideoFormat | undefined = partialVideoFormat
     ? {
       width: partialVideoFormat.width ?? DEFAULT_VIDEO_FORMAT.width,
@@ -500,6 +487,12 @@ async function runInit(
   // Create a new project
   const created = await HeadlessProjectWorkspace.createProject({
     projectDir,
+    ...(explicitSceneRelPath ? {
+      sceneRelPath: explicitSceneRelPath,
+      sceneId: asString(payload.sceneId),
+      title: asString(payload.title),
+      overwrite: overwriteParsed.value,
+    } : {}),
     ...(asString(payload.name) ? { name: asString(payload.name) } : {}),
     ...(videoFormat ? { videoFormat } : {}),
     ...(enabledTemplateIds ? { templates: { enabledTemplateIds } } : {}),
@@ -732,6 +725,30 @@ async function runCatalog(
   return mapToolResult('catalog', outcome, startedAt);
 }
 
+function describeCommand(name: CliCommandName) {
+  const flags = [...ALLOWED_FLAGS_BY_COMMAND[name]].map(cliFlag);
+  if (name === 'apply') flags.push('--dry-run', '--expected-revision');
+  const usage = {
+    init: '--project <dir> [--scene <relative.json>] [--name <project>] [--title <scene>] [--scene-id <id>] [--width <px> --height <px> --fps <rate>]',
+    validate: '--project <dir> [--scene <relative.json>] [--strict]',
+    compile: '--project <dir> [--scene <relative.json>] [--include-actions]',
+    apply: '--project <dir> [--scene <relative.json>] (--input <file|-> | --payload <json>) [--dry-run] [--expected-revision <rev>]',
+    catalog: '--project <dir> [--kind <kind> --text <query> --path-prefix <path> --offset <n> --limit <n>] | --reference <path> [--capability-text <query> --capability-offset <n> --capability-limit <n>] | --character <id> [--model <path> --position <json>]',
+    schema: '[--family <name>]',
+    app: '<subcommand> [--launch] [--headless] [--timeout-ms <ms>]',
+  };
+  return { name, summary: COMMAND_SUMMARIES[name], flags, usage: `${name} ${usage[name]}` };
+}
+
+function cliFlag(key: string): string {
+  return '--' + key.replace(/([A-Z])/g, '-$1').toLowerCase();
+}
+
+function describeAppCommands(subcommand?: ParsedCliInvocation['subcommand']) {
+  return APP_SUBCOMMANDS.filter(name => !subcommand || name === subcommand)
+    .map(name => ({ name, summary: APP_SUMMARIES[name], flags: [...appOptions(name)].map(cliFlag) }));
+}
+
 function runSchema(
   payload: Readonly<Record<string, unknown>>,
   startedAt: number,
@@ -758,8 +775,8 @@ function runSchema(
   return makeCliSuccess(
     'schema',
     {
-      commands: CLI_COMMANDS.map((name) => ({ name, summary: COMMAND_SUMMARIES[name] })),
-      appSubcommands: APP_SUBCOMMANDS.map((name) => ({ name, summary: APP_SUMMARIES[name] })),
+      commands: CLI_COMMANDS.map(describeCommand),
+      appSubcommands: describeAppCommands(),
       appFlags: {
         '--control-url <url> --control-token <token>': 'Use a local HTTP bridge directly (AEON_CONTROL_URL and AEON_CONTROL_TOKEN).',
         '--control-file <path>': 'Read the bridge file (AEON_CONTROL_BRIDGE_FILE or <userData>/control-bridge.json).',
@@ -814,7 +831,12 @@ export async function runAeonCli(
   if (invocation.help) {
     return {
       compact: invocation.compact,
-      outcome: runSchema({}, startedAt),
+      outcome: argv[0] === invocation.command
+        ? makeCliSuccess(invocation.command, {
+          ...describeCommand(invocation.command),
+          ...(invocation.command === 'app' ? { appSubcommands: describeAppCommands(invocation.subcommand) } : {}),
+        }, startedAt)
+        : runSchema({}, startedAt),
     };
   }
 

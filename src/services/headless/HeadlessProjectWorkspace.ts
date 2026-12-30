@@ -86,7 +86,8 @@ export interface HeadlessProjectWorkspaceOptions {
   readonly getLibraryRoot?: () => Promise<string | null> | string | null;
 }
 
-export interface CreateHeadlessProjectOptions {
+export interface CreateHeadlessProjectOptions extends Pick<CreateHeadlessSceneOptions, 'title' | 'sceneId' | 'overwrite'> {
+  readonly sceneRelPath?: string;
   readonly projectDir: string;
   readonly name?: string;
   readonly videoFormat?: ProjectVideoFormat;
@@ -904,10 +905,32 @@ export class HeadlessProjectWorkspace {
       () => discovered.packages,
     );
 
+    let initialScene;
+    if (options.sceneRelPath !== undefined) {
+      const contained = resolveContainedScenePath(projectDir, options.sceneRelPath);
+      if (!contained.ok) return { ok: false, code: 'invalid_arguments', message: contained.message };
+      const { sceneRelPath, sceneAbsPath } = contained;
+      if (!sceneRelPath.endsWith('.json') || /^project\.json(?:\/|$)/i.test(sceneRelPath)) {
+        return { ok: false, code: 'invalid_arguments', message: 'Expected a scene .json path distinct from project.json' };
+      }
+      await fileAccess.ensureDir(projectDir);
+      const checked = await ensureContainedScenePath(projectDir, sceneAbsPath);
+      if (!checked.ok) return { ok: false, code: 'invalid_arguments', message: checked.message };
+      if (!options.overwrite && await fileAccess.exists(sceneAbsPath)) {
+        return { ok: false, code: 'scene_already_exists', message: `Scene file already exists at "${sceneRelPath}"` };
+      }
+      initialScene = {
+        path: sceneRelPath,
+        id: options.sceneId?.trim() || 'main',
+        title: options.title?.trim() || path.basename(sceneRelPath, '.json'),
+      };
+    }
+
     const result = await workspaceService.createProjectAt(
       projectDir,
       options.name ?? 'AeonStagery Project',
       {
+        initialScene,
         ...(options.videoFormat ? { videoFormat: options.videoFormat } : {}),
         ...(options.templates ? { templates: options.templates } : {}),
       },
