@@ -80,7 +80,7 @@ class LightingSystem {
   private colorOverlays: PIXI.Graphics[] = [];
   private visualOverlays: PIXI.Graphics[] = [];
   // Targeted panorama overlays live in the camera-affected scene container;
-  // legacy addColorOverlay remains on the UI overlay layer for compatibility.
+  // color overlays use a separate screen-space layer below subtitles.
   private scenePostOverlay: PIXI.Graphics | null = null;
 
   // Proxies for GSAP
@@ -709,7 +709,7 @@ class LightingSystem {
     this.clearVisualOverlays();
     if (!this.visualOverlayState) return;
 
-    const layer = stageManager.getLayer('overlay');
+    const layer = stageManager.getLayer('lightingOverlay');
     for (const entry of this.visualOverlayState.overlays) {
       if (entry.intensity <= 0.001) continue;
       const overlay = new PIXI.Graphics();
@@ -758,7 +758,7 @@ class LightingSystem {
   }
 
   private createColorOverlay(color: number | string, mode: BlendMode): PIXI.Graphics {
-    const layer = stageManager.getLayer('overlay');
+    const layer = stageManager.getLayer('lightingOverlay');
     const overlay = new PIXI.Graphics();
     const hex = typeof color === 'string' ? parseInt(color.replace('#', '0x')) : color;
     overlay.beginFill(hex, 1.0);

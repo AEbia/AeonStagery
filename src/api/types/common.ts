@@ -5,5 +5,6 @@ export type LayerName =
   | 'characters'
   | 'effects'
   | 'customAnimation'
+  | 'lightingOverlay'
   | 'subtitle'
   | 'overlay';

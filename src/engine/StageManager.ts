@@ -8,11 +8,12 @@
  *     background → characters → effects → customAnimation
  *
  *   uiContainer (NOT affected by camera — always full-screen):
- *     subtitle → overlay
+ *     lightingOverlay → subtitle → overlay
  *
  * This ensures subtitles/UI remain readable during zoom/pan/rotate.
  */
 
+import { createStageLayers } from './StageLayers';
 import * as PIXI from 'pixi.js';
 import gsap from 'gsap';
 import type { LayerName, Vec2 } from '../api/types/common';
@@ -33,20 +34,6 @@ import { STAGE_WIDTH, STAGE_HEIGHT } from './StageDimensions';
 import { setStageDimensions } from './StageDimensions';
 import { DEFAULT_VIDEO_FORMAT, type ProjectVideoFormat } from '../api/types/video-format';
 const PREVIEW_RESOLUTION_VALUES: readonly StagePreviewResolution[] = [1, 0.5, 0.25];
-
-/** Layers that move with the camera */
-const SCENE_LAYERS: LayerName[] = [
-  'background',
-  'characters',
-  'effects',
-  'customAnimation',
-];
-
-/** Layers that stay fixed on screen (UI) */
-const UI_LAYERS: LayerName[] = [
-  'subtitle',
-  'overlay',
-];
 
 /** Metadata owned by the stage and attached to Pixi display objects. */
 type StageDisplay = PIXI.Container & {
@@ -182,37 +169,10 @@ class StageManager {
       this.app.stage.eventMode = 'none';
     }
 
-    // ─── Two-tier container hierarchy ───
-    // Scene container: camera transforms apply here
-    this.sceneContainer = new PIXI.Container();
-    this.sceneContainer.sortableChildren = true;
-    this.app.stage.addChild(this.sceneContainer);
-
-    // UI container: always at identity transform (no camera effect)
-    this.uiContainer = new PIXI.Container();
-    this.uiContainer.sortableChildren = true;
-    this.app.stage.addChild(this.uiContainer);
-
-    // Create scene layers (camera-affected)
-    let zIndex = 0;
-    for (const name of SCENE_LAYERS) {
-      const layer = new PIXI.Container();
-      layer.name = name;
-      layer.sortableChildren = true;
-      layer.zIndex = zIndex * 10;
-      zIndex++;
-      this.layers.set(name, layer);
-      this.sceneContainer.addChild(layer);
-    }
-
-    // Create UI layers (camera-independent)
-    for (const name of UI_LAYERS) {
-      const layer = new PIXI.Container();
-      layer.name = name;
-      layer.sortableChildren = true;
-      this.layers.set(name, layer);
-      this.uiContainer.addChild(layer);
-    }
+    const hierarchy = createStageLayers(this.app.stage);
+    this.sceneContainer = hierarchy.sceneContainer;
+    this.uiContainer = hierarchy.uiContainer;
+    this.layers = hierarchy.layers;
 
     this.initialized = true;
     console.log(`[StageManager] Initialized ${STAGE_WIDTH}×${STAGE_HEIGHT} stage (scene + UI layers)`);

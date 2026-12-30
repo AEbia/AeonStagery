@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stageManager } from '../engine/StageManager';
 import gsap from 'gsap';
 import { BLEND_MODES } from '../api/types/blend-mode';
 
@@ -325,6 +326,7 @@ describe('LightingSystem transient effect rebuilds', () => {
 
     tween.progress(0.5);
     expect(layerProxy.addChild).toHaveBeenCalledTimes(1);
+    expect(stageManager.getLayer).toHaveBeenCalledWith('lightingOverlay');
     const firstOverlay = layerProxy.children[0];
     expect(firstOverlay.alpha).toBeCloseTo(0.3, 3);
 
