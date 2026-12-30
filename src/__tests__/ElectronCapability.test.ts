@@ -43,6 +43,7 @@ function createCapability(): ElectronCapability {
       onRequest: vi.fn(() => vi.fn()),
       sendResponse: vi.fn(),
       notifyReady: vi.fn(),
+      loadCliProfile: vi.fn(async () => ({ success: true, exists: false, externalMounts: [] })),
       syncCliProfile: vi.fn(async () => ({ success: true })),
     },
     aiProse: {

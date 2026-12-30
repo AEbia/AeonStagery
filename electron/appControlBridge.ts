@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import * as fs from 'node:fs/promises';
+import { lock } from 'proper-lockfile';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import {
@@ -9,8 +10,9 @@ import {
   type AppControlBridgeInfo,
   type AppControlError,
   type AppControlResponse,
+  type CliProfileSyncOptions,
 } from '../src/api/types/app-control';
-import type { ExternalLibraryMount } from '../src/api/types/project';
+import { MOUNT_ID_PATTERN, type ExternalLibraryMount } from '../src/api/types/project';
 import { CLI_PROFILE_FILENAME, type CliProfileData } from '../src/services/cli/CliProfileDiscovery';
 
 const HOST = '127.0.0.1';
@@ -45,6 +47,87 @@ async function writePrivateJson(filename: string, data: unknown): Promise<void> 
   }
 }
 
+export type CliProfileReadResult =
+  | { readonly status: 'ok'; readonly externalMounts: ExternalLibraryMount[]; readonly libraryRoot?: string; readonly deletedMountIds?: string[] }
+  | { readonly status: 'missing'; readonly externalMounts: [] }
+  | { readonly status: 'invalid'; readonly error: string };
+
+export interface SyncCliProfileResult {
+  readonly filename: string;
+  readonly externalMounts: ExternalLibraryMount[];
+  readonly written: boolean;
+}
+
+function normalizeExternalMounts(mounts: readonly ExternalLibraryMount[]): ExternalLibraryMount[] {
+  const byId = new Map<string, ExternalLibraryMount>();
+  for (const mount of mounts) {
+    const id = mount.id.trim();
+    const mountPath = mount.path.trim();
+    if (MOUNT_ID_PATTERN.test(id) && mountPath) {
+      byId.set(id, { id, path: mountPath });
+    }
+  }
+  return [...byId.values()];
+}
+
+function profileFilename(userDataDir: string, explicitProfilePath?: string): string {
+  const explicit = explicitProfilePath?.trim();
+  return explicit ? path.resolve(explicit) : path.join(userDataDir, CLI_PROFILE_FILENAME);
+}
+
+export async function readCliProfileFile(
+  userDataDir: string,
+  explicitProfilePath?: string,
+): Promise<CliProfileReadResult> {
+  const filename = profileFilename(userDataDir, explicitProfilePath);
+  let raw: string;
+  try {
+    raw = await fs.readFile(filename, 'utf8');
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ENOENT') {
+      return { status: 'missing', externalMounts: [] };
+    }
+    return {
+      status: 'invalid',
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { status: 'invalid', error: `Invalid JSON in CLI profile ${filename}.` };
+  }
+  if (!isRecord(data) || data.version !== 1) {
+    return { status: 'invalid', error: `Unsupported CLI profile format in ${filename}.` };
+  }
+  if (data.externalMounts !== undefined && !Array.isArray(data.externalMounts)) {
+    return { status: 'invalid', error: `Invalid externalMounts field in CLI profile ${filename}.` };
+  }
+
+  const deletedMountIds = Array.isArray(data.deletedMountIds)
+    ? data.deletedMountIds.filter((id): id is string => typeof id === 'string' && MOUNT_ID_PATTERN.test(id))
+    : [];
+  const parsedMounts: ExternalLibraryMount[] = [];
+  if (Array.isArray(data.externalMounts)) {
+    for (const item of data.externalMounts) {
+      if (!isRecord(item) || typeof item.id !== 'string' || typeof item.path !== 'string') continue;
+      parsedMounts.push({ id: item.id, path: item.path });
+    }
+  }
+  const externalMounts = normalizeExternalMounts(parsedMounts);
+  const libraryRoot = typeof data.libraryRoot === 'string' && data.libraryRoot.trim()
+    ? data.libraryRoot.trim()
+    : undefined;
+  return {
+    status: 'ok',
+    externalMounts,
+    ...(deletedMountIds.length ? { deletedMountIds } : {}),
+    ...(libraryRoot ? { libraryRoot } : {}),
+  };
+}
+
 export async function writeCliProfileFile(
   userDataDir: string,
   externalMounts: readonly ExternalLibraryMount[],
@@ -54,10 +137,74 @@ export async function writeCliProfileFile(
     version: 1,
     updatedAt: new Date().toISOString(),
     libraryRoot: userDataDir,
-    externalMounts: externalMounts.map(({ id, path }) => ({ id, path })),
+    externalMounts: normalizeExternalMounts(externalMounts),
   };
   await writePrivateJson(filename, profile);
   return filename;
+}
+
+export async function syncCliProfileFile(
+  userDataDir: string,
+  externalMounts: readonly ExternalLibraryMount[],
+  options: CliProfileSyncOptions = {},
+  explicitProfilePath?: string,
+): Promise<SyncCliProfileResult> {
+  const filename = profileFilename(userDataDir, explicitProfilePath);
+  await fs.mkdir(path.dirname(filename), { recursive: true });
+  // Separate Electron main processes can share a profile, including its first creation.
+  const release = await lock(filename, {
+    realpath: false,
+    retries: { retries: 60, minTimeout: 20, maxTimeout: 250, randomize: true },
+  });
+  try {
+    const existing = await readCliProfileFile(userDataDir, explicitProfilePath);
+    if (existing.status === 'invalid') throw new Error(existing.error);
+
+    const incoming = normalizeExternalMounts(externalMounts);
+    const current = new Map(existing.externalMounts.map(mount => [mount.id, mount]));
+    const deleted = new Set(existing.status === 'ok' ? existing.deletedMountIds : []);
+    if (options.replace) {
+      const before = new Map(options.baseline.map(mount => [mount.id, mount.path]));
+      const ids = new Set(incoming.map(mount => mount.id));
+      for (const id of before.keys()) {
+        if (!ids.has(id)) {
+          current.delete(id);
+          deleted.add(id);
+        }
+      }
+      for (const mount of incoming) {
+        if (before.get(mount.id) !== mount.path) {
+          current.set(mount.id, mount);
+          deleted.delete(mount.id);
+        }
+      }
+    } else {
+      // Old origins may still cache mounts removed by an explicit edit.
+      for (const mount of incoming) {
+        if (!current.has(mount.id) && !deleted.has(mount.id)) current.set(mount.id, mount);
+      }
+    }
+
+    const next = [...current.values()];
+    if (existing.status === 'ok'
+      && JSON.stringify(next) === JSON.stringify(existing.externalMounts)
+      && JSON.stringify([...deleted]) === JSON.stringify(existing.deletedMountIds ?? [])) {
+      return { filename, externalMounts: next, written: false };
+    }
+    const libraryRoot = explicitProfilePath?.trim() && existing.status === 'ok'
+      ? existing.libraryRoot : userDataDir;
+    const profile: CliProfileData = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      ...(libraryRoot ? { libraryRoot } : {}),
+      externalMounts: next,
+      ...(deleted.size ? { deletedMountIds: [...deleted] } : {}),
+    };
+    await writePrivateJson(filename, profile);
+    return { filename, externalMounts: next, written: true };
+  } finally {
+    await release();
+  }
 }
 
 async function removeOwnedDiscoveryFile(filename: string, info: AppControlBridgeInfo): Promise<void> {

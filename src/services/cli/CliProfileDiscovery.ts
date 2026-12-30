@@ -8,6 +8,7 @@ export const CLI_PROFILE_FILENAME = 'cli-profile.json';
 export interface CliProfileData {
   version: 1;
   updatedAt?: string;
+  deletedMountIds?: string[];
   libraryRoot?: string;
   externalMounts?: ExternalLibraryMount[];
 }

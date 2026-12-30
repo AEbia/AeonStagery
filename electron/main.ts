@@ -28,9 +28,10 @@ function getDevRendererUrl(): URL {
   return new URL(configuredUrl);
 }
 
-// Isolate e2e runs from the developer's real userData profile.
-if (process.env.AEON_E2E_USER_DATA) {
-  app.setPath('userData', process.env.AEON_E2E_USER_DATA);
+// Isolate e2e runs or explicit userData overrides from the default profile.
+const userDataOverride = process.env.AEON_E2E_USER_DATA?.trim() || process.env.AEON_USER_DATA?.trim();
+if (userDataOverride) {
+  app.setPath('userData', path.resolve(userDataOverride));
 }
 
 // Enable hardware acceleration for WebCodecs

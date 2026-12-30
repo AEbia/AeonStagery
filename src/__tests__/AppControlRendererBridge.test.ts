@@ -1,9 +1,12 @@
 /** @vitest-environment jsdom */
-import { posix } from 'node:path';
-import { renderHook, waitFor } from '@testing-library/react';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, posix } from 'node:path';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { Application, Container } from 'pixi.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mockDeep } from 'vitest-mock-extended';
+import { readCliProfileFile, syncCliProfileFile, writeCliProfileFile } from '../../electron/appControlBridge';
 import { ExportAdapter } from '../api/adapters/ExportAdapter';
 import { resolveExportEncoding } from '../api/exportEncoding';
 import type { AppControlAction } from '../api/types/app-control';
@@ -15,7 +18,9 @@ import type { AeonStageryElectronAPI } from '../api/types/window';
 import type { BootstrapContext } from '../engine/Bootstrapper';
 import { createDefaultLightingSnapshot } from '../engine/LightingSnapshot';
 import { AppControlRendererBridge, type AppControlRendererDependencies } from '../services/app-control/AppControlRendererBridge';
-import { useAppControlBridge } from '../ui/hooks/useAppControlBridge';
+import { discoverCliProfile } from '../services/cli/CliProfileDiscovery';
+import { settingsManager, useSettings } from '../ui/SettingsStore';
+import { mergeExternalLibraryMounts, useAppControlBridge } from '../ui/hooks/useAppControlBridge';
 
 const custom = vi.hoisted(() => ({
   seek: vi.fn(), captureFrame: vi.fn(async () => null), getActiveAnimationCount: () => 0,
@@ -125,6 +130,7 @@ it('syncs mounts independently of readiness and keeps the editor subscription ac
   vi.stubGlobal('aeonStageryAPI', { appControl: control });
   const unsubscribe = vi.fn();
   control.onRequest.mockReturnValue(unsubscribe);
+  control.loadCliProfile.mockResolvedValue({ success: true, exists: false, externalMounts: [] });
   control.syncCliProfile.mockRejectedValueOnce(new Error('profile unavailable')).mockResolvedValue({ success: true });
   context.services.projectWorkspace.getCurrentProject.mockReturnValue(null);
   context.stores.document.getCurrentSceneDocumentView.mockReturnValue(null);
@@ -138,7 +144,7 @@ it('syncs mounts independently of readiness and keeps the editor subscription ac
   hook.rerender({ ready: true, libraries: mounts });
   expect(control.onRequest.mock.invocationCallOrder[0]).toBeLessThan(control.notifyReady.mock.invocationCallOrder[0]);
   hook.rerender({ ready: true, libraries: [] });
-  await waitFor(() => expect(control.syncCliProfile.mock.calls).toEqual([[mounts], [[]]]));
+  await waitFor(() => expect(control.syncCliProfile.mock.calls).toEqual([[mounts], [[], { replace: true, baseline: mounts }]]));
   expect(control.onRequest).toHaveBeenCalledOnce();
   expect(control.notifyReady).toHaveBeenCalledOnce();
   const receive = control.onRequest.mock.calls[0][0];
@@ -148,6 +154,156 @@ it('syncs mounts independently of readiness and keeps the editor subscription ac
   })));
   hook.unmount();
   expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+it('hydrates mounts from cli-profile before notifyReady and never overwrites with [] on cold start or lock contention', async () => {
+  const context = mockDeep<BootstrapContext>();
+  const control = mockDeep<AeonStageryElectronAPI['appControl']>();
+  vi.stubGlobal('aeonStageryAPI', { appControl: control });
+  control.onRequest.mockReturnValue(vi.fn());
+  control.syncCliProfile.mockResolvedValue({ success: true });
+
+  const profileMounts = [{
+    id: 'game',
+    path: 'C:/Users/admin/AppData/Local/WebGAL_Terre_MyGO_v3.1.0/public/games/short/game',
+  }];
+  let resolveProfile!: (value: { success: boolean; exists: boolean; externalMounts: typeof profileMounts }) => void;
+  control.loadCliProfile.mockImplementation(() => new Promise(resolve => { resolveProfile = resolve; }));
+
+  const onHydrate = vi.fn();
+  const hook = renderHook(
+    ({ ready, libraries }) => useAppControlBridge(context, ready, libraries, onHydrate),
+    { initialProps: { ready: true, libraries: [] as Array<{ id: string; path: string }> } },
+  );
+
+  // While cli-profile hydration is pending, neither syncCliProfile([]) nor notifyReady() may run.
+  expect(control.syncCliProfile).not.toHaveBeenCalled();
+  expect(control.notifyReady).not.toHaveBeenCalled();
+
+  resolveProfile({ success: true, exists: true, externalMounts: profileMounts });
+
+  await waitFor(() => expect(onHydrate).toHaveBeenCalledExactlyOnceWith(profileMounts));
+  await waitFor(() => expect(control.notifyReady).toHaveBeenCalledOnce());
+  expect(onHydrate.mock.invocationCallOrder[0]).toBeLessThan(control.notifyReady.mock.invocationCallOrder[0]);
+  // Even before the parent rerenders with hydrated libraries, empty [] must never be synced.
+  expect(control.syncCliProfile).not.toHaveBeenCalled();
+
+  // Rerendering with the hydrated mounts settles cleanly without redundant writes.
+  hook.rerender({ ready: true, libraries: profileMounts });
+  await Promise.resolve();
+  expect(control.syncCliProfile).not.toHaveBeenCalled();
+
+  // Only a subsequent explicit user edit removes mounts with replace:true.
+  hook.rerender({ ready: true, libraries: [] });
+  await waitFor(() => expect(control.syncCliProfile).toHaveBeenCalledExactlyOnceWith([], { replace: true, baseline: profileMounts }));
+});
+
+it('merges origin-local mounts with cli-profile mounts without dropping either', async () => {
+  const context = mockDeep<BootstrapContext>();
+  const control = mockDeep<AeonStageryElectronAPI['appControl']>();
+  vi.stubGlobal('aeonStageryAPI', { appControl: control });
+  control.onRequest.mockReturnValue(vi.fn());
+  control.syncCliProfile.mockResolvedValue({ success: true });
+
+  const profileMounts = [{ id: 'game', path: 'C:\\Assets\\Game\\' }];
+  const localMounts = [
+    { id: 'game', path: 'C:/Assets/OldGame' },
+    { id: 'local', path: 'D:/LocalLib' },
+  ];
+  const expectedMerged = [
+    { id: 'game', path: 'C:/Assets/Game' },
+    { id: 'local', path: 'D:/LocalLib' },
+  ];
+  expect(mergeExternalLibraryMounts(localMounts, profileMounts)).toEqual(expectedMerged);
+
+  control.loadCliProfile.mockResolvedValue({ success: true, exists: true, externalMounts: profileMounts });
+  const onHydrate = vi.fn();
+  const hook = renderHook(
+    ({ ready, libraries }) => useAppControlBridge(context, ready, libraries, onHydrate),
+    { initialProps: { ready: true, libraries: localMounts } },
+  );
+
+  await waitFor(() => expect(onHydrate).toHaveBeenCalledExactlyOnceWith(expectedMerged));
+  await waitFor(() => expect(control.syncCliProfile).toHaveBeenCalledExactlyOnceWith(expectedMerged));
+  hook.rerender({ ready: true, libraries: expectedMerged });
+  await Promise.resolve();
+  expect(control.syncCliProfile).toHaveBeenCalledOnce();
+});
+
+it('does not block notifyReady or overwrite cli-profile with [] when loading cli-profile fails', async () => {
+  const context = mockDeep<BootstrapContext>();
+  const control = mockDeep<AeonStageryElectronAPI['appControl']>();
+  vi.stubGlobal('aeonStageryAPI', { appControl: control });
+  control.onRequest.mockReturnValue(vi.fn());
+  control.loadCliProfile.mockResolvedValue({
+    success: false, exists: true, externalMounts: [], error: 'Invalid JSON',
+  });
+  control.syncCliProfile.mockResolvedValue({ success: true });
+
+  renderHook(
+    ({ ready, libraries }) => useAppControlBridge(context, ready, libraries, vi.fn()),
+    { initialProps: { ready: true, libraries: [] } },
+  );
+
+  await waitFor(() => expect(control.notifyReady).toHaveBeenCalledOnce());
+  expect(control.syncCliProfile).not.toHaveBeenCalled();
+});
+
+it('recovers cli-profile externalMounts into SettingsStore when localStorage starts empty and keeps cli-profile intact', async () => {
+  const userData = await fs.mkdtemp(join(tmpdir(), 'aeon-profile-hydrate-'));
+  const previousMounts = settingsManager.get('externalLibraryMounts');
+  try {
+    settingsManager.set('externalLibraryMounts', []);
+    const mountPath = join(userData, 'games', 'short', 'game');
+    await writeCliProfileFile(userData, [{ id: 'game--assets-', path: mountPath }]);
+
+    const context = mockDeep<BootstrapContext>();
+    const control = mockDeep<AeonStageryElectronAPI['appControl']>();
+    vi.stubGlobal('aeonStageryAPI', { appControl: control });
+    control.onRequest.mockReturnValue(vi.fn());
+    control.loadCliProfile.mockImplementation(async () => {
+      const read = await readCliProfileFile(userData);
+      return read.status === 'ok'
+        ? { success: true, exists: true, externalMounts: read.externalMounts }
+        : read.status === 'missing'
+          ? { success: true, exists: false, externalMounts: [] }
+          : { success: false, exists: true, externalMounts: [], error: read.error };
+    });
+    control.syncCliProfile.mockImplementation(async (mounts, options) => {
+      await syncCliProfileFile(userData, mounts, options);
+      return { success: true };
+    });
+
+    const hook = renderHook(() => {
+      const { settings, setSetting } = useSettings();
+      useAppControlBridge(context, true, settings.externalLibraryMounts, (hydrated) => {
+        setSetting('externalLibraryMounts', hydrated);
+      });
+      return { settings, setSetting };
+    });
+
+    await waitFor(() => expect(control.notifyReady).toHaveBeenCalledOnce());
+    // SettingsStore (used by ProjectResourceService/Bootstrapper) has hydrated @mount/game--assets- before ready.
+    const expectedPath = mountPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    expect(settingsManager.get('externalLibraryMounts')).toEqual([{ id: 'game--assets-', path: expectedPath }]);
+    expect(hook.result.current.settings.externalLibraryMounts).toEqual([{ id: 'game--assets-', path: expectedPath }]);
+    // cli-profile.json was never wiped to [].
+    expect(discoverCliProfile({ AEON_USER_DATA: userData })).toEqual({
+      libraryRoot: userData,
+      externalMounts: [{ id: 'game--assets-', path: mountPath }],
+    });
+    expect(control.syncCliProfile).not.toHaveBeenCalled();
+
+    // Explicit post-hydration removal still persists cleanly to cli-profile.json.
+    act(() => {
+      hook.result.current.setSetting('externalLibraryMounts', []);
+    });
+    await waitFor(() => expect(discoverCliProfile({ AEON_USER_DATA: userData }).externalMounts).toEqual([]));
+    hook.unmount();
+  } finally {
+    settingsManager.set('externalLibraryMounts', previousMounts);
+    await fs.rm(userData, { recursive: true, force: true });
+  }
 });
 
 describe('editor control requests', () => {
@@ -347,4 +503,31 @@ describe('render requests', () => {
     render.mockResolvedValueOnce({ success: false, error: 'encoder failed' });
     expect(await call('render', { outputPath: '/out.mp4' })).toMatchObject({ error: { code: 'render_failed' } });
   });
+});
+
+it('drops cached IDs deleted by another origin without syncing them back', async () => {
+  const context = mockDeep<BootstrapContext>();
+  const control = mockDeep<AeonStageryElectronAPI['appControl']>();
+  vi.stubGlobal('aeonStageryAPI', { appControl: control });
+  control.loadCliProfile.mockResolvedValue({
+    success: true, exists: true, externalMounts: [], deletedMountIds: ['game'],
+  });
+  const hydrate = vi.fn();
+  renderHook(() => useAppControlBridge(context, false, [{ id: 'game', path: '/old' }], hydrate));
+  await waitFor(() => expect(hydrate).toHaveBeenCalledExactlyOnceWith([]));
+  expect(control.syncCliProfile).not.toHaveBeenCalled();
+});
+
+it('loads explicit mounts independently of default localStorage', async () => {
+  const context = mockDeep<BootstrapContext>();
+  const control = mockDeep<AeonStageryElectronAPI['appControl']>();
+  vi.stubGlobal('aeonStageryAPI', { appControl: control });
+  const custom = [{ id: 'custom', path: '/custom' }];
+  control.loadCliProfile.mockResolvedValue({
+    success: true, exists: true, externalMounts: custom, explicitProfile: true,
+  });
+  const hydrate = vi.fn();
+  renderHook(() => useAppControlBridge(context, false, [{ id: 'local', path: '/local' }], hydrate));
+  await waitFor(() => expect(hydrate).toHaveBeenCalledExactlyOnceWith(custom, true));
+  expect(control.syncCliProfile).not.toHaveBeenCalled();
 });

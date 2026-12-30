@@ -7,9 +7,16 @@ import {
   type AppControlIpcRequest,
   type AppControlIpcResponse,
   type AppControlStatusResult,
+  type CliProfileLoadResult,
+  type CliProfileSyncOptions,
 } from '../../src/api/types/app-control';
 import { MOUNT_ID_PATTERN, type ExternalLibraryMount } from '../../src/api/types/project';
-import { AppControlBridgeServer, writeCliProfileFile, type AppControlDispatchResult } from '../appControlBridge';
+import {
+  AppControlBridgeServer,
+  readCliProfileFile,
+  syncCliProfileFile,
+  type AppControlDispatchResult,
+} from '../appControlBridge';
 import { createWindowSenderGuards, type IpcWindowContext } from './windows';
 
 function timeoutMs(action: AppControlAction): number {
@@ -24,22 +31,60 @@ function isExternalLibraryMount(value: unknown): value is ExternalLibraryMount {
     && 'path' in value && typeof value.path === 'string' && value.path.trim().length > 0;
 }
 
+function parseSyncCliProfileOptions(value: unknown): CliProfileSyncOptions | null {
+  if (value === undefined) return {};
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const candidate = value as Record<string, unknown>;
+  if (candidate.replace !== undefined && typeof candidate.replace !== 'boolean') return null;
+  if (!candidate.replace) return {};
+  if (!Array.isArray(candidate.baseline) || !candidate.baseline.every(isExternalLibraryMount)) return null;
+  return { replace: true, baseline: candidate.baseline };
+}
+
 export function registerAppControlHandlers(windows: IpcWindowContext, headless: boolean) {
   const { isMainWindowFrameSender } = createWindowSenderGuards(windows);
   const pending = new Map<string, (result: AppControlDispatchResult) => void>();
   let rendererReady = false;
   let server: AppControlBridgeServer | undefined;
+  let profileWriteQueue: Promise<unknown> = Promise.resolve();
 
-  ipcMain.handle('appControl:syncCliProfile', async (event, mounts: unknown) => {
+  ipcMain.handle('appControl:loadCliProfile', async (event): Promise<CliProfileLoadResult> => {
+    if (!isMainWindowFrameSender(event)) {
+      return { success: false, exists: false, externalMounts: [], error: 'Unauthorized CLI profile sender.' };
+    }
+    const explicit = process.env.AEON_CLI_PROFILE?.trim();
+    const source = explicit ? { explicitProfile: true } : {};
+    const result = await readCliProfileFile(app.getPath('userData'), explicit);
+    if (result.status === 'ok') {
+      return {
+        success: true, exists: true, ...source, externalMounts: result.externalMounts,
+        ...(result.deletedMountIds ? { deletedMountIds: result.deletedMountIds } : {}),
+      };
+    }
+    if (result.status === 'missing') {
+      return { success: true, exists: false, ...source, externalMounts: [] };
+    }
+    return { success: false, exists: true, ...source, externalMounts: [], error: result.error };
+  });
+
+  ipcMain.handle('appControl:syncCliProfile', async (event, mounts: unknown, rawOptions?: unknown) => {
     if (!isMainWindowFrameSender(event)) {
       return { success: false, error: 'Unauthorized CLI profile sender.' };
     }
     if (!Array.isArray(mounts) || !mounts.every(isExternalLibraryMount)) {
       return { success: false, error: 'Invalid external library mounts.' };
     }
+    const options = parseSyncCliProfileOptions(rawOptions);
+    if (!options) {
+      return { success: false, error: 'Invalid CLI profile sync options.' };
+    }
+    const operation = profileWriteQueue.then(async () => {
+      await syncCliProfileFile(app.getPath('userData'), mounts, options, process.env.AEON_CLI_PROFILE);
+      return { success: true as const };
+    });
+    profileWriteQueue = operation.catch(() => {});
     try {
-      await writeCliProfileFile(app.getPath('userData'), mounts);
-      return { success: true };
+      return await operation;
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }

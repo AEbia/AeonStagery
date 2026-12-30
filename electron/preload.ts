@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AeonStageryElectronAPI } from '../src/api/types/window';
-import type { AppControlIpcRequest, AppControlIpcResponse } from '../src/api/types/app-control';
+import type {
+  AppControlIpcRequest,
+  AppControlIpcResponse,
+  CliProfileSyncOptions,
+} from '../src/api/types/app-control';
 import type { ExternalLibraryMount } from '../src/api/types/project';
 import type { UpdateStatus } from '../src/api/types/updater';
 import type {
@@ -123,7 +127,12 @@ const electronAPI = {
     },
     sendResponse: (response: AppControlIpcResponse) => ipcRenderer.send('appControl:response', response),
     notifyReady: () => ipcRenderer.send('appControl:rendererReady'),
-    syncCliProfile: (mounts: readonly ExternalLibraryMount[]) => ipcRenderer.invoke('appControl:syncCliProfile', mounts),
+    loadCliProfile: () => ipcRenderer.invoke('appControl:loadCliProfile'),
+    syncCliProfile: (mounts: readonly ExternalLibraryMount[], options?: CliProfileSyncOptions) => (
+      options === undefined
+        ? ipcRenderer.invoke('appControl:syncCliProfile', mounts)
+        : ipcRenderer.invoke('appControl:syncCliProfile', mounts, options)
+    ),
   },
   crash: {
     record: (report: CrashReport) => ipcRenderer.invoke('crash:record', report),

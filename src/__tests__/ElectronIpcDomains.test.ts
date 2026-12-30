@@ -150,10 +150,10 @@ describe('Electron IPC domain composition', () => {
     const channels = [...electron.handlers.keys(), ...electron.listeners.keys()];
     const counts = Object.fromEntries([
       ['aiProse', 8], ['aiConversation', 2], ['fs', 14], ['dialog', 2], ['templates', 4],
-      ['app', 5], ['appControl', 3], ['betaState', 2], ['crash', 4], ['workspaceTools', 8], ['projectAgent', 30],
+      ['app', 5], ['appControl', 4], ['betaState', 2], ['crash', 4], ['workspaceTools', 8], ['projectAgent', 30],
       ['collaborationServer', 5], ['path', 7], ['updater', 4], ['export', 1],
     ]);
-    expect(channels).toHaveLength(99);
+    expect(channels).toHaveLength(100);
     expect(channels).toContain('fs:openFolder');
     for (const [domain, count] of Object.entries(counts)) {
       expect(channels.filter(channel => channel.startsWith(`${domain}:`))).toHaveLength(count);
@@ -172,17 +172,58 @@ describe('Electron IPC domain composition', () => {
     expect([...electron.protocols.keys()].sort()).toEqual(['aeon-runtime', 'asset']);
   });
 
-  it('accepts CLI profile updates only from the editor main frame', async () => {
+  it('accepts CLI profile loads and updates only from the editor main frame and protects existing mounts', async () => {
     const mounts = [{ id: 'art', path: join(electron.userData, 'art') }];
-    const sync = (event: IpcMainInvokeEvent) => invoke('appControl:syncCliProfile', event, mounts);
+    const extra = { id: 'game', path: join(electron.userData, 'game') };
+    const sync = (event: IpcMainInvokeEvent, value = mounts, options?: unknown) => (
+      invoke('appControl:syncCliProfile', event, value, options)
+    );
+    expect(await invoke('appControl:loadCliProfile', eventFor(agent.window))).toMatchObject({ success: false });
+    expect(await invoke('appControl:loadCliProfile', eventFor(editor.window))).toEqual({
+      success: true, exists: false, externalMounts: [],
+    });
+
     expect(await sync(eventFor(agent.window))).toMatchObject({ success: false });
     expect(await sync(eventFor(editor.window, tools.window.webContents.mainFrame))).toMatchObject({ success: false });
     expect(await sync(eventFor(editor.window))).toEqual({ success: true });
     const invalid = [{ id: '../invalid', path: 'art' }];
     expect(await invoke('appControl:syncCliProfile', eventFor(editor.window), invalid)).toMatchObject({ success: false });
+    expect(await sync(eventFor(editor.window), mounts, { replace: 'yes' })).toMatchObject({ success: false });
+
+    // Empty sync without replace:true must preserve existing externalMounts.
+    expect(await sync(eventFor(editor.window), [])).toEqual({ success: true });
+    expect(await invoke('appControl:loadCliProfile', eventFor(editor.window))).toEqual({
+      success: true, exists: true, externalMounts: mounts,
+    });
     expect(discoverCliProfile({ AEON_USER_DATA: electron.userData })).toEqual({
       libraryRoot: electron.userData, externalMounts: mounts,
     });
+
+    // Non-replacing sync with another mount merges with existing profile mounts.
+    expect(await sync(eventFor(editor.window), [extra])).toEqual({ success: true });
+    expect(discoverCliProfile({ AEON_USER_DATA: electron.userData })).toEqual({
+      libraryRoot: electron.userData, externalMounts: [...mounts, extra],
+    });
+
+    // Explicit replace:true allows clearing mounts after user action.
+    expect(await sync(eventFor(editor.window), [], { replace: true, baseline: [...mounts, extra] })).toEqual({ success: true });
+    expect(discoverCliProfile({ AEON_USER_DATA: electron.userData })).toEqual({
+      libraryRoot: electron.userData, externalMounts: [],
+    });
+
+    // Honors explicit AEON_CLI_PROFILE override when loading mounts.
+    const explicitProfile = join(electron.userData, 'explicit-cli-profile.json');
+    await writeFile(explicitProfile, JSON.stringify({ version: 1, libraryRoot: extra.path, externalMounts: [extra] }), 'utf8');
+    vi.stubEnv('AEON_CLI_PROFILE', explicitProfile);
+    expect(await invoke('appControl:loadCliProfile', eventFor(editor.window))).toEqual({
+      success: true, exists: true, explicitProfile: true, externalMounts: [extra],
+    });
+    expect(await sync(eventFor(editor.window), mounts, { replace: true, baseline: [extra] }))
+      .toEqual({ success: true });
+    expect(discoverCliProfile({ AEON_CLI_PROFILE: explicitProfile })).toEqual({
+      libraryRoot: extra.path, externalMounts: mounts,
+    });
+    expect(discoverCliProfile({ AEON_USER_DATA: electron.userData }).externalMounts).toEqual([]);
   });
 
   it('routes concurrent HTTP requests to the ready editor and fails pending work on renderer loss', async () => {

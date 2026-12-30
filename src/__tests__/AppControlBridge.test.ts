@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AppControlBridgeServer,
+  readCliProfileFile,
+  syncCliProfileFile,
   writeCliProfileFile,
   type AppControlDispatchResult,
 } from '../../electron/appControlBridge';
@@ -168,4 +170,62 @@ it('round-trips the current library and mounts through CLI profile discovery', a
   await writeCliProfileFile(userData, []);
   expect(discoverCliProfile(env)).toEqual({ libraryRoot: userData, externalMounts: [] });
   expect(await fs.readdir(userData)).toEqual(['cli-profile.json']);
+});
+
+it('preserves existing cli-profile mounts on non-replacing sync and supports explicit replacement', async () => {
+  const game = { id: 'game', path: join(userData, 'game') };
+  const extra = { id: 'extra', path: join(userData, 'extra') };
+  const env = { AEON_USER_DATA: userData };
+
+  expect(await readCliProfileFile(userData)).toEqual({ status: 'missing', externalMounts: [] });
+
+  await writeCliProfileFile(userData, [game]);
+  expect(await readCliProfileFile(userData)).toEqual({
+    status: 'ok',
+    libraryRoot: userData,
+    externalMounts: [game],
+  });
+
+  // Cold-start / lock-contended empty sync without replace:true must NOT wipe mounts.
+  const preserved = await syncCliProfileFile(userData, []);
+  expect(preserved).toMatchObject({ written: false, externalMounts: [game] });
+  expect(discoverCliProfile(env)).toEqual({ libraryRoot: userData, externalMounts: [game] });
+
+  // Non-replacing sync with another mount merges without dropping or clobbering existing IDs.
+  const merged = await syncCliProfileFile(userData, [
+    { id: 'game', path: join(userData, 'stale-game') },
+    extra,
+  ]);
+  expect(merged).toMatchObject({ written: true, externalMounts: [game, extra] });
+  expect(discoverCliProfile(env)).toEqual({ libraryRoot: userData, externalMounts: [game, extra] });
+
+  // Explicit post-hydration replacement updates or clears mounts.
+  const replaced = await syncCliProfileFile(userData, [], { replace: true, baseline: [game, extra] });
+  expect(replaced).toMatchObject({ written: true, externalMounts: [] });
+  expect(discoverCliProfile(env)).toEqual({ libraryRoot: userData, externalMounts: [] });
+});
+
+it('refuses to overwrite a corrupt cli-profile on non-replacing sync', async () => {
+  const filename = join(userData, 'cli-profile.json');
+  await fs.writeFile(filename, '{broken-json', 'utf8');
+  expect(await readCliProfileFile(userData)).toMatchObject({ status: 'invalid' });
+  await expect(syncCliProfileFile(userData, [])).rejects.toThrow(/Invalid JSON/);
+  expect(await fs.readFile(filename, 'utf8')).toBe('{broken-json');
+});
+
+it('serializes concurrent merges and applies stale editor changes only to edited IDs', async () => {
+  const a = { id: 'a', path: join(userData, 'a') };
+  const b = { id: 'b', path: join(userData, 'b') };
+  const c = { id: 'c', path: join(userData, 'c') };
+  await Promise.all([a, b].map(mount => syncCliProfileFile(userData, [mount])));
+  const merged = await readCliProfileFile(userData);
+  expect(merged).toMatchObject({ externalMounts: expect.arrayContaining([a, b]) });
+
+  const removed = await syncCliProfileFile(userData, [], { replace: true, baseline: [a] });
+  expect(removed.externalMounts).toEqual([b]);
+  const stale = await syncCliProfileFile(userData, [a, c], { replace: true, baseline: [a] });
+  expect(stale.externalMounts).toEqual([b, c]);
+  expect((await syncCliProfileFile(userData, [a])).written).toBe(false);
+  const restored = await syncCliProfileFile(userData, [a], { replace: true, baseline: [] });
+  expect(restored.externalMounts).toEqual([b, c, a]);
 });

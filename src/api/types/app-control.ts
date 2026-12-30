@@ -1,9 +1,24 @@
 import type { ExportEncodingInfo } from './export';
+import type { ExternalLibraryMount } from './project';
 import type { ProjectVideoFormat } from './video-format';
 
 export const APP_CONTROL_BRIDGE_FILENAME = 'control-bridge.json';
 export const APP_CONTROL_ACTIONS = ['status', 'open', 'reload', 'snapshot', 'render', 'cancel'] as const;
 export type AppControlAction = typeof APP_CONTROL_ACTIONS[number];
+
+export interface CliProfileLoadResult {
+  readonly success: boolean;
+  readonly exists: boolean;
+  readonly deletedMountIds?: readonly string[];
+  readonly explicitProfile?: boolean;
+  readonly externalMounts: ExternalLibraryMount[];
+  readonly error?: string;
+}
+
+export type CliProfileSyncOptions =
+  | { readonly replace?: false }
+  // Apply only edits since this renderer's last snapshot to the latest file.
+  | { readonly replace: true; readonly baseline: readonly ExternalLibraryMount[] };
 
 export interface AppControlBridgeInfo {
   readonly version: 1;

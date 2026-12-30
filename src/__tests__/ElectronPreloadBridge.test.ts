@@ -39,8 +39,12 @@ describe('Electron preload bridge contracts', () => {
     expect(ipc.removeListener).toHaveBeenCalledWith(channel, listener);
 
     const mounts = [{ id: 'art', path: '/art' }];
+    await bridge.appControl.loadCliProfile();
+    expect(ipc.invoke).toHaveBeenLastCalledWith('appControl:loadCliProfile');
     await bridge.appControl.syncCliProfile(mounts);
     expect(ipc.invoke).toHaveBeenLastCalledWith('appControl:syncCliProfile', mounts);
+    await bridge.appControl.syncCliProfile([], { replace: true, baseline: [] });
+    expect(ipc.invoke).toHaveBeenLastCalledWith('appControl:syncCliProfile', [], { replace: true, baseline: [] });
   });
 
   it('forwards credential status notifications and unsubscribes without exposing IPC events', () => {
