@@ -46,7 +46,7 @@ The Cubism 3/4/5 framework and shaders are bundled through `untitled-pixi-live2d
 | `caseless` | 0.12.0 | Apache-2.0 | [npm](https://registry.npmjs.org/caseless/-/caseless-0.12.0.tgz) |
 | `concat-stream` | 2.0.0 | MIT | [npm](https://registry.npmjs.org/concat-stream/-/concat-stream-2.0.0.tgz) |
 | `debug` | 4.4.3 | MIT | [npm](https://registry.npmjs.org/debug/-/debug-4.4.3.tgz) |
-| `dompurify` | 3.2.7 | (MPL-2.0 OR Apache-2.0) | [npm](https://registry.npmjs.org/dompurify/-/dompurify-3.2.7.tgz) |
+| `dompurify` | 3.4.8 | (MPL-2.0 OR Apache-2.0) | [npm](https://registry.npmjs.org/dompurify/-/dompurify-3.4.8.tgz) |
 | `earcut` | 3.2.3 | ISC | [npm](https://registry.npmjs.org/earcut/-/earcut-3.2.3.tgz) |
 | `electron-updater` | 6.8.9 | MIT | [npm](https://registry.npmjs.org/electron-updater/-/electron-updater-6.8.9.tgz) |
 | `env-paths` | 2.2.1 | MIT | [npm](https://registry.npmjs.org/env-paths/-/env-paths-2.2.1.tgz) |
@@ -71,7 +71,7 @@ The Cubism 3/4/5 framework and shaders are bundled through `untitled-pixi-live2d
 | `lodash.isequal` | 4.5.0 | MIT | [npm](https://registry.npmjs.org/lodash.isequal/-/lodash.isequal-4.5.0.tgz) |
 | `loose-envify` | 1.4.0 | MIT | [npm](https://registry.npmjs.org/loose-envify/-/loose-envify-1.4.0.tgz) |
 | `marked` | 14.0.0 | MIT | [npm](https://registry.npmjs.org/marked/-/marked-14.0.0.tgz) |
-| `monaco-editor` | 0.55.1 | MIT | [npm](https://registry.npmjs.org/monaco-editor/-/monaco-editor-0.55.1.tgz) |
+| `monaco-editor` | 0.56.0 | MIT | [npm](https://registry.npmjs.org/monaco-editor/-/monaco-editor-0.56.0.tgz) |
 | `ms` | 2.1.3 | MIT | [npm](https://registry.npmjs.org/ms/-/ms-2.1.3.tgz) |
 | `parse-cache-control` | 1.0.1 | BSD-3-Clause | [npm](https://registry.npmjs.org/parse-cache-control/-/parse-cache-control-1.0.1.tgz) |
 | `parse-svg-path` | 0.2.0 | MIT | [npm](https://registry.npmjs.org/parse-svg-path/-/parse-svg-path-0.2.0.tgz) |

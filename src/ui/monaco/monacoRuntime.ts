@@ -1,4 +1,4 @@
-type MonacoApi = typeof import('monaco-editor/esm/vs/editor/editor.api.js');
+type MonacoApi = typeof import('monaco-editor/editor');
 type MonacoEditorComponent = typeof import('@monaco-editor/react').default;
 
 export type MonacoRuntime = {
@@ -13,16 +13,14 @@ let monacoRuntimePromise: Promise<MonacoRuntime> | null = null;
 export function loadMonacoRuntime(): Promise<MonacoRuntime> {
   monacoRuntimePromise ??= Promise.all([
     import('@monaco-editor/react'),
-    import('monaco-editor/esm/vs/editor/editor.api.js'),
-    import('monaco-editor/esm/vs/language/json/monaco.contribution.js'),
-    import('monaco-editor/esm/vs/editor/editor.worker?worker'),
-    import('monaco-editor/esm/vs/language/json/json.worker?worker'),
-  ]).then(([editorModule, monacoApi, _jsonContribution, editorWorkerModule, jsonWorkerModule]) => {
+    import('monaco-editor/editor'),
+    import('monaco-editor/editor/editor.worker.js?worker'),
+    import('monaco-editor/languages/features/json/json.worker.js?worker'),
+    import('monaco-editor/features/register.all'),
+    import('monaco-editor/languages/features/json/register'),
+  ]).then(([editorModule, monacoApi, editorWorkerModule, jsonWorkerModule]) => {
     const Editor = editorModule.default;
-    editorModule.loader.config({
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- editor.api plus separately loaded language contributions supplies the runtime; the loader types require editor.main and its unused bundled languages.
-      monaco: monacoApi as any,
-    });
+    editorModule.loader.config({ monaco: monacoApi });
 
     const EditorWorker = editorWorkerModule.default;
     const JsonWorker = jsonWorkerModule.default;
