@@ -153,6 +153,22 @@ describe('collaborative text draft inputs', () => {
     expect(screen.queryByRole('spinbutton', { name: 'Disabled number' })?.tagName).toBe('DIV');
   });
 
+  it('keeps the latest numeric edit visible while earlier commits arrive', () => {
+    const onChange = vi.fn();
+    const field = (value: number) => <InlineNumericInput ariaLabel="时长" value={value} step="0.1" onChange={onChange} />;
+    const { rerender } = render(field(1));
+    const input = screen.getByRole('spinbutton', { name: '时长' });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    rerender(field(1.1));
+    expect(input.textContent).toContain('1.2');
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(onChange).toHaveBeenLastCalledWith(1.3, false);
+    rerender(field(1.3));
+    rerender(field(1.1));
+    expect(input.textContent).toContain('1.1');
+  });
+
   it('adjusts a numeric scrubber from the keyboard', () => {
     const onChange = vi.fn();
     render(<InlineNumericInput ariaLabel="时间" value={1} step="0.1" onChange={onChange} />);

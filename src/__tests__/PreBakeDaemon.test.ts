@@ -153,6 +153,80 @@ describe('PreBakeDaemon', () => {
     daemon.dispose();
   });
 
+  it('reuses coverage before a late edit and skips a fully covered cold scan', async () => {
+    const { PreBakeDaemon } = await import('../engine/daemons/PreBakeDaemon');
+    const daemon = new PreBakeDaemon();
+    const store = new SnapshotStore();
+    const scene = { ...createScene(), durationSeconds: 100 };
+    const models = new Map([['cubism5', { params: new Float32Array([1]), opacities: new Float32Array([1]) }]]);
+    for (let time = 0; time <= 100; time += 2) store.insert(time, models);
+    const seed = store.findBefore(94);
+    mocks.bakePreparedRange.mockResolvedValue({ snapshotHistory: [] });
+    daemon.attach(store, scene);
+    daemon.triggerColdScan();
+    await vi.runAllTimersAsync();
+    expect(mocks.bakePreparedRange).not.toHaveBeenCalled();
+
+    store.invalidateAfter(95);
+    daemon.attach(store, scene);
+    daemon.triggerColdScan();
+    await vi.runAllTimersAsync();
+    expect(mocks.bakePreparedRange).toHaveBeenCalledTimes(1);
+    expect(mocks.bakePreparedRange).toHaveBeenCalledWith(
+      scene, expect.any(Map), expect.any(Number), 94, 100, 2, seed, true,
+    );
+    daemon.dispose();
+  });
+
+  it('cancels the old bake before preparation and resumes only for the committed scene', async () => {
+    const { eventBus } = await import('../api/events');
+    const { PreBakeDaemon } = await import('../engine/daemons/PreBakeDaemon');
+    const daemon = new PreBakeDaemon();
+    const store = new SnapshotStore();
+    const scene = createScene();
+    let finish!: (result: unknown) => void;
+    mocks.bakePreparedRange.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ snapshotHistory: [] });
+    daemon.attach(store, scene);
+    daemon.triggerColdScan();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(mocks.bakePreparedRange).toHaveBeenCalledTimes(1);
+    const resume = daemon.suspendForProjection();
+    expect(mocks.cancel).toHaveBeenCalled();
+    finish({ snapshotHistory: [{ time: 1, models: new Map([['old', {}]]) }] });
+    eventBus.emit('scene:pause');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(store.size).toBe(0);
+    const updated = { ...scene, durationSeconds: 8 };
+    daemon.detach();
+    daemon.attach(store, updated);
+    daemon.triggerColdScan();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mocks.bakePreparedRange).toHaveBeenCalledTimes(1);
+    resume();
+    await vi.runAllTimersAsync();
+    expect(mocks.bakePreparedRange).toHaveBeenCalledTimes(2);
+    expect(mocks.bakePreparedRange.mock.calls[1][0]).toBe(updated);
+    daemon.dispose();
+  });
+
+  it('does not restart a background scan when playback resumes during an edit', async () => {
+    const { eventBus } = await import('../api/events');
+    const { PreBakeDaemon } = await import('../engine/daemons/PreBakeDaemon');
+    const daemon = new PreBakeDaemon();
+    mocks.bakePreparedRange.mockResolvedValue({ snapshotHistory: [] });
+    daemon.attach(new SnapshotStore(), createScene());
+    const resume = daemon.suspendForProjection();
+    eventBus.emit('scene:play');
+    resume();
+    await vi.runAllTimersAsync();
+    expect(mocks.bakePreparedRange).not.toHaveBeenCalled();
+    eventBus.emit('scene:pause');
+    await vi.runAllTimersAsync();
+    expect(mocks.bakePreparedRange).toHaveBeenCalled();
+    daemon.dispose();
+  });
+
   it('coalesces repeated process requests into a single active bake loop', async () => {
     const { PreBakeDaemon } = await import('../engine/daemons/PreBakeDaemon');
     const daemon = new PreBakeDaemon();

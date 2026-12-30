@@ -422,17 +422,13 @@ class ScriptEngine {
     // CharacterSynchronizer and otherwise keeps the SDK path (ADR-0033).
     void this.prewarmMotionCurves(compiledScript);
 
+    // Subscribe before resuming so the daemon sees scene:play on a live edit.
+    preBakeDaemon.attach(this.snapshotStore, preparedScene);
     if (wasPlaying) {
       this.play();
+    } else {
+      preBakeDaemon.triggerColdScan();
     }
-
-    // Attach PreBakeDaemon — it handles all background snapshot scheduling
-    preBakeDaemon.attach(
-      this.snapshotStore,
-      preparedScene,
-    );
-    // Start with a cold scan to establish baseline coverage
-    preBakeDaemon.triggerColdScan();
 
     hookSystem.execute('scene:load', { sceneId: compiledScript.sceneId });
   }

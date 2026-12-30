@@ -42,7 +42,7 @@ function fixture() {
       params: { target: 'alice', motion: { kind: 'resource', key: 'wave' } },
     }],
   };
-  return { document, pipeline, files, read };
+  return { document, pipeline, files, read, fileAccess };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -85,6 +85,33 @@ describe('Live2D resource motion extent', () => {
     const bundle = await pipeline.processDocument(document);
     expect(bundle.prepared.durationSeconds).toBe(12);
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolves a large model once for 50 actions and observes refreshed files on the next edit', async () => {
+    const { document, files, read, fileAccess } = fixture();
+    const model = '/project/figure/alice.model3.json';
+    const groups = Object.fromEntries(Array.from({ length: 25 }, (_, i) => {
+      const file = `motion-${i}.motion3.json`;
+      files.set(`/project/figure/${file}`, JSON.stringify({ Meta: { Duration: 2 } }));
+      return [`move-${i}`, [{ File: file }]];
+    }));
+    files.set(model, JSON.stringify({ FileReferences: { Motions: groups } }));
+    document.statements = Array.from({ length: 50 }, (_, i) => ({
+      id: `action-${i}`, time: i, type: 'characterPerformance',
+      params: { target: 'alice', motion: { kind: 'resource', key: `move-${i % 25}` } },
+    }));
+    const resolvePath = vi.fn(async () => model);
+    const dirname = vi.spyOn(fileAccess, 'dirname');
+    document.meta.durationSeconds = 1;
+    await materializeResourceMotionDurations(document, fileAccess, resolvePath);
+    expect(document.meta.durationSeconds).toBe(51);
+    expect(read).toHaveBeenCalledTimes(26);
+    expect(resolvePath).toHaveBeenCalledTimes(1);
+    expect(dirname).toHaveBeenCalledTimes(1);
+    files.set('/project/figure/motion-24.motion3.json', JSON.stringify({ Meta: { Duration: 4 } }));
+    await materializeResourceMotionDurations(document, fileAccess, resolvePath);
+    expect(document.meta.durationSeconds).toBe(53);
+    expect(resolvePath).toHaveBeenCalledTimes(2);
   });
 
   it('resolves the model active at the motion time and unique motion key suffixes', async () => {

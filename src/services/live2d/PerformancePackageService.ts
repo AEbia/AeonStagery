@@ -124,6 +124,7 @@ export interface PerformancePackageReadSession {
   readonly disabledLibraryPackages?: readonly DisabledLibraryPerformancePackage[];
   readonly diagnostics: readonly PerformancePackageDiagnostic[];
   readonly models: Map<string, Promise<Live2DPerformanceReadResult>>;
+  readonly selections?: Map<string, Promise<PerformancePackageSelection>>;
   readonly projectRoot: string | null;
 }
 
@@ -677,6 +678,7 @@ export class PerformancePackageService {
       ...(disabledLibraryPackages.length ? { disabledLibraryPackages } : {}),
       diagnostics,
       models: new Map(),
+      selections: new Map(),
       projectRoot: root,
     };
   }
@@ -684,6 +686,17 @@ export class PerformancePackageService {
   async resolve(model: string, kind: PerformanceKind, key: string, session?: PerformancePackageReadSession): Promise<PerformancePackageSelection> {
     const read = session ?? await this.createReadSession();
     if (read.projectRoot !== this.options.getProjectRoot()) throw new PerformancePackageResolutionError('stale-session', 'Active project changed during package resolution');
+    // Source timing and runtime preparation share this session. Read the
+    // selected file once even if many statements reference the same motion.
+    const cacheKey = JSON.stringify([model, kind, key]);
+    const cached = read.selections?.get(cacheKey);
+    if (cached) return cached;
+    const selection = this.resolveSelection(model, kind, key, read);
+    read.selections?.set(cacheKey, selection);
+    return selection;
+  }
+
+  private async resolveSelection(model: string, kind: PerformanceKind, key: string, read: PerformancePackageReadSession): Promise<PerformancePackageSelection> {
     let pending = read.models.get(model);
     if (!pending) { pending = new Live2DPerformanceSourceReader(this.files, this.options.resolveForRead).read(model); read.models.set(model, pending); }
     const source = await pending;

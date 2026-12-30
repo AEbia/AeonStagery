@@ -352,9 +352,10 @@ export class CubismPixiLive2DAdapter implements Live2DRuntimeAdapter {
     advanceMotionOnly: () => {
       // The native runtime advances motion queues inside its own update pass.
     },
-    stepBakeFrame: (model, deltaMs, renderer, label, flushCore) => {
+    stepBakeFrame: (model, deltaMs, _renderer, _label, flushCore) => {
+      // CubismPixiModel.update runs the SDK simulation and captures the pose
+      // before drawing. Snapshot baking needs no Pixi/WebGL render pass.
       model?.update?.(Math.max(0, deltaMs));
-      this.controls.renderForBake(model, renderer ?? null, label, undefined);
       if (flushCore !== false) model?.syncInputParameters?.();
     },
     flushIdleState: async (model) => {

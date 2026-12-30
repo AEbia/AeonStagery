@@ -9,17 +9,19 @@ describe('Cubism Pixi runtime controls', () => {
   it('matches the authored blink pose in a bake frame and a direct seek at the same scene time', async () => {
     const stage = new CubismPixiLive2DAdapter().createModelHandle('stage', createCubismModelFixture().model);
     const bake = new CubismPixiLive2DAdapter().createModelHandle('bake', createCubismModelFixture().model);
+    const renderer = { render: vi.fn() };
     try {
       stage.blink.set(true, 1000, 0.75, 0);
       await stage.performance.restoreSeekState({ id: 'stage', targetSceneTime: 0.75 });
       bake.blink.set(true, 1000, 0.75, 0);
       await submitLive2DBakeFrameBatch({
-        operations: [{ handle: bake, isCurrent: () => true, sceneTimeSeconds: 0.75 }],
+        operations: [{ handle: bake, isCurrent: () => true, sceneTimeSeconds: 0.75, renderer: renderer as any }],
         deltaMs: 1000 / 30, isCurrent: () => true,
       });
       const values = (handle: typeof stage) => handle.parameters.getParameterValues()?.filter((parameter) => parameter.name.includes('Eye'));
       expect(values(bake)?.map((parameter) => parameter.value)).toEqual(values(stage)?.map((parameter) => parameter.value));
       expect(values(bake)?.[0].value).toBeCloseTo(0.5);
+      expect(renderer.render).not.toHaveBeenCalled();
     } finally {
       stage.dispose({ mode: 'destroy' });
       bake.dispose({ mode: 'destroy' });

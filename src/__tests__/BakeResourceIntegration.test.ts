@@ -46,6 +46,19 @@ function fixture(registry?: WmdlConfigRegistry) {
 describe('Bake resource integration', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it('does not start loading the old scene when cancelled during performance preparation', async () => {
+    const { engine, adapter, bake } = fixture();
+    const preparing = deferred<void>();
+    vi.spyOn(Live2DModelResources.prototype, 'configurePerformances').mockReturnValueOnce(preparing.promise);
+    const pending = bake(1);
+    engine.cancel();
+    preparing.resolve();
+    expect((await pending).snapshotHistory).toEqual([]);
+    expect(adapter.createModel).not.toHaveBeenCalled();
+    expect((await bake(2)).snapshotHistory).toHaveLength(1);
+    engine.destroy();
+  });
+
   it('permanently closes during creation without publishing models or snapshots', async () => {
     const { engine, adapter, controls, bake } = fixture();
     const ready = deferred<Live2DResourceModel>();

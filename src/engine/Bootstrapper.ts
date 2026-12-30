@@ -332,7 +332,9 @@ export function bootstrap(options?: {
   let sceneFileService: SceneFileService;
   const templatePackageCatalog = new TemplatePackageCatalog([...BUILTIN_TEMPLATE_PACKAGES]);
 
-  const projectionRuntime = new ScriptEngineSemanticRuntimeAdapter(getScriptEngine);
+  const projectionRuntime = new ScriptEngineSemanticRuntimeAdapter(
+    getScriptEngine, () => preBakeDaemon.suspendForProjection(),
+  );
   const durationSink = new PlaybackStoreDurationSink((duration) => playbackStore._setDuration(duration));
 
   const editorSaveStatusPort: EditorSaveStatusPort = {

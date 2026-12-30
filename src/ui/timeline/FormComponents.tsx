@@ -255,6 +255,7 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
   const safeValue = value ?? 0;
   const canonicalValueRef = useRef(safeValue);
   canonicalValueRef.current = safeValue;
+  const pendingValues = useRef<number[]>([]);
   const numericGestureRef = useRef<NumericInputGesture | null>(null);
   useEffect(() => () => numericGestureRef.current?.cancel(), []);
 
@@ -280,7 +281,7 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
         if (finished) return;
         finish();
         controller.abort();
-        setLocalValue(canonicalValueRef.current.toString());
+        setLocalValue((pendingValues.current.at(-1) ?? canonicalValueRef.current).toString());
         setIsDraggingState(false);
         setIsSnappedState(false);
       },
@@ -295,6 +296,14 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
   const [localValue, setLocalValue] = useState(safeValue.toString());
   const [isEditing, setIsEditing] = useState(false);
   const [isDraggingState, setIsDraggingState] = useState(false);
+
+  const commitNumber = (next: number, gesture?: NumericInputGesture) => {
+    const pending = pendingValues.current;
+    if (next !== (pending.at(-1) ?? canonicalValueRef.current)) pending.push(next);
+    setLocalValue(next.toString());
+    if (gesture) onChange(next, false, gesture);
+    else onChange(next, false);
+  };
 
   const isNormalizedAxis = inferNormalizedBounds && (dragLabel === 'X' || dragLabel === 'Y');
   const resolvedMin = min ?? (isNormalizedAxis ? '0' : undefined);
@@ -640,8 +649,12 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
 
       if (!Number.isFinite(rounded)) return;
 
-      setLocalValue(rounded.toString());
-      onChange(rounded, isTransient, interaction.gesture);
+      if (isTransient) {
+        setLocalValue(rounded.toString());
+        onChange(rounded, true, interaction.gesture);
+      } else {
+        commitNumber(rounded, interaction.gesture);
+      }
     };
 
 
@@ -868,7 +881,14 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
   useEffect(() => {
     if (lastPropValueRef.current !== safeValue) {
       lastPropValueRef.current = safeValue;
-      if (!isEditing && !dragRef.current.isDragging) {
+      // A previous commit can arrive after another step or drag. Consume
+      // matching local values in order, including any coalesced steps.
+      // An unrelated value (undo, remote edit or normalization) takes over.
+      const pending = pendingValues.current;
+      const index = pending.indexOf(safeValue);
+      if (index < 0) pending.length = 0;
+      else pending.splice(0, index + 1);
+      if (!pending.length && !isEditing && !dragRef.current.isDragging && !isPointerDraggingTrackRef.current) {
         setLocalValue(safeValue.toString());
       }
     }
@@ -961,8 +981,7 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
         const basePrecision = decIndex >= 0 ? stepStr.length - decIndex - 1 : 0;
         const factor = Math.pow(10, Math.min(basePrecision, 6));
         const rounded = Math.round(finalValue * factor) / factor;
-        setLocalValue(rounded.toString());
-        onChange(rounded, false, interaction.gesture); // final
+        commitNumber(rounded, interaction.gesture);
       }
     };
 
@@ -1005,8 +1024,7 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
     const factor = Math.pow(10, Math.min(precision, 6));
     nextValue = Math.round(nextValue * factor) / factor;
 
-    setLocalValue(nextValue.toString());
-    onChange(nextValue, false);
+    commitNumber(nextValue);
   };
 
   const curNum = parseFloat(localValue) || 0;
@@ -1091,20 +1109,19 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
             const basePrecision = decIndex >= 0 ? stepStr.length - decIndex - 1 : 0;
             const factor = Math.pow(10, Math.min(basePrecision, 6));
             const rounded = Math.round(clamped * factor) / factor;
-            if (rounded !== safeValue) {
-              setLocalValue(rounded.toString());
-              onChange(rounded, false);
+            if (rounded !== (pendingValues.current.at(-1) ?? safeValue)) {
+              commitNumber(rounded);
               return;
             }
           }
-          setLocalValue(safeValue.toString());
+          setLocalValue((pendingValues.current.at(-1) ?? safeValue).toString());
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
             e.currentTarget.blur();
           } else if (e.key === 'Escape') {
             e.preventDefault();
-            setLocalValue(safeValue.toString());
+            setLocalValue((pendingValues.current.at(-1) ?? safeValue).toString());
             setIsEditing(false);
           }
         }}
@@ -1200,7 +1217,7 @@ export const InlineNumericInput = React.memo(({ value, disabled = false, onChang
         aria-disabled={disabled || undefined}
         aria-label={ariaLabel ?? (ariaLabelledBy ? undefined : dragLabel ?? '数值')}
         aria-labelledby={ariaLabelledBy}
-        aria-valuenow={safeValue}
+        aria-valuenow={curNum}
         aria-valuemin={hasMin ? minVal : undefined}
         aria-valuemax={hasMax ? maxVal : undefined}
         data-testid={dataTestId}

@@ -38,6 +38,28 @@ function makeCoordinator() {
 }
 
 describe('SemanticDocumentCoordinator coalescing', () => {
+  it('suspends background work before preparation and releases it even if preparation fails', async () => {
+    const order: string[] = [];
+    const pipeline = new SemanticScenePipeline({
+      resolveAsset: async source => source,
+      prepareSource: async source => {
+        order.push('prepare');
+        if (source.sceneId === 'invalid') throw new Error('prepare failed');
+        return source;
+      },
+    });
+    const coordinator = new SemanticDocumentCoordinator(new DocumentStore(), pipeline, {
+      suspendBackgroundWork: () => {
+        order.push('suspend');
+        return () => { order.push('resume'); };
+      },
+      projectPreparedScene: async () => { order.push('project'); },
+    });
+    await coordinator.applyDocument(makeDocument('first'));
+    await expect(coordinator.applyDocument({ ...makeDocument('bad'), sceneId: 'invalid' })).rejects.toThrow('prepare failed');
+    expect(order).toEqual(['suspend', 'prepare', 'project', 'resume', 'suspend', 'prepare', 'resume']);
+  });
+
   it('projects only the leading and final documents of a burst batch', async () => {
     const { store, runtime, coordinator } = makeCoordinator();
 

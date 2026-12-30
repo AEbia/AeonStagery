@@ -114,7 +114,14 @@ export class SemanticDocumentCoordinator {
   ): Promise<SemanticSceneBundle> {
     return new Promise((resolve, reject) => {
       const entry: BatchEntry = {
-        run: () => this.projectDocument(prepare, path),
+        run: async () => {
+          const resume = this.runtime.suspendBackgroundWork?.();
+          try {
+            return await this.projectDocument(prepare, path);
+          } finally {
+            resume?.();
+          }
+        },
         resolve: bundle => { if (bundle) resolve(bundle); }, reject,
       };
       this.schedule(entry, options.coalesce !== false);

@@ -123,9 +123,8 @@ export interface Live2DRuntimeControlPort {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
   advanceMotionOnly(model: any, utTimeMs: number): void;
   /**
-   * Full bake frame: advance the model, flush the internal/Core update, render
-   * into the adapter-owned bake RenderTexture (or advance without render when
-   * the Cubism 2 runtime allows it), and flush the core model parameters.
+   * Advance a snapshot frame and flush the model parameters. Only runtimes
+   * that require drawing to advance their state should render here.
    * `deltaMs === 0` renders/advances with the model's current accumulated
    * delta (used right after an idle flush). `flushCore === false` skips the
    * trailing coreModel.update() (warm-up/initial positions that historically
