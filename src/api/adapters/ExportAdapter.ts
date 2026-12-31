@@ -1,6 +1,9 @@
 import type { ExportConfig, ExportProgress, ExportResult, ExportEncodingInfo, ExportVideoCodec, FFmpegVideoOptions, ExportOperationResult } from '../types/export';
 import { classifyExportFailure, EXPORT_CONTAINER_CODECS, ExportEncodingError, getFFmpegEncoderCandidates, getSoftwareEncoder, resolveExportEncoding } from '../exportEncoding';
 import { FrameCaptureEngine } from '../../engine/export/FrameCaptureEngine';
+import type { ICaptureBackend } from '../../engine/export/ICaptureBackend';
+import type { PreparedCompiledScene } from '../types/semantic-scene';
+import type { ProjectVideoFormat } from '../types/video-format';
 import { AudioMixer, AudioResourceCache } from '../../engine/export/AudioMixer';
 import { WebCodecsBackend } from '../../engine/export/WebCodecsBackend';
 import { RawPixelsBackend } from '../../engine/export/RawPixelsBackend';
@@ -19,7 +22,16 @@ type FrameCaptureDependencies = ConstructorParameters<typeof FrameCaptureEngine>
 type ExportPlaybackAdapter = FrameCaptureDependencies[1] & {
   getCurrentTime(): number;
   getBasePath?(): string;
+  isPlaying?(): boolean;
+  play?(): void;
 };
+type ExportDocumentStore = Pick<DocumentStore, 'getPreparedSceneSnapshot'>;
+export interface StillFrameCaptureOptions extends ProjectVideoFormat {
+  readonly times: readonly number[];
+  readonly includeSubtitles: boolean;
+  readonly outputPath: string;
+  readonly backend: ICaptureBackend;
+}
 type ExportVoiceLipSyncTarget = ConstructorParameters<typeof ExportVoiceLipSync>[0];
 type ResolveDependency<Dependency> = Dependency extends () => infer Resolved ? Resolved : Dependency;
 type ResolvedFrameCaptureLive2DManager = ResolveDependency<FrameCaptureDependencies[3]>;
@@ -31,7 +43,7 @@ export class ExportAdapter implements IExportAdapter {
   private captureEngine: FrameCaptureEngine;
   private audioMixer: AudioMixer;
   private playbackAdapter: ExportPlaybackAdapter;
-  private documentStore: DocumentStore;
+  private documentStore: ExportDocumentStore;
   private electronAPI: ExportElectronAPI | null;
   private operationInProgress = false;
 
@@ -50,7 +62,7 @@ export class ExportAdapter implements IExportAdapter {
     playbackAdapter: ExportPlaybackAdapter,
     lightingSystem: FrameCaptureDependencies[2],
     private readonly live2DManager: ExportLive2DDependency,
-    documentStore: DocumentStore,
+    documentStore: ExportDocumentStore,
     electronAPI: ExportElectronAPI | null,
     projectResources?: ProjectResourceService | null,
   ) {
@@ -78,6 +90,59 @@ export class ExportAdapter implements IExportAdapter {
     this.operationInProgress = true;
     try { return await this.runExport(config, onProgress, signal); }
     finally { this.operationInProgress = false; }
+  }
+
+  /** Share the video export lock, scene preparation and renderer with still captures. */
+  async captureFrames(options: StillFrameCaptureOptions, signal: AbortSignal): Promise<void> {
+    if (this.operationInProgress) throw new Error('Another export is in progress.');
+    signal.throwIfAborted();
+    const preparedScene = this.documentStore.getPreparedSceneSnapshot();
+    if (!preparedScene || !options.times.length) throw new Error('A prepared scene and frame times are required.');
+    const { times, fps, width, height, backend, outputPath, includeSubtitles } = options;
+    const playback = this.playbackAdapter;
+    const originalTime = playback.getCurrentTime();
+    const wasPlaying = playback.isPlaying?.();
+    this.operationInProgress = true;
+    try {
+      playback.pause();
+      const start = times.reduce((a, b) => Math.min(a, b));
+      const end = times.reduce((a, b) => Math.max(a, b)) + 1 / fps;
+      const voiceLipSync = await this.prepareVoiceLipSync(preparedScene, start, end, new AudioResourceCache(), signal);
+      await this.captureEngine.capture({
+        width, height, fps, rangeStart: times[0], rangeEnd: end, frameTimes: times,
+        backend, outputPath, codec: 'png', bitrateBps: 0, onProgress: () => {},
+        visualRuntime: createPreparedFrameCaptureVisualRuntime(preparedScene), voiceLipSync,
+        signal, includeSubtitles, isolateUI: false,
+      });
+    } finally {
+      try {
+        await playback.seek(originalTime, true);
+        if (wasPlaying) playback.play?.();
+      } finally {
+        this.operationInProgress = false;
+      }
+    }
+  }
+
+  private async prepareVoiceLipSync(
+    scene: PreparedCompiledScene, start: number, end: number, audioCache: AudioResourceCache, signal?: AbortSignal,
+  ): Promise<ExportVoiceLipSync> {
+    const target = typeof this.live2DManager === 'function' ? this.live2DManager() : this.live2DManager;
+    const sync = new ExportVoiceLipSync(target,
+      (speaker) => lipSyncEngine.stop(speaker),
+      (text, duration, offset) => lipSyncEngine.computeTextMouthOpenness(text, duration, offset));
+    const basePath = this.playbackAdapter.getBasePath?.() ?? '';
+    await sync.prepare(scene, start, end, async (voiceScene) => {
+      signal?.throwIfAborted();
+      const sources = await this.audioMixer.collectPreparedSources(voiceScene, 0, basePath, audioCache);
+      signal?.throwIfAborted();
+      const source = sources.find((candidate) => candidate.path);
+      if (!source) throw new Error('Voice audio is unavailable for export lip sync.');
+      const result = await this.electronAPI!.fs.readFile(source.path);
+      if (!result.success || !result.data) throw new Error(result.error || 'Cannot read voice audio for export lip sync.');
+      return result.data;
+    });
+    return sync;
   }
 
   async estimateSize(config: ExportSizeEstimateConfig, signal?: AbortSignal) {
@@ -198,22 +263,9 @@ export class ExportAdapter implements IExportAdapter {
         onProgress({ phase: 'capture', percent: 0, frame: 0, totalFrames, encoding: encodingInfo });
         const backendAPI = { ...this.electronAPI!.export, cancelExport: cancel };
         const backend = attempt.native ? new WebCodecsBackend(backendAPI) : new RawPixelsBackend(backendAPI);
-        const mouthTarget = typeof this.live2DManager === 'function' ? this.live2DManager() : this.live2DManager;
-        const voiceLipSync = new ExportVoiceLipSync(mouthTarget,
-          (speaker) => lipSyncEngine.stop(speaker),
-          (text, duration, offset) => lipSyncEngine.computeTextMouthOpenness(text, duration, offset));
+        const voiceLipSync = isSubtitleOnly || isSubtitleChroma ? undefined
+          : await this.prepareVoiceLipSync(preparedScene, rangeStart, rangeEnd, audioCache, signal);
         try {
-          if (!isSubtitleOnly && !isSubtitleChroma) {
-            await voiceLipSync.prepare(preparedScene, rangeStart, rangeEnd, async (voiceScene) => {
-              const sources = await this.audioMixer.collectPreparedSources(voiceScene, 0, basePath, audioCache);
-              signal?.throwIfAborted();
-              const source = sources.find((candidate) => candidate.path);
-              if (!source) throw new Error('Voice audio is unavailable for export lip sync.');
-              const result = await this.electronAPI!.fs.readFile(source.path);
-              if (!result.success || !result.data) throw new Error(result.error || 'Cannot read voice audio for export lip sync.');
-              return result.data;
-            });
-          }
           signal?.throwIfAborted();
           const captureResult = await this.captureEngine.capture({
             fps, rangeStart, rangeEnd, width, height, fit: config.fit,
@@ -235,7 +287,7 @@ export class ExportAdapter implements IExportAdapter {
           captured = true;
           break;
         } catch (error) {
-          voiceLipSync.dispose();
+          voiceLipSync?.dispose();
           if (signal?.aborted || !(error instanceof ExportEncodingError)
             || classifyExportFailure(error.message) === 'output' || index === attempts.length - 1) throw error;
           // Wait for the old process and pending writes before opening the next

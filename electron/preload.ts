@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AeonStageryElectronAPI } from '../src/api/types/window';
+import type {
+  AppControlIpcRequest,
+  AppControlIpcResponse,
+  CliProfileSyncOptions,
+} from '../src/api/types/app-control';
+import type { ExternalLibraryMount } from '../src/api/types/project';
 import type { UpdateStatus } from '../src/api/types/updater';
 import type {
   WorkspaceRuntimeSnapshot,
@@ -112,6 +118,21 @@ const electronAPI = {
     getDefaultProjectsPath: () => ipcRenderer.invoke('app:getDefaultProjectsPath'),
     restart: () => ipcRenderer.invoke('app:restart'),
     openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
+  },
+  appControl: {
+    onRequest: (callback: (request: AppControlIpcRequest) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, request: AppControlIpcRequest) => callback(request);
+      ipcRenderer.on('appControl:request', listener);
+      return () => { ipcRenderer.removeListener('appControl:request', listener); };
+    },
+    sendResponse: (response: AppControlIpcResponse) => ipcRenderer.send('appControl:response', response),
+    notifyReady: () => ipcRenderer.send('appControl:rendererReady'),
+    loadCliProfile: () => ipcRenderer.invoke('appControl:loadCliProfile'),
+    syncCliProfile: (mounts: readonly ExternalLibraryMount[], options?: CliProfileSyncOptions) => (
+      options === undefined
+        ? ipcRenderer.invoke('appControl:syncCliProfile', mounts)
+        : ipcRenderer.invoke('appControl:syncCliProfile', mounts, options)
+    ),
   },
   crash: {
     record: (report: CrashReport) => ipcRenderer.invoke('crash:record', report),

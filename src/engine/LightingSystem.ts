@@ -80,7 +80,7 @@ class LightingSystem {
   private colorOverlays: PIXI.Graphics[] = [];
   private visualOverlays: PIXI.Graphics[] = [];
   // Targeted panorama overlays live in the camera-affected scene container;
-  // legacy addColorOverlay remains on the UI overlay layer for compatibility.
+  // color overlays use a separate screen-space layer below subtitles.
   private scenePostOverlay: PIXI.Graphics | null = null;
 
   // Proxies for GSAP
@@ -205,7 +205,7 @@ class LightingSystem {
       }
     });
 
-    this.colorFilter.enabled = hasActivePreset && !this.shouldSuspendSceneFiltersForWarmup();
+    this.colorFilter.enabled = hasActivePreset;
   }
 
   /**
@@ -628,19 +628,16 @@ class LightingSystem {
 
   private syncPostProcessingFilters(): void {
     const effective = this.getEffectivePostProcessingState();
-    const suspendSceneFilters = this.shouldSuspendSceneFiltersForWarmup();
 
     this.bloomFilter.threshold = effective.bloomThreshold;
     this.bloomFilter.bloomScale = effective.bloomBloomScale;
     this.bloomFilter.brightness = effective.bloomBrightness;
     this.bloomFilter.blur = effective.bloomBlur;
-    this.bloomFilter.enabled = !suspendSceneFilters && (
-      effective.bloomBloomScale > 0 || effective.bloomBrightness !== 1
-    );
+    this.bloomFilter.enabled = effective.bloomBloomScale > 0 || effective.bloomBrightness !== 1;
 
     this.rgbSplitFilter.red = [effective.rgbSplitX, effective.rgbSplitY];
     this.rgbSplitFilter.blue = [-effective.rgbSplitX, -effective.rgbSplitY];
-    this.rgbSplitFilter.enabled = !suspendSceneFilters && (Math.abs(effective.rgbSplitX) > 0.1 || Math.abs(effective.rgbSplitY) > 0.1);
+    this.rgbSplitFilter.enabled = Math.abs(effective.rgbSplitX) > 0.1 || Math.abs(effective.rgbSplitY) > 0.1;
 
     this.adjustmentFilter.gamma = effective.adjGamma;
     this.adjustmentFilter.contrast = effective.adjContrast;
@@ -650,16 +647,14 @@ class LightingSystem {
     this.adjustmentFilter.green = effective.adjGreen;
     this.adjustmentFilter.blue = effective.adjBlue;
     this.adjustmentFilter.enabled =
-      !suspendSceneFilters && (
-        effective.adjGamma !== 1 || effective.adjContrast !== 1 ||
-        effective.adjSaturation !== 1 || effective.adjBrightness !== 1 ||
-        effective.adjRed !== 1 || effective.adjGreen !== 1 || effective.adjBlue !== 1
-      );
+      effective.adjGamma !== 1 || effective.adjContrast !== 1 ||
+      effective.adjSaturation !== 1 || effective.adjBrightness !== 1 ||
+      effective.adjRed !== 1 || effective.adjGreen !== 1 || effective.adjBlue !== 1;
 
     this.godrayFilter.gain = effective.godrayGain;
     this.godrayFilter.lacunarity = effective.godrayLacunarity;
     this.godrayFilter.angle = effective.godrayAngle;
-    this.godrayFilter.enabled = !suspendSceneFilters && effective.godrayGain > 0.01;
+    this.godrayFilter.enabled = effective.godrayGain > 0.01;
   }
 
   /** Render the integrated panorama overlay on the camera-affected scene only. */
@@ -701,15 +696,11 @@ class LightingSystem {
     (overlay as typeof overlay & { _filtersDirty?: boolean })._filtersDirty = true;
   }
 
-  private shouldSuspendSceneFiltersForWarmup(): boolean {
-    return live2DManager.hasActiveFilterWarmup();
-  }
-
   private renderVisualOverlays(): void {
     this.clearVisualOverlays();
     if (!this.visualOverlayState) return;
 
-    const layer = stageManager.getLayer('overlay');
+    const layer = stageManager.getLayer('lightingOverlay');
     for (const entry of this.visualOverlayState.overlays) {
       if (entry.intensity <= 0.001) continue;
       const overlay = new PIXI.Graphics();
@@ -758,7 +749,7 @@ class LightingSystem {
   }
 
   private createColorOverlay(color: number | string, mode: BlendMode): PIXI.Graphics {
-    const layer = stageManager.getLayer('overlay');
+    const layer = stageManager.getLayer('lightingOverlay');
     const overlay = new PIXI.Graphics();
     const hex = typeof color === 'string' ? parseInt(color.replace('#', '0x')) : color;
     overlay.beginFill(hex, 1.0);
@@ -1038,31 +1029,30 @@ class LightingSystem {
     // Retry those states on every lighting reconciliation without requiring a
     // new timeline snapshot.
     targetPostProcessingController.reconcilePendingTargets();
-    const suspendSceneFilters = this.shouldSuspendSceneFiltersForWarmup();
     this.applyAllActivePresets();
     this.renderVisualOverlays();
     this.syncScenePostOverlay();
     
     this.blurFilter.blur = this.blurProxy.value;
-    this.blurFilter.enabled = !suspendSceneFilters && this.blurProxy.value > 0;
+    this.blurFilter.enabled = this.blurProxy.value > 0;
 
     this.bgBlurFilter.blur = this.bgBlurProxy.value;
     this.bgBlurFilter.enabled = this.bgBlurProxy.value > 0;
 
     this.charBlurFilter.blur = this.charBlurProxy.value;
-    this.charBlurFilter.enabled = !suspendSceneFilters && this.charBlurProxy.value > 0;
+    // Limit Live2D warmup to the character layer so entrances don't flash the entire scene.
+    this.charBlurFilter.enabled = this.charBlurProxy.value > 0 && !live2DManager.hasActiveFilterWarmup();
 
     this.syncPostProcessingFilters();
 
-    const effective = this.getEffectivePostProcessingState();
-    if (!suspendSceneFilters && effective.godrayGain > 0.01 && !this.godrayTimeTween) {
+    if (this.godrayFilter.enabled && !this.godrayTimeTween) {
       this.godrayTimeTween = gsap.to(this.godrayFilter, {
         time: 100,
         duration: 100,
         repeat: -1,
         ease: 'none',
       });
-    } else if ((suspendSceneFilters || effective.godrayGain <= 0.01) && this.godrayTimeTween) {
+    } else if (!this.godrayFilter.enabled && this.godrayTimeTween) {
       this.godrayTimeTween.kill();
       this.godrayTimeTween = null;
     }

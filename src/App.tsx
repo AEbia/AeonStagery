@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { eventBus } from './api/events';
+import type { ExternalLibraryMount } from './api/types/project';
 import { getLogger } from './engine/Logger';
 import { registerSceneSummaryProvider } from './services/crash/CrashReporter';
 import { buildRedactedSceneSummary } from './services/crash/sceneSummary';
@@ -32,7 +33,7 @@ import {
   useEditorState,
   useValidationIssues,
 } from './ui/store/storeHooks';
-import { removeRecentProject, useSettings } from './ui/SettingsStore';
+import { removeRecentProject, settingsManager, useSettings } from './ui/SettingsStore';
 import { useViewport } from './ui/hooks/useViewport';
 import { ProjectFileActions } from './ui/ProjectFileActions';
 import { useDetailsDismissal } from './ui/hooks/useDetailsDismissal';
@@ -60,6 +61,7 @@ import { useAppDialogs } from './ui/hooks/useAppDialogs';
 import { useAppInitialization } from './ui/hooks/useAppInitialization';
 import { useAppLayout } from './ui/hooks/useAppLayout';
 import { useAppProjectWorkspace } from './ui/hooks/useAppProjectWorkspace';
+import { useAppControlBridge } from './ui/hooks/useAppControlBridge';
 import { useAppProjectClose } from './ui/hooks/useAppProjectClose';
 import { useAppShortcuts } from './ui/hooks/useAppShortcuts';
 import { useWorkspaceToolsBridge } from './ui/hooks/useWorkspaceToolsBridge';
@@ -138,6 +140,16 @@ function AppContent({ contextValue, sessionBindings }: {
     handleCloseSettings, handleRestartApp,
   } = useAppDialogs();
   const project = useAppProjectWorkspace(contextValue, hasLoadedScene);
+  const handleHydrateExternalLibraryMounts = useCallback((mounts: ExternalLibraryMount[], explicit?: boolean) => {
+    if (explicit) return settingsManager.useExplicitProfileMounts(mounts);
+    setSetting('externalLibraryMounts', mounts);
+  }, [setSetting]);
+  useAppControlBridge(
+    contextValue,
+    initialized,
+    settings.externalLibraryMounts,
+    handleHydrateExternalLibraryMounts,
+  );
   const { setIsCollaborationJoinHomeLocked } = project;
   const {
     currentProject, templatePackages, isCollaborationJoinHomeLocked,

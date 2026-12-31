@@ -32,6 +32,7 @@ import {
 import type { PackageResourceCandidate } from '../ui/live2d/performancePackageSelection';
 import type { PerformancePackageDraft } from '../services/live2d/PerformancePackageAuthoring';
 import { createFixturePackageFromModel } from './helpers/performancePackageFixture';
+import { replaceFileWithPlatformCompatibility } from '../../electron/file-replacement';
 
 const host = vi.hoisted(() => ({ app: null as unknown }));
 vi.mock('../ui/context/AppContext', () => ({ useOptionalApp: () => host.app }));
@@ -52,7 +53,7 @@ const files: IFileAccess = {
   readBinaryFile: async file => ({ path: file, data: Uint8Array.from(await fs.readFile(file)).buffer }),
   writeFile: async (file, data) => { await fs.writeFile(file, data); },
   writeBinaryFile: async (file, data) => { await fs.writeFile(file, new Uint8Array(data)); },
-  replaceFile: (source, target) => fs.rename(source, target),
+  replaceFile: (source, target) => replaceFileWithPlatformCompatibility(source, target),
   ensureDir: async dir => { await fs.mkdir(dir, { recursive: true }); },
   copyFile: (source, target) => fs.copyFile(source, target),
   readDir: async dir => (await fs.readdir(dir, { withFileTypes: true })).map(entry => ({
@@ -438,9 +439,10 @@ describe('PerformanceWorkbench high-efficiency workflows', () => {
     const popover = screen.getByRole('dialog', { name: '为「anon」关联项目模型' });
     const modelBCheckbox = within(popover).getByRole('checkbox', { name: /千早爱音 · 便服/ });
     fireEvent.click(modelBCheckbox);
-    await waitFor(async () => {
-      expect((await f.packages.readState()).modelOwners['model-b.model3.json']).toBe('anon');
+    await waitFor(() => {
+      expect(within(popover).getByRole('checkbox', { name: /千早爱音 · 便服/ })).toBeChecked();
     });
+    expect((await f.packages.readState()).modelOwners['model-b.model3.json']).toBe('anon');
 
     // Intent grouping filter narrows BanG Dream variants in Edit mode (e.g. "微笑 02 (2)").
     fireEvent.click(screen.getByRole('button', { name: 'anon' }));

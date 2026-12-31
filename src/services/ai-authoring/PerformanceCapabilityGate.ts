@@ -16,7 +16,8 @@ export async function validatePerformanceResourceCapabilities(
   capabilities: EnhancementModelCapabilityPort,
 ): Promise<readonly PerformanceCapabilityResourceDiagnostic[]> {
   const context = new PerformanceSceneContext(document);
-  const port = positionModelCapabilities(capabilities);
+  const basePort = positionModelCapabilities(capabilities);
+  const port = basePort.createReadSession?.() ?? basePort;
   const diagnostics: PerformanceCapabilityResourceDiagnostic[] = [];
   const push = (code: string, message: string, path: string) => {
     diagnostics.push({ gate: 'resource', severity: 'error', code, message, path });

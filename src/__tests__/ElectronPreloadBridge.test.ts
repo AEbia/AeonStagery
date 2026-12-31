@@ -22,6 +22,31 @@ beforeAll(async () => {
 });
 
 describe('Electron preload bridge contracts', () => {
+  it('relays control requests without the IPC event and keeps the response correlated', async () => {
+    const callback = vi.fn();
+    const unsubscribe = bridge.appControl.onRequest(callback);
+    const [channel, listener] = ipc.on.mock.calls.at(-1)!;
+    expect(channel).toBe('appControl:request');
+    bridge.appControl.notifyReady();
+    expect(ipc.send).toHaveBeenLastCalledWith('appControl:rendererReady');
+    const request = { requestId: 'r1', action: 'cancel', payload: {} };
+    listener({ sender: 'private' }, request);
+    expect(callback).toHaveBeenCalledExactlyOnceWith(request);
+    const response = { requestId: request.requestId, ok: true, data: { cancelled: false } } as const;
+    bridge.appControl.sendResponse(response);
+    expect(ipc.send).toHaveBeenLastCalledWith('appControl:response', response);
+    unsubscribe();
+    expect(ipc.removeListener).toHaveBeenCalledWith(channel, listener);
+
+    const mounts = [{ id: 'art', path: '/art' }];
+    await bridge.appControl.loadCliProfile();
+    expect(ipc.invoke).toHaveBeenLastCalledWith('appControl:loadCliProfile');
+    await bridge.appControl.syncCliProfile(mounts);
+    expect(ipc.invoke).toHaveBeenLastCalledWith('appControl:syncCliProfile', mounts);
+    await bridge.appControl.syncCliProfile([], { replace: true, baseline: [] });
+    expect(ipc.invoke).toHaveBeenLastCalledWith('appControl:syncCliProfile', [], { replace: true, baseline: [] });
+  });
+
   it('forwards credential status notifications and unsubscribes without exposing IPC events', () => {
     const callback = vi.fn<(status: { configured: boolean }) => void>();
     const unsubscribe = bridge.aiProse.onCredentialStatusChanged?.(callback);

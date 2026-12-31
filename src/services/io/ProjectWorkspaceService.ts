@@ -8,7 +8,7 @@ import {
 import { validateVideoFormat, type ProjectVideoFormat } from '../../api/types/video-format';
 import type { CurrentSceneDocument, DialogueImagePresentation } from '../../api/types/semantic-scene';
 import type { SceneMeta } from '../../api/types/scene-common';
-import { ProjectResourceService } from './ProjectResourceService';
+import { ProjectResourceService, type CreateProjectMetadataOptions } from './ProjectResourceService';
 import type { IFileAccess } from './IFileAccess';
 import { ProjectSession } from './ProjectSession';
 import {
@@ -40,6 +40,7 @@ export type RenameProjectResult =
   | { success: false; error: string };
 
 export interface CreateProjectOptions {
+  readonly initialScene?: CreateProjectMetadataOptions['initialScene'];
   videoFormat?: ProjectVideoFormat;
   templates?: ProjectTemplateConfiguration;
   webgal?: WebGalImportInput;
@@ -186,10 +187,11 @@ export class ProjectWorkspaceService {
         this.session.setCurrentProject(projectWithReceipt);
         resultProject = projectWithReceipt;
       } else {
-        scene = createTemplateInitializedScene(name, {
+        scene = createTemplateInitializedScene(options.initialScene?.title ?? name, {
           templateConfiguration: resultProject.metadata.templates,
           templatePackages,
         });
+        if (options.initialScene) scene = { ...scene, sceneId: options.initialScene.id };
         if (this.sceneAssets) {
           await importInitialTemplateCharacterAssets(
             scene,
@@ -200,6 +202,7 @@ export class ProjectWorkspaceService {
           );
         }
       }
+      if (options.initialScene) await this.fileAccess.ensureDir(await this.fileAccess.dirname(sceneAbsolutePath));
       await this.fileAccess.writeFile(sceneAbsolutePath, JSON.stringify(scene, null, 2));
       await this.projectResources.refreshCompatibilityEnvelope(resultProject);
 

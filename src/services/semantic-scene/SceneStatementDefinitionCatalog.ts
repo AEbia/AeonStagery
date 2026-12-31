@@ -440,7 +440,6 @@ const definitions = {
       settingsOrder: 400,
       defaultPreference: 'auto',
     })],
-    isAttachable: (params, parentFamily) => parentFamily === 'dialogue' && params.mode === 'focus',
   },
   environmentLayer: {
     family: 'environmentLayer',

@@ -24,7 +24,7 @@ interface StageSubsystem {
 }
 
 interface PlaybackSubsystem {
-  seek(time: number): Promise<void>;
+  seek(time: number, forceReconstruct?: boolean): Promise<void>;
   pause(): void;
   getDuration(): number;
   setSilentMode(v: boolean): void;
@@ -73,6 +73,8 @@ interface FrameCaptureConfig {
   fps: number;
   rangeStart: number;
   rangeEnd: number;
+  /** Still frames use exact scene times in caller order, independent of the video frame grid. */
+  frameTimes?: readonly number[];
   width: number;
   height: number;
   fit?: OutputFit;
@@ -211,6 +213,8 @@ export class FrameCaptureEngine {
     }
 
     const app = this.stage.getApp();
+    const tickerWasRunning = app.ticker?.started !== false;
+    const timelineWasPaused = gsap.globalTimeline.paused();
     const originalWidth = app.renderer.screen?.width ?? app.renderer.width / app.renderer.resolution;
     const originalHeight = app.renderer.screen?.height ?? app.renderer.height / app.renderer.resolution;
     const originalResolution = app.renderer.resolution;
@@ -346,6 +350,7 @@ export class FrameCaptureEngine {
       }
       lighting.syncEffects();
       await live2D.waitForAllLoaded();
+      if (typeof document !== 'undefined') await document.fonts?.ready;
       await new Promise(resolve => setTimeout(resolve, 100));
 
       // Render only the subtitle layer for subtitle-only exports; the layer
@@ -409,7 +414,7 @@ export class FrameCaptureEngine {
 
       const startFrame = Math.floor(rangeStart * fps);
       const endFrame = Math.ceil(rangeEnd * fps);
-      const totalFrames = endFrame - startFrame;
+      const totalFrames = config.frameTimes?.length ?? (endFrame - startFrame);
 
       if (isRawPixels) {
         subtitleRenderTexture = RenderTexture.create({
@@ -422,7 +427,7 @@ export class FrameCaptureEngine {
 
       for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
         signal?.throwIfAborted();
-        const time = rangeStart + frameIdx / fps;
+        const time = config.frameTimes?.[frameIdx] ?? (rangeStart + frameIdx / fps);
         const dtMs = 1000 / fps;
 
         // Monotonically advance UtSystem — never rewind
@@ -596,7 +601,7 @@ export class FrameCaptureEngine {
         canvasStyle.width = originalCanvasStyle.width;
         canvasStyle.height = originalCanvasStyle.height;
       }
-      this.stage.resumeTicker();
+      if (tickerWasRunning) this.stage.resumeTicker();
       this.playback.setSilentMode(false);
       if (subtitleLayer) {
         subtitleLayer.visible = originalSubtitleVisible;
@@ -610,7 +615,7 @@ export class FrameCaptureEngine {
       if (config.isolateUI !== false && typeof document !== 'undefined') {
         document.body.classList.remove('is-exporting');
       }
-      gsap.globalTimeline.play();
+      if (!timelineWasPaused) gsap.globalTimeline.play();
       objectCompositeRuntimeController.setSamplingMode('interactive');
       objectCompositeRuntimeController.invalidateEnvironmentSamples(undefined, { snapToSample: true });
       const live2D = typeof this.live2D === 'function' ? this.live2D() : this.live2D;

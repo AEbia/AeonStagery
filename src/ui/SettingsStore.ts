@@ -193,8 +193,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 class SettingsManager {
   private settings: AppSettings;
+  private defaultProfileMounts?: ExternalLibraryMount[];
+
   readonly _listeners = new Set<() => void>();
   private keyListeners = new Map<keyof AppSettings, Set<() => void>>();
+
+  // An explicit CLI profile owns its mounts for this process only.
+  useExplicitProfileMounts(mounts: ExternalLibraryMount[]) {
+    this.defaultProfileMounts ??= this.settings.externalLibraryMounts;
+    this.set('externalLibraryMounts', mounts);
+  }
 
   constructor() {
     this.settings = { ...DEFAULT_SETTINGS };
@@ -379,7 +387,9 @@ class SettingsManager {
     try {
       const storage = getSettingsStorage();
       if (!storage) return;
-      storage.setItem('aeonstagery_settings', JSON.stringify(this.settings));
+      storage.setItem('aeonstagery_settings', JSON.stringify(this.defaultProfileMounts
+        ? { ...this.settings, externalLibraryMounts: this.defaultProfileMounts }
+        : this.settings));
     } catch (e) {
       console.error('Failed to save settings', e);
     }
@@ -515,7 +525,7 @@ export function normalizeExternalLibraryMounts(
         : '';
     if (!path.trim()) continue;
     const requestedId = candidate && typeof candidate === 'object' && typeof (candidate as { id?: unknown }).id === 'string'
-      ? slugifyMountId((candidate as { id: string }).id)
+      ? normalizeMountId(candidate.id) ?? slugifyMountId((candidate as { id: string }).id)
       : undefined;
     const created = createExternalLibraryMount(path, normalized);
     normalized.push({ ...created, ...(requestedId && !normalized.some((mount) => mount.id === requestedId) ? { id: requestedId } : {}) });

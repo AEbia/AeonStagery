@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createExternalLibraryMount,
   hasExternalLibraryMountPath,
@@ -52,4 +52,23 @@ describe('external library mount settings', () => {
       { id: 'shared-library', path: 'E:/Shared' },
     ]);
   });
+});
+
+it('keeps explicit profile edits out of the default origin cache', async () => {
+  vi.resetModules();
+  const { settingsManager } = await import('../ui/SettingsStore');
+  const local = [{ id: 'local', path: 'C:/local' }];
+  const explicit = [{ id: 'custom', path: 'C:/custom' }];
+  const key = 'aeonstagery_settings';
+  const previous = localStorage.getItem(key);
+  try {
+    settingsManager.set('externalLibraryMounts', local);
+    settingsManager.useExplicitProfileMounts(explicit);
+    expect(settingsManager.get('externalLibraryMounts')).toEqual(explicit);
+    settingsManager.set('externalLibraryMounts', []);
+    expect(JSON.parse(localStorage.getItem(key)!).externalLibraryMounts).toEqual(local);
+  } finally {
+    if (previous === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, previous);
+  }
 });

@@ -522,7 +522,7 @@ export function bootstrap(options?: {
   };
 
   // ─── Project Agent (ADR0023) — editor composition ───────
-  const characterAdapter = new CharacterAdapter();
+  const characterAdapter = new CharacterAdapter(getLive2DManager());
   const customMotionEditing = new CustomMotionEditing({
     store: documentStore, authoring: semanticAuthoring,
     getFps: () => projectSession.getCurrentProject()?.metadata.videoFormat?.fps ?? DEFAULT_VIDEO_FORMAT.fps,
@@ -1047,6 +1047,7 @@ export function bootstrap(options?: {
     isPlaying: () => getScriptEngine()?.isPlaying() ?? false,
     onPlayingChange: (callback) => getScriptEngine()?.onPlayingChange(callback) ?? (() => undefined),
     seek: (t: number, forceReconstruct?: boolean) => getScriptEngine()?.seek(t, forceReconstruct),
+    prepareForExport: (signal) => getScriptEngine().prepareForExport(signal),
     setLoop: (s: number, e: number) => getScriptEngine()?.setLoopRegion(s, e),
     setLoopEnabled: (v: boolean) => getScriptEngine()?.setLoopEnabled(v),
     setSpeed: (s: number) => getScriptEngine()?.setPlaybackSpeed(s),

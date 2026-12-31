@@ -33,7 +33,8 @@ export async function buildScopedPerformanceCapabilities(input: {
   readonly modelCapabilities: EnhancementModelCapabilityPort;
 }): Promise<ScopedPerformanceCapabilityCatalog> {
   const context = new PerformanceSceneContext(input.document);
-  const port = positionModelCapabilities(input.modelCapabilities);
+  const basePort = positionModelCapabilities(input.modelCapabilities);
+  const port = basePort.createReadSession?.() ?? basePort;
   const lines = new SemanticSceneLineView(input.document).internalLines()
     .filter(line => input.scope.writableLines.has(line.line));
   const groups: ScopedPerformanceCapabilityGroup[] = [];

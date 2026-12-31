@@ -50,16 +50,22 @@ async function inspectStrictResources(
   options: ProjectAgentAuthoringGateOptions,
 ): Promise<readonly AgentValidateSceneDiagnostic[]> {
   const diagnostics: AgentValidateSceneDiagnostic[] = [];
+  // Deduplicate identical reference inspections within this single transaction
+  // pass while still re-inspecting every reference fresh on every transaction.
+  const inspectedByRef = new Map<string, Promise<AgentInspectResourceResult | null>>();
+  const inspectOnce = (value: string): Promise<AgentInspectResourceResult | null> => {
+    let pending = inspectedByRef.get(value);
+    if (!pending) {
+      pending = Promise.resolve().then(() => options.inspectResource(value)).catch(() => null);
+      inspectedByRef.set(value, pending);
+    }
+    return pending;
+  };
   for (const reference of iterateSceneAssetReferences(document)) {
     if (reference.scope !== 'statement') continue;
     const { statement, source } = reference;
     if (typeof reference.value !== 'string' || reference.value.trim() === '') continue;
-    let inspected: AgentInspectResourceResult | null;
-    try {
-      inspected = await options.inspectResource(reference.value);
-    } catch {
-      inspected = null;
-    }
+    const inspected = await inspectOnce(reference.value);
     if (!inspected) {
       diagnostics.push({
         gate: 'resource',

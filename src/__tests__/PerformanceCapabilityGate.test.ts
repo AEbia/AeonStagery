@@ -280,4 +280,25 @@ describe('candidate-position performance gate', () => {
     });
     expect(diagnostics).toContainEqual(expect.objectContaining({ code: 'performance_selection_unsupported' }));
   });
+
+  it('shares a read session per validation pass across many characterPerformance events and rereads fresh next pass', async () => {
+    const f = catalogFixture();
+    f.document.statements = [
+      ...Array.from({ length: 20 }, (_, i) => performance(`before_${i}`, i * 0.1, { kind: 'resource', key: 'idle' }, 'neutral')),
+      { id: 'change', type: 'characterPresence', time: 5, params: { mode: 'enter', id: 'hero', model: 'outfit.model3.json' } },
+      ...Array.from({ length: 20 }, (_, i) => performance(`after_${i}`, 6 + i * 0.1, { kind: 'resource', key: 'wave' }, 'smile')),
+    ];
+    expect(await f.gate()).toEqual([]);
+    expect(f.readFile.mock.calls.map(([path]) => path)).toEqual(['default.model3.json', 'outfit.model3.json']);
+
+    // Next validation pass must read fresh and observe disk edits immediately.
+    f.files.set('outfit.model3.json', f.model(['idle'], ['smile']));
+    const nextDiagnostics = await f.gate();
+    expect(nextDiagnostics).toHaveLength(20);
+    expect(nextDiagnostics.every(item => item.code === 'motion_unavailable')).toBe(true);
+    expect(f.readFile.mock.calls.map(([path]) => path)).toEqual([
+      'default.model3.json', 'outfit.model3.json',
+      'default.model3.json', 'outfit.model3.json',
+    ]);
+  });
 });

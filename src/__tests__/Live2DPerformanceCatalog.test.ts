@@ -183,4 +183,36 @@ describe('Live2DPerformanceCatalog', () => {
     const saved = sceneDocumentCodec.parseAndValidate(JSON.parse(JSON.stringify(authored.document)));
     expect(saved.statements[0].params).toMatchObject({ motion: { kind: 'resource', key: 'sdk/wave' }, expression: 'sdk/wave' });
   });
+
+  it('reuses apply snapshots within a read session while keeping per-locator positions, revisions and deep immutability', async () => {
+    const f = fixture();
+    f.doc.statements.push(
+      { id: 'before-2', type: 'characterPerformance', time: 0.5, params: { target: 'hero', motion: '' } },
+    );
+    const context = new PerformanceSceneContext(f.doc);
+    const coldFirst = await f.catalog.query({ context, locator: { kind: 'statement', statementId: 'before' }, purpose: 'apply' });
+    const coldSecond = await f.catalog.query({ context, locator: { kind: 'statement', statementId: 'before-2' }, purpose: 'apply' });
+    f.readFile.mockClear();
+
+    const session = f.catalog.createReadSession();
+    const first = await session.query({ context, locator: { kind: 'statement', statementId: 'before' }, purpose: 'apply' });
+    const second = await session.query({ context, locator: { kind: 'statement', statementId: 'before-2' }, purpose: 'apply' });
+    const afterSwitch = await session.query({ context, locator: { kind: 'statement', statementId: 'after' }, purpose: 'apply' });
+
+    expect(f.readFile.mock.calls.map(([path]) => path)).toEqual([
+      '/project/default.model3.json',
+      '/project/outfit.model3.json',
+    ]);
+    expect(first.revision).toBe(coldFirst.revision);
+    expect(second.revision).toBe(coldSecond.revision);
+    expect(second.revision).not.toBe(first.revision);
+    expect(first.position).toMatchObject({ ok: true, value: { time: 0, model: 'default.model3.json' } });
+    expect(second.position).toMatchObject({ ok: true, value: { time: 0.5, model: 'default.model3.json' } });
+    expect(afterSwitch.position).toMatchObject({ ok: true, value: { time: 2, model: 'outfit.model3.json' } });
+    expect(Object.isFrozen(second)).toBe(true);
+    expect(Object.isFrozen(second.entries[0]?.modelSource.declaration)).toBe(true);
+    expect(Object.isFrozen(f.doc.meta)).toBe(false);
+    expect(session.resolveSelection(second, { kind: 'saved', resourceKind: 'motion', key: 'sdk/wave' })).toMatchObject({ ok: true });
+    expect(session.resolveSelection(second, { kind: 'saved', resourceKind: 'motion', key: 'ghost' })).toMatchObject({ ok: false, reason: 'resource-not-found' });
+  });
 });

@@ -29,6 +29,10 @@ const EXTRA_BUNDLED_PACKAGES = [
   // The engine's lazy audio integration resolves this dependency while Vite
   // builds the renderer, even though npm classifies it as a dev dependency.
   '@pixi/sound',
+  // Vite bundles the CLI profile lock and its dev-only dependencies into Electron.
+  'proper-lockfile',
+  'retry',
+  'signal-exit',
   // The Cubism 2 adapter bundle: MIT code that ships inside the renderer bundle
   // (dev-classified so electron-builder never copies the package — its sibling
   // `dist/cubism.js` / `dist/index.js` entries embed Live2D framework code).
@@ -71,7 +75,7 @@ function installedPackageLicense(packageName) {
 
 function installedPackageLicenseText(packageName) {
   const packageRoot = path.join(projectRoot, 'node_modules', ...packageName.split('/'));
-  for (const fileName of ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING']) {
+  for (const fileName of ['LICENSE', 'License', 'LICENSE.md', 'LICENSE.txt', 'COPYING']) {
     const licensePath = path.join(packageRoot, fileName);
     if (fs.existsSync(licensePath) && fs.statSync(licensePath).isFile()) {
       return fs.readFileSync(licensePath, 'utf8').trimEnd();
@@ -232,7 +236,7 @@ lines.push('');
 lines.push('## License texts for separately bundled packages');
 lines.push('');
 lines.push(
-  'These packages are bundled into the renderer from development dependencies, so their '
+  'These packages are bundled into the renderer or main process from development dependencies, so their '
   + 'license files are reproduced here rather than relying on packaged `node_modules` files.',
 );
 lines.push('');

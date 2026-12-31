@@ -171,7 +171,7 @@ describe('StageManager environment layer clear lifecycle', () => {
       'effects',
       'customAnimation',
     ]);
-    expect(ui.children.map((child: any) => child.name)).toEqual(['subtitle', 'overlay']);
+    expect(ui.children.map((child: any) => child.name)).toEqual(['lightingOverlay', 'subtitle', 'overlay']);
 
     stageManager.destroy();
   });

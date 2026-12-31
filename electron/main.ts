@@ -17,6 +17,7 @@ let workspaceToolsWindow: BrowserWindow | null = null;
 let agentWindow: BrowserWindow | null = null;
 const isDev = !app.isPackaged;
 const isE2E = process.env.AEON_E2E === '1';
+const isHeadless = process.argv.includes('--headless') || process.env.AEON_HEADLESS === '1';
 const loadFromDist = !isDev || process.env.AEON_E2E_LOAD_DIST === '1' || isE2E;
 
 function getDevRendererUrl(): URL {
@@ -27,9 +28,10 @@ function getDevRendererUrl(): URL {
   return new URL(configuredUrl);
 }
 
-// Isolate e2e runs from the developer's real userData profile.
-if (process.env.AEON_E2E_USER_DATA) {
-  app.setPath('userData', process.env.AEON_E2E_USER_DATA);
+// Isolate e2e runs or explicit userData overrides from the default profile.
+const userDataOverride = process.env.AEON_E2E_USER_DATA?.trim() || process.env.AEON_USER_DATA?.trim();
+if (userDataOverride) {
+  app.setPath('userData', path.resolve(userDataOverride));
 }
 
 // Enable hardware acceleration for WebCodecs
@@ -82,8 +84,11 @@ function createWindow() {
     icon: getAppIconPath(),
     backgroundColor: '#0a0a0f',
     autoHideMenuBar: true,
+    show: !isHeadless,
+    paintWhenInitiallyHidden: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      backgroundThrottling: !isHeadless,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -104,7 +109,7 @@ function createWindow() {
 
   // Force secure context for file:// and custom schemes
   void loadRenderer(mainWindow);
-  if (isDev && !isE2E && !loadFromDist) {
+  if (isDev && !isE2E && !loadFromDist && !isHeadless) {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
 
@@ -120,9 +125,11 @@ function createWindow() {
   // releasing the lease and marking the journal paused without ever guessing
   // scene state or transferring mutation ownership (ADR0023).
   mainWindow.webContents.on('did-navigate', () => {
+    ipc.appControl.onRendererLost();
     void ipc.projectAgent.pauseTasksForRendererLoss('renderer_reloaded');
   });
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    ipc.appControl.onRendererLost();
     void ipc.projectAgent.pauseTasksForRendererLoss('renderer_reloaded');
     if (details.reason !== 'clean-exit') {
       const reportId = recordRendererCrash(details);
@@ -137,6 +144,7 @@ function createWindow() {
     }
   });
   mainWindow.on('closed', () => {
+    ipc.appControl.onRendererLost();
     void ipc.projectAgent.pauseTasksForRendererLoss('application_exit');
   });
 
@@ -349,13 +357,13 @@ const windows: IpcWindowContext = {
   createWorkspaceToolsWindow,
   createAgentWindow,
 };
-const ipc = registerIpcHandlers(windows, { isDev, loadFromDist, loadRenderer });
+const ipc = registerIpcHandlers(windows, { isDev, isHeadless, loadFromDist, loadRenderer });
 
 // ─── App Lifecycle ─────────────────────────────────────────────
 
 registerProtocolSchemes();
 app.whenReady().then(() => {
-  ipc.onReady();
+  void ipc.onReady();
   createWindow();
 });
 
@@ -363,8 +371,10 @@ app.on('window-all-closed', () => {
   app.quit();
 });
 
-app.on('before-quit', () => {
-  ipc.beforeQuit();
+// Electron does not wait for promises returned by lifecycle listeners.
+app.once('before-quit', event => {
+  event.preventDefault();
+  void ipc.beforeQuit().finally(() => app.quit());
 });
 
 app.on('activate', () => {

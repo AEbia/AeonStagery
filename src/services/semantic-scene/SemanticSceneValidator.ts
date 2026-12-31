@@ -81,6 +81,7 @@ interface ActiveFollow {
 }
 
 interface CharacterPresenceSegment {
+  readonly hasModel: boolean;
   readonly enterTime: number;
   exitTime: number | undefined;
 }
@@ -160,8 +161,9 @@ export function validateSemanticSceneStructure(
 
   validateSemanticVisualStatements(contexts, characterIds, issues);
   issues.push(...collectCameraCoverageIssues(contexts, options, document.meta.durationSeconds));
-  validateCharacterOrdering(contexts, issues);
-  validateSemanticAudioStatements(contexts, issues, options);
+  const modeledCharacters = new Set(document.meta.characters?.filter(character => character.model?.trim()).map(character => character.id));
+  const presence = validateCharacterOrdering(contexts, issues, modeledCharacters);
+  validateSemanticAudioStatements(contexts, issues, presence, options);
   return issues;
 }
 
@@ -317,7 +319,8 @@ function validateSemanticVisualStatements(
 function validateCharacterOrdering(
   contexts: readonly StatementValidationContext[],
   issues: SemanticValidationIssue[],
-): void {
+  modeledCharacters: ReadonlySet<string>,
+): Map<string, CharacterPresenceSegment[]> {
   const orderedContexts = [...contexts].sort(
     (left, right) => left.statement.time - right.statement.time
       || left.sourceOrder - right.sourceOrder
@@ -342,6 +345,7 @@ function validateCharacterOrdering(
         });
       } else {
         const segment: CharacterPresenceSegment = {
+          hasModel: hasNonEmptyString(params.model) || modeledCharacters.has(id),
           enterTime: context.statement.time,
           exitTime: undefined,
         };
@@ -391,6 +395,7 @@ function validateCharacterOrdering(
       location: context.location,
     });
   }
+  return segmentsByCharacter;
 }
 
 function characterActionTarget(statement: SceneStatement): string | undefined {
@@ -1016,6 +1021,7 @@ function resolveVoiceDuration(
 function validateSemanticAudioStatements(
   contexts: readonly StatementValidationContext[],
   issues: SemanticValidationIssue[],
+  presence: ReadonlyMap<string, CharacterPresenceSegment[]>,
   options?: SemanticSceneValidationOptions,
 ): void {
   for (const context of contexts) {
@@ -1029,7 +1035,11 @@ function validateSemanticAudioStatements(
           : undefined);
 
       if (voice !== '') {
-        if (p.lipSync === false || p.lipSync === 'none') {
+        const speaker = typeof p.speakerId === 'string' ? p.speakerId : '';
+        const time = context.statement.time;
+        if ((p.lipSync === false || p.lipSync === 'none') && presence.get(speaker)?.some(segment =>
+          segment.hasModel && time >= segment.enterTime && (segment.exitTime === undefined || time < segment.exitTime)
+        )) {
           issues.push({
             severity: 'warning',
             code: SEMANTIC_AUDIO_DIAGNOSTIC_CODES.dialogueVoiceLipSyncDisabled,
