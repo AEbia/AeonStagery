@@ -116,6 +116,8 @@ export interface Live2DRuntimeControlPort {
   getConcreteModels(model: any): any[];
   /** Pin the next simulation's effect channels to authored scene time. */
   setSceneTime?(model: object, sceneTimeSeconds: number, deltaMs?: number): void;
+  /** Batch intermediate seek poses. Release even when a newer seek cancels this one. */
+  deferSeekGeometry?(model: object): ((commit: boolean) => void) | undefined;
   /** Standard per-frame simulation step (`model.update(deltaMs)`; composite-aware). */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
   advanceFrame(model: any, deltaMs: number): void;

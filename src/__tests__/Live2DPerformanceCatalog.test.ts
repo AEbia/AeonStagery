@@ -184,6 +184,26 @@ describe('Live2DPerformanceCatalog', () => {
     expect(saved.statements[0].params).toMatchObject({ motion: { kind: 'resource', key: 'sdk/wave' }, expression: 'sdk/wave' });
   });
 
+  it('uses the scene-wide binding revision only for new catalog bases during validation', async () => {
+    const { doc, catalog } = fixture();
+    for (let index = 0; index < 100; index++) {
+      doc.statements.push({
+        id: `action-${index}`, type: 'characterPerformance', time: 2 + index,
+        params: { target: 'hero', motion: { kind: 'resource', key: 'sdk/wave' } },
+      });
+    }
+    const context = new PerformanceSceneContext(doc);
+    const revision = context.bindingRevision;
+    const readRevision = vi.fn(() => revision);
+    Object.defineProperty(context, 'bindingRevision', { get: readRevision });
+    const session = catalog.createReadSession();
+    for (const event of context.events) {
+      if (event.source.type !== 'characterPerformance') continue;
+      await session.query({ context, locator: event.locator, purpose: 'apply' });
+    }
+    expect(readRevision).toHaveBeenCalledTimes(2);
+  });
+
   it('reuses apply snapshots within a read session while keeping per-locator positions, revisions and deep immutability', async () => {
     const f = fixture();
     f.doc.statements.push(

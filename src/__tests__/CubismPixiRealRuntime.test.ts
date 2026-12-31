@@ -167,19 +167,50 @@ describe.skipIf(!corePath || !entry || !fs.existsSync(entry))('real Cubism Core 
     live2DStageState(manager).characters.set(character.id, character);
     try {
       manager.setAutoUpdate(false);
-      await new CharacterSynchronizer(manager).syncTo({
-        time: Math.max(motion.durationSeconds / 2, motion.fadeInSeconds,
-          ...motion.tracks.map(track => track.fadeInSeconds ?? 0)),
-        desiredChars: new Map([[character.id, {
-          id: character.id, model: entry!, config: {}, motion: { output: motion, time: 0 },
-        }]]),
-        transformationProxies: new ProxyRegistry(), snapshotStore: new SnapshotStore(),
-        shouldCancel: () => false, skipHardReset: true, isScrubbing: true,
-      });
+      const sync = new CharacterSynchronizer(manager);
+      const snapshots = new SnapshotStore();
+      snapshots.insert(0, new Map([[character.id, idleSnapshot]]));
+      const proxies = new ProxyRegistry();
+      const desiredChars = new Map([[character.id, {
+        id: character.id, model: entry!, config: {}, motion: { output: motion, time: 0 },
+      }]]);
+      const scrub = async (time: number) => {
+        manager.purgeAllCharacterRuntimeState();
+        await sync.syncTo({
+          time, desiredChars, transformationProxies: proxies, snapshotStore: snapshots,
+          shouldCancel: () => false, skipHardReset: true, isScrubbing: true,
+        });
+      };
+      const target = Math.max(motion.durationSeconds / 2, motion.fadeInSeconds,
+        ...motion.tracks.map(track => track.fadeInSeconds ?? 0));
+      await scrub(target);
       expect(character.customMotion?.motion.derivedFrom.key).toBe(motionKey);
       const snapshot = handle.snapshot.captureSnapshot()!;
       expect(snapshot.params.some((value, index) => Math.abs(value - idleSnapshot.params[index]) > 1e-4)).toBe(true);
       expect(positions.some((vertices, index) => vertices.some((value, vertex) => Math.abs(value - before[index][vertex]) > 1e-4))).toBe(true);
+      const updates = vi.spyOn(model.internalModel.coreModel, 'update');
+      const samples: number[] = [];
+      for (let index = 0; index < 120; index++) {
+        const start = performance.now();
+        await scrub(target * ((index * 71) % 120 + 1) / 120);
+        samples.push(performance.now() - start);
+      }
+      samples.sort((a, b) => a - b);
+      const commits = updates.mock.calls.length;
+      expect(commits).toBeGreaterThan(0);
+      expect(commits).toBeLessThanOrEqual(samples.length);
+      const paused = performance.now();
+      for (let index = 0; index < 120; index++) await manager.updateAll(16, false);
+      expect(updates.mock.calls.length).toBe(commits);
+      process.stdout.write(JSON.stringify({
+        scrubs: samples.length, coreUpdates: commits, p50: samples[59], p95: samples[113],
+        total: samples.reduce((a, b) => a + b, 0), paused: performance.now() - paused,
+        pausedUpdates: updates.mock.calls.length - commits,
+      }) + '\n');
+      updates.mockRestore();
+      snapshots.clear();
+      await scrub(target);
+      expect(handle.snapshot.captureSnapshot()!.params).toEqual(snapshot.params);
     } finally {
       manager.releaseCustomMotion(character);
       live2DStageState(manager).characters.clear();
@@ -193,6 +224,36 @@ describe.skipIf(!corePath || !entry || !fs.existsSync(entry))('real Cubism Core 
     expect(model.internalModel.motionManager.expressionManager.definitions.length).toBeGreaterThan(0);
     expect(Array.from(model.internalModel.parameterValues).every(Number.isFinite)).toBe(true);
     expect(model.deltaTime).toBe(0);
+  });
+  it('reuses prepared drawable bounds until the next visible pose', async () => {
+    const model = await createModel();
+    const bounds = vi.spyOn(model, 'updateDrawableBounds');
+    model.update(16);
+    model.prepareForRender();
+    model.prepareForRender();
+    expect(bounds).toHaveBeenCalledOnce();
+    model.update(16);
+    model.prepareForRender();
+    expect(bounds).toHaveBeenCalledTimes(2);
+    bounds.mockRestore();
+  });
+  it('evaluates the same SDK channels on a snapshot-only model without updating its mesh', async () => {
+    const live = await createModel();
+    const bake = await createModel();
+    const deform = vi.spyOn(bake.internalModel.coreModel, 'update');
+    for (const model of [live, bake]) model.setBlink(true, 1000, 0, 0);
+    for (const time of [0.1, 0.5, 0.75, 1, 1.25]) {
+      live.setSceneTime(time);
+      bake.setSceneTime(time);
+      live.update(16);
+      bake.updateForSnapshot(16);
+      const expected = live.captureRuntimeSnapshot('live');
+      const actual = bake.captureRuntimeSnapshot('bake');
+      expect(actual.params).toEqual(expected.params);
+      expect(actual.opacities).toEqual(expected.opacities);
+    }
+    expect(deform).not.toHaveBeenCalled();
+    deform.mockRestore();
   });
   it('returns posed local anchors after a real Core update without rendering', async () => {
     const model = await createModel();

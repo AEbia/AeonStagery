@@ -398,6 +398,16 @@ describe('formal camera Bake/export parity', () => {
     expect(result).not.toHaveProperty('cameraStates');
   });
 
+  it('seeks a Cubism 3+ timeline without scheduling a background bake', async () => {
+    installModelBoundary();
+    const scene = await cameraCrossEntryScene(true);
+    await engine.loadPreparedScene(scene);
+    await engine.seek(4, false);
+    expect(live2DManager.hasCharacter('hero')).toBe(true);
+    expect(preBakeDaemon.attach).not.toHaveBeenCalled();
+    expect(preBakeDaemon.triggerColdScan).not.toHaveBeenCalled();
+  });
+
   it('runs the actual background daemon without any camera history input', async () => {
     let allowPreparation = true;
     installModelBoundary(() => {}, () => { if (!allowPreparation) throw new Error('Daemon repeated anchor preparation'); });

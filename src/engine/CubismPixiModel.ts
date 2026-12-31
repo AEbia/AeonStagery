@@ -8,6 +8,8 @@ import { normalizeCubism3ExpressionBuffer } from './live2d/cubism3ExpressionBlen
 import { manageRuntimeFocusAnimations } from './live2d/runtime/RuntimeFocus';
 import { installLive2DRenderPreparation } from './live2d/runtime/Live2DRenderPreparation';
 import { loadCubismModelDisplayInfo } from './runtime/CubismModelAnchors';
+import { CubismFrameGeometry } from './runtime/CubismFrameGeometry';
+import { cubismParameterTable } from './runtime/modelMetadata';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
 function parameterId(id: any): string {
@@ -168,10 +170,23 @@ function installExpressionBlendNormalization(expressionManager: any): void {
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
 export function installCubismPixiModelRuntime(model: any, suppliedEngine?: CubismExternalEngine): any {
-  const prepare = model.prepareForRender?.bind(model);
-  if (prepare) installLive2DRenderPreparation(model, () => prepare());
   const internal = model.internalModel;
   const core = internal.coreModel;
+  const geometry = new CubismFrameGeometry(core, () => internal.partOpacities);
+  const prepare = model.prepareForRender?.bind(model);
+  if (prepare) {
+    // Parent filters and the render pipe can both prepare the same geometry.
+    model.prepareForRender = () => geometry.prepareBounds(prepare,
+      !!(model.deltaTime || model._boundsDirty || model._boundsRetryAfterDraw));
+    installLive2DRenderPreparation(model, model.prepareForRender);
+  }
+  if (internal.getDrawableIDs && internal.getDrawableIndex) {
+    // The SDK bounds loop otherwise resolves every ID by scanning all IDs.
+    const ids: string[] = internal.getDrawableIDs();
+    const indices = new Map(ids.map((id, index) => [id, index]));
+    internal.getDrawableIDs = () => ids.slice();
+    internal.getDrawableIndex = (id: string) => indices.get(id) ?? -1;
+  }
   const manager = internal.motionManager;
   let expressionManager = manager.expressionManager;
   installExpressionBlendNormalization(expressionManager);
@@ -222,7 +237,8 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   manager.state.shouldOverrideExpression = () => false;
   manager.state.shouldRequestIdleMotion = () => false;
   manager.groups.idle = '__aeon_manual_idle__';
-  core.getParameterIds = () => Array.from({ length: core.getParameterCount() }, (_, i) => parameterId(core.getParameterId(i)));
+  const { ids: parameterIds, indexById } = cubismParameterTable(core);
+  core.getParameterIds = () => parameterIds.slice();
   core.getParameterValues = () => core._parameterValues ?? core.getModel().parameters.values;
   // Newer Core versions moved render orders from Drawables to Model and
   // include offscreen objects after the drawable entries. The vendor's
@@ -247,8 +263,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   const blinkIds = new Set<string>(configuredBlinkIds.length
     ? configuredBlinkIds.map(parameterId)
     : ['ParamEyeLOpen', 'ParamEyeROpen', 'PARAM_EYE_L_OPEN', 'PARAM_EYE_R_OPEN']);
-  const blinkIndices = Array.from({ length: core.getParameterCount() }, (_, index) => index)
-    .filter((index) => blinkIds.has(parameterId(core.getParameterId(index))));
+  const blinkIndices = parameterIds.map((_, index) => index).filter(index => blinkIds.has(parameterIds[index]));
 
   // Native GL drawing bypasses Pixi's color uniforms. Apply the current pass's
   // opacity here, including its render-group root, without accumulating fades
@@ -272,12 +287,8 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   }
 
   const writeParameter = (id: string, value: number) => {
-    for (let index = 0; index < core.getParameterCount(); index++) {
-      if (parameterId(core.getParameterId(index)) === id) {
-        core.setParameterValueByIndex(index, value);
-        return;
-      }
-    }
+    const index = indexById.get(id);
+    if (index !== undefined) core.setParameterValueByIndex(index, value);
   };
   // Preserve the previous runtime's authored head/body pose and deterministic
   // breath channel. Vendor idle head/body oscillation would change that pose.
@@ -292,7 +303,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
     const multiplier = evaluateBlinkMultiplier(sceneTime, blink);
     if (blink.enabled) {
       for (const index of blinkIndices) {
-        const id = parameterId(core.getParameterId(index));
+        const id = parameterIds[index];
         if (isCustomMotionParameter(id)) continue;
         core.setParameterValueByIndex(index, core.getParameterValueByIndex(index) * multiplier);
       }
@@ -300,11 +311,19 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
     for (const [id, value] of Object.entries(model._characterEntry?.injectedParams ?? {})) {
       if (typeof value === 'number' && Number.isFinite(value)) writeParameter(id, value);
     }
-    renderedParameters = new Float32Array(core.getParameterValues());
+    renderedParameters ??= new Float32Array(parameterIds.length);
+    renderedParameters.set(core.getParameterValues());
   };
   internal.on('beforeModelUpdate', beforeCoreUpdate);
   const originalUpdate = model.update.bind(model);
-  model.update = (deltaMs: number) => {
+  const evaluatePose = () => {
+    core.loadParameters();
+    internal.update(model.deltaTime, model.elapsedTime);
+    // Restore the overlays captured by beforeCoreUpdate before the SDK
+    // reloaded its saved, motion-only parameter buffer.
+    if (renderedParameters) core.getParameterValues().set(renderedParameters);
+  };
+  const advance = (deltaMs: number, snapshotOnly: boolean) => {
     if (disposed || !Number.isFinite(deltaMs) || deltaMs < 0) return;
     refreshCubismCoreViews(core);
     originalUpdate(deltaMs === 0 ? 0 : nextSceneTime === undefined ? deltaMs : pendingFrameDeltaMs());
@@ -313,13 +332,21 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
     nextFrameDeltaMs = undefined;
     lastFrameSceneTime = sceneTime;
     blink.sceneTimeSeconds = sceneTime;
-    core.loadParameters();
-    internal.update(model.deltaTime, model.elapsedTime);
-    // Native rendering normally advances simulation. We have already done
-    // that for seek/cache/bake consumers; drawing must not advance it twice.
-    model.deltaTime = 0;
-    const values = core.getParameterValues();
-    if (renderedParameters) values.set(renderedParameters);
+    try {
+      geometry.evaluate(evaluatePose, snapshotOnly);
+    } finally {
+      // Drawing must not advance simulation a second time.
+      model.deltaTime = 0;
+    }
+  };
+  model.update = (deltaMs: number) => advance(deltaMs, false);
+  model.updateForSnapshot = (deltaMs: number) => advance(deltaMs, true);
+  model.deferSeekGeometry = () => {
+    const finish = geometry.deferSeek();
+    return (commit: boolean) => {
+      if (commit && !disposed) refreshCubismCoreViews(core);
+      finish(commit && !disposed);
+    };
   };
   const resolveGroup = (key: string): string => {
     if (manager.definitions[key]) return key;
@@ -620,7 +647,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
     nextSceneTime = Math.max(0, time);
     nextFrameDeltaMs = deltaMs;
   };
-  model.syncInputParameters = () => { refreshCubismCoreViews(core); core.update(); };
+  model.syncInputParameters = () => { refreshCubismCoreViews(core); geometry.sync(); };
   model.captureRuntimeSnapshot = (_id: string, motionStartTime?: number): ModelSnapshot | null => {
     refreshCubismCoreViews(core);
     const captured = captureModelSnapshot(_id, model, motionStartTime);
@@ -633,7 +660,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
     if (snapshot.params) core.getParameterValues().set(snapshot.params.subarray(0, core.getParameterCount()));
     if (snapshot.opacities) internal.partOpacities.set(snapshot.opacities.subarray(0, internal.partOpacities.length));
     core.saveParameters();
-    core.update();
+    geometry.sync();
   };
   model.restoreAtSceneTime = async (input: Live2DSeekRestoreInput): Promise<Live2DSeekRestoreResult> => {
     const isCurrent = input.isCurrent ?? (() => true);

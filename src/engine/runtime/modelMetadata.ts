@@ -103,3 +103,27 @@ export function resolveCubism2ParameterId(
 export function resolveCubismParameterId(value: any): string | undefined {
   return normalizeParameterId(value) ?? value?.getString?.()?.s;
 }
+
+interface CubismParameterSource {
+  getParameterCount(): number;
+  getParameterId(index: number): unknown;
+}
+
+const parameterTables = new WeakMap<CubismParameterSource, {
+  ids: string[];
+  indexById: Map<string, number>;
+}>();
+
+/** Moc parameter ordering is immutable, even when the native heap moves. */
+export function cubismParameterTable(core: CubismParameterSource) {
+  let table = parameterTables.get(core);
+  if (!table) {
+    const ids = Array.from({ length: core.getParameterCount() },
+      (_, index) => resolveCubismParameterId(core.getParameterId(index)) ?? '');
+    const indexById = new Map<string, number>();
+    ids.forEach((id, index) => { if (id) indexById.set(id, index); });
+    table = { ids, indexById };
+    parameterTables.set(core, table);
+  }
+  return table;
+}

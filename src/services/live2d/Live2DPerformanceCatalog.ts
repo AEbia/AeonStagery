@@ -277,7 +277,10 @@ export class Live2DPerformanceCatalog {
       ? JSON.stringify([
         position.ok ? position.value.characterId : null,
         activeModel ?? null,
-        input.context.bindingRevision,
+        // The context owns an immutable scene-wide binding revision. Use
+        // its session ID here so validating N events does not stringify the
+        // same O(N) string N times. Public revisions still include its value.
+        this.sessionObjectId(input.context),
         input.sourceRevision ?? null,
         input.kind ?? null,
         Boolean(input.includeFileMetadata),

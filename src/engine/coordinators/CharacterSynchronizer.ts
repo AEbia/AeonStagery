@@ -3,6 +3,7 @@ import type { CharacterInfo } from '../../api/types/character';
 import { snapshotBelongsToLifecycle, type SnapshotStore } from '../SnapshotStore';
 import type { ProxyRegistry } from './ProxyRegistry';
 import type { CharacterMotionOutput } from '../../api/types/semantic-scene';
+import type { CharacterSeekRestoreInput } from '../Live2DManager';
 import type { ModelSnapshot } from '../Live2DConfig';
 import type { Live2DSeekExpressionState } from '../Live2DRuntimeAdapter';
 import { resolveLookAtFocus } from '../lookAtFocus';
@@ -56,7 +57,7 @@ interface CharSyncInput {
   skipHardReset: boolean;
   isScrubbing: boolean;
   /** Scene state immediately before a motion boundary, used to rebuild its fade source. */
-  resolveStateAtTime?: (time: number) => ReadonlyMap<string, Pick<DesiredCharState, 'model' | 'lifecycleStartTime' | 'motion' | 'expression'>>;
+  resolveStateAtTime?: (time: number) => ReadonlyMap<string, Pick<DesiredCharState, 'model' | 'lifecycleStartTime' | 'motion' | 'expression' | 'lookAt' | 'blink'>>;
   /** Scene frame rate for on-demand curve sampling (ADR-0033). */
   fps?: number;
 }
@@ -71,22 +72,22 @@ function resolveSeekExpression(expression: DesiredCharState['expression'], scene
   };
 }
 
+type CurveMotion = Extract<CharacterMotionOutput, { kind: 'custom' }>;
+
+function inFade(curve: CurveMotion, offset: number): boolean {
+  return offset >= 0 && (offset < curve.fadeInSeconds
+    || curve.tracks.some(track => offset < (track.fadeInSeconds ?? curve.fadeInSeconds)));
+}
+
 interface Live2DMuscle {
   listCharacters(): string[];
   hasCharacter(id: string): boolean;
   getCharacterInfo?(id: string): CharacterInfo | null;
+  getIdleSnapshot?(id: string): ModelSnapshot | undefined;
+  deferSeekGeometry?(id: string): ((commit: boolean) => void) | undefined;
   applySnapshot(id: string, snap: ModelSnapshot): void;
   captureSnapshot(id: string): ModelSnapshot | null;
-  restoreSeekState?(id: string, input: {
-    snapshot?: ModelSnapshot | null;
-    handoffSnapshot?: ModelSnapshot | null;
-    targetSceneTime: number;
-    motion?: { key: string; priority?: number; offset: number; sceneTime: number; fadeInSeconds?: number } | null;
-    expression?: Live2DSeekExpressionState | null;
-    isScrubbing?: boolean;
-    preserveMotionForPlayback?: boolean;
-    isCurrent?: () => boolean;
-  }): Promise<unknown>;
+  restoreSeekState?(id: string, input: CharacterSeekRestoreInput): Promise<unknown>;
   playMotion(
     id: string,
     key: string,
@@ -147,8 +148,9 @@ export class CharacterSynchronizer {
    * Unified character synchronization for seek.
    *
    * Phases:
-   *  1. Snapshot restore [Strictly Synchronous] — apply nearest snapshot
-   *  2. State sync [Strictly Synchronous] — motion/expression/lookAt/proxy per character
+   *  1. Resolve resource curves and the pose at each active fade boundary.
+   *  2. Restore native or legacy state, then apply authored channels.
+   *  3. Commit the final visible pose before camera and render consumers.
    *
    * The legacy snapshot motion pre-population and 16ms forward simulation were
    * removed: every desired resource motion resolves to its target offset
@@ -156,7 +158,7 @@ export class CharacterSynchronizer {
    * the SDK fast-forward fallback for permanent misses.
    */
   async syncTo(input: CharSyncInput): Promise<void> {
-    const { time, desiredChars, transformationProxies, snapshotStore, shouldCancel, skipHardReset, isScrubbing } = input;
+    const { desiredChars, shouldCancel } = input;
 
     // Resolve cache-backed resource motions once so the legacy snapshot-forward
     // path can be skipped for characters whose motion is already available as
@@ -224,66 +226,43 @@ export class CharacterSynchronizer {
       seekProfiler.addCacheMiss(motion.output.key, reason);
     }
 
+    // SDK state still advances in order, including the motion-to-expression
+    // handoff. Only the final pose needs vertex deformation for anchors/draw.
+    const finishes: Array<(commit: boolean) => void> = [];
+    let commit = false;
+    try {
+      for (const id of desiredChars.keys()) {
+        const finish = this.live2D.deferSeekGeometry?.(id);
+        if (finish) finishes.push(finish);
+      }
+      await this.restoreAndSync(input, cachedResourceMotions);
+      commit = !shouldCancel();
+    } finally {
+      const start = performance.now();
+      for (const finish of finishes) {
+        try {
+          finish(commit);
+        } catch (error) {
+          // A failed Core must not leave other models deferring their frames.
+          console.error('[Live2D] Failed to commit seek geometry.', error);
+        }
+      }
+      seekProfiler.addTime('state-sync', performance.now() - start);
+    }
+  }
+
+  private async restoreAndSync(
+    input: CharSyncInput,
+    cachedResourceMotions: ReadonlyMap<string, CachedResourceMotion>,
+  ): Promise<void> {
+    const { time, desiredChars, transformationProxies, snapshotStore, shouldCancel, skipHardReset, isScrubbing } = input;
     // ── Phase 1: Snapshot Restore ──
     const snapshotRestoreStart = performance.now();
     const snap = snapshotStore.findBefore(time);
-    // When the seek target lands inside a motion's fade-in window, keep the
-    // motion-start snapshot as the handoff source; the seek frame's curve pose
-    // must not become both ends of the fade (ADR-0029). Cache-backed resource
-    // motions use the same handoff rule as authored custom motions.
     const customMotionHandoffSnapshots = new Map<string, ModelSnapshot>();
-    const nativeMotionHandoffSnapshots = new Map<string, ModelSnapshot>();
-    for (const [id, state] of desiredChars) {
-      const motion = state.motion;
-      const resolvedMotion = motion?.output.kind === 'custom'
-        ? motion.output
-        : cachedResourceMotions.get(id)?.motion;
-      if (!motion || !resolvedMotion) continue;
-      const fadeInSeconds = resolvedMotion.tracks.reduce(
-        (longest, track) => Math.max(longest, track.fadeInSeconds ?? resolvedMotion.fadeInSeconds),
-        resolvedMotion.fadeInSeconds,
-      );
-      const startTime = motion.time!;
-      if (fadeInSeconds > 0 && time >= startTime && time - startTime < fadeInSeconds) {
-        const startSnap = snapshotStore.findBefore(startTime);
-        const candidate = startSnap?.models.get(id);
-        const modelSnap = startSnap && snapshotBelongsToLifecycle(
-          startSnap.time,
-          candidate,
-          startTime,
-          state.lifecycleStartTime,
-        ) ? candidate : undefined;
-        if (modelSnap) customMotionHandoffSnapshots.set(id, modelSnap);
-      }
-    }
-    for (const [id, state] of desiredChars) {
-      const motion = state.motion;
-      if (!motion || motion.output.kind !== 'resource') continue;
-      const startSnap = snapshotStore.findBefore(motion.time!);
-      const candidate = startSnap?.models.get(id);
-      const modelSnap = startSnap && snapshotBelongsToLifecycle(
-        startSnap.time,
-        candidate,
-        time,
-        state.lifecycleStartTime,
-      ) && (!candidate?.motion
-        || typeof candidate.motion.startTime !== 'number'
-        || candidate.motion.startTime < motion.time! - 1e-6)
-        ? candidate
-        : undefined;
-      if (modelSnap) nativeMotionHandoffSnapshots.set(id, modelSnap);
-    }
-    const nativeSeekInputs = new Map<string, {
-      snapshot?: ModelSnapshot | null;
-      handoffSnapshot?: ModelSnapshot | null;
-      targetSceneTime: number;
-      focus?: readonly [number, number];
-      motion?: { key: string; priority?: number; offset: number; sceneTime: number } | null;
-      expression?: Live2DSeekExpressionState | null;
-      isScrubbing?: boolean;
-      preserveMotionForPlayback?: boolean;
-      isCurrent: () => boolean;
-    }>();
+    const directCurveIds = new Set<string>();
+    const directOffsetMotions = new Map<string, CachedResourceMotion>();
+    const nativeSeekInputs = new Map<string, CharacterSeekRestoreInput>();
     const nativeSeekIds = new Set<string>();
     const pendingSeekExpressions: Array<{
       id: string;
@@ -298,10 +277,33 @@ export class CharacterSynchronizer {
       // belong to the runtime-neutral evaluator. Native restoration accepts
       // resource keys only, so sending an inline motion there would restore
       // an idle pose and skip its curves during the state-sync phase below.
-      const usesCustomMotionEvaluator = !!this.live2D.playCustomMotion
-        && (state.motion?.output.kind === 'custom' || cachedResourceMotions.has(id));
+      const cached = cachedResourceMotions.get(id);
+      const curve = state.motion?.output.kind === 'custom' ? state.motion.output : cached?.motion;
+      if (curve && state.motion && this.live2D.playCustomMotion) {
+        const start = state.motion.time ?? time;
+        const supportsOffset = entry?.determinism.supportsNativeMotionOffset;
+        if (supportsOffset && cached) directOffsetMotions.set(id, cached);
+        const idle = supportsOffset ? this.live2D.getIdleSnapshot?.(id) : undefined;
+        // A curve takeover restores neutral parameters itself. Applying a
+        // seek-time snapshot first is redundant and can contaminate a fade.
+        const fading = inFade(curve, time - start);
+        if (idle && entry) {
+          directCurveIds.add(id);
+          const handoff = fading ? await this.resolveHandoff(input, id, state, entry, start) : null;
+          if (shouldCancel()) return;
+          // A settled curve ignores the source values. Keep the neutral
+          // source stable so random seeks don't seed the next fade with them.
+          customMotionHandoffSnapshots.set(id, handoff ?? idle);
+        } else if (fading) {
+          const before = snapshotStore.findBefore(start);
+          const candidate = before?.models.get(id);
+          if (before && candidate && snapshotBelongsToLifecycle(before.time, candidate, start, state.lifecycleStartTime)) {
+            customMotionHandoffSnapshots.set(id, candidate);
+          }
+        }
+        continue;
+      }
       if (!entry || !entry.determinism.supportsNativeMotionOffset
-        || usesCustomMotionEvaluator
         || !this.live2D.restoreSeekState
         || !this.live2D.hasCharacter(id)) {
         continue;
@@ -328,7 +330,8 @@ export class CharacterSynchronizer {
         snapshot: snap && candidate && snapshotBelongsToLifecycle(snap.time, candidate, time, state.lifecycleStartTime)
           ? candidate
           : null,
-        handoffSnapshot: nativeMotionHandoffSnapshots.get(id) ?? null,
+        handoffSnapshot: motion
+          ? await this.resolveHandoff(input, id, state, entry, state.motion?.time ?? time) : null,
         targetSceneTime: time,
         focus,
         motion,
@@ -341,13 +344,10 @@ export class CharacterSynchronizer {
 
     const restoredSnapshotIds = new Set<string>();
     if (snap) {
-      // Synchronously apply snapshots to all loaded models. The legacy motion
-      // pre-population and forward simulation (freeze=false path) were removed:
-      // every desired resource motion is resolved to its target offset directly
-      // in Phase 3, either from the derived curve cache (pure evaluation) or
-      // from the SDK fast-forward fallback for permanent misses.
+      // Only legacy models and curves without a neutral baseline need a
+      // seek-time snapshot. Native offsets receive their own input above.
       for (const [id, modelSnap] of snap.models) {
-        if (nativeSeekInputs.has(id)) continue;
+        if (nativeSeekInputs.has(id) || directCurveIds.has(id)) continue;
         const state = desiredChars.get(id);
         if (!state) continue;
         const belongsToCurrentLifecycle = snapshotBelongsToLifecycle(
@@ -366,59 +366,9 @@ export class CharacterSynchronizer {
     seekProfiler.addTime('snapshot-restore', performance.now() - snapshotRestoreStart);
     const nativeRestoreStart = performance.now();
 
-    // Restore Cubism 5 after any legacy Cubism 2.1 forward simulation so mixed
-    // seek steps cannot advance the official runtime away from the target time.
+    // Native offsets restore the motion queue for subsequent playback.
     for (const [id, restoreInput] of nativeSeekInputs) {
-      const current = desiredChars.get(id);
-      const motionStartTime = current?.motion?.time;
-      const startSnap = motionStartTime === undefined ? null : snapshotStore.findBefore(motionStartTime);
-      // A snapshot taken earlier in the previous action is not its pose at
-      // this handoff. Rebuild that action at the boundary before starting the
-      // new one, so paused seek and per-frame export use the same fade source
-      // as continuous playback.
-      if (current?.motion?.output.kind === 'resource'
-        && motionStartTime !== undefined
-        && (!startSnap || startSnap.time < motionStartTime - 1e-6 || !nativeMotionHandoffSnapshots.has(id))
-        && input.resolveStateAtTime) {
-        const previous = input.resolveStateAtTime(motionStartTime - 1e-6).get(id);
-        const previousMotion = previous?.motion;
-        if (previous?.model === current.model
-          && previous?.lifecycleStartTime === current.lifecycleStartTime
-          && previousMotion?.output.kind === 'resource'
-          && previousMotion.time! < motionStartTime - 1e-6) {
-          const previousStartSnap = snapshotStore.findBefore(previousMotion.time!);
-          const previousStartCandidate = previousStartSnap?.models.get(id);
-          const previousHandoff = previousStartSnap && snapshotBelongsToLifecycle(
-            previousStartSnap.time,
-            previousStartCandidate,
-            previousMotion.time!,
-            current.lifecycleStartTime,
-          ) && (!previousStartCandidate?.motion
-            || typeof previousStartCandidate.motion.startTime !== 'number'
-            || previousStartCandidate.motion.startTime < previousMotion.time! - 1e-6)
-            ? previousStartCandidate
-            : null;
-          await this.live2D.restoreSeekState?.(id, {
-            snapshot: previousHandoff,
-            handoffSnapshot: previousHandoff,
-            targetSceneTime: motionStartTime,
-            motion: {
-              key: previousMotion.output.key,
-              priority: previousMotion.priority ?? 3,
-              offset: motionStartTime - previousMotion.time!,
-              sceneTime: motionStartTime,
-              ...(previousMotion.output.fadeInSeconds !== undefined
-                ? { fadeInSeconds: previousMotion.output.fadeInSeconds }
-                : {}),
-            },
-            expression: resolveSeekExpression(previous!.expression, motionStartTime),
-            isScrubbing: true,
-            isCurrent: () => !shouldCancel() && this.live2D.hasCharacter(id),
-          });
-          if (shouldCancel()) return;
-          restoreInput.handoffSnapshot = this.live2D.captureSnapshot(id) ?? restoreInput.handoffSnapshot;
-        }
-      }
+      if (shouldCancel()) return;
       await this.live2D.restoreSeekState?.(id, restoreInput);
       nativeSeekIds.add(id);
       if (shouldCancel()) {
@@ -462,10 +412,6 @@ export class CharacterSynchronizer {
         if (state.motion) {
           const offset = this.getMotionOffset(id, state.motion, time);
           if (!nativeSeekIds.has(id)) {
-            const characterEntry = this.live2D.getCharacterInfo?.(id);
-            const cachedDirectOffsetMotion = characterEntry && characterEntry.determinism.supportsNativeMotionOffset
-              ? cachedResourceMotions.get(id)
-              : undefined;
             this.playDesiredMotion(
               id,
               state.motion,
@@ -473,7 +419,7 @@ export class CharacterSynchronizer {
               time,
               skipHardReset || isScrubbing,
               customMotionHandoffSnapshots.get(id),
-              cachedDirectOffsetMotion,
+              directOffsetMotions.get(id),
             );
           }
         } else if (!isScrubbing) {
@@ -622,6 +568,78 @@ export class CharacterSynchronizer {
     }
     seekProfiler.addTime('state-sync', performance.now() - stateSyncStart);
     this.live2D.setAutoUpdate(false);
+  }
+
+  /**
+   * Rebuild only the poses needed at a transition. Walk backwards through
+   * overlapping fades, then evaluate each predecessor once at its end time.
+   * A settled curve has no dependency on an earlier pose. No timeline stepping
+   * or background model is required for a cold seek.
+   */
+  private async resolveHandoff(
+    input: CharSyncInput,
+    id: string,
+    current: DesiredCharState,
+    entry: CharacterInfo,
+    start: number,
+  ): Promise<ModelSnapshot | null> {
+    const { snapshotStore, resolveStateAtTime, shouldCancel } = input;
+    const steps: Array<CharacterSeekRestoreInput & { blink: DesiredCharState['blink'] }> = [];
+    let handoff: ModelSnapshot | null = null;
+    const isCurrent = () => !shouldCancel() && this.live2D.hasCharacter(id);
+    while (Number.isFinite(start) && isCurrent()) {
+      const before = snapshotStore.findBefore(start);
+      const candidate = before?.models.get(id);
+      if (before && candidate && snapshotBelongsToLifecycle(before.time, candidate, start, current.lifecycleStartTime)
+        && (candidate.motion?.startTime === undefined || candidate.motion.startTime < start - 1e-6)
+        && (before.time >= start - 1e-6 || !resolveStateAtTime)) {
+        handoff = candidate;
+        break;
+      }
+      if (!resolveStateAtTime || !this.live2D.restoreSeekState
+        || start <= (current.lifecycleStartTime ?? 0) + 1e-6) break;
+      const previous = resolveStateAtTime(start - 1e-6).get(id);
+      if (!previous || previous.model !== current.model || previous.lifecycleStartTime !== current.lifecycleStartTime) break;
+      const channels = {
+        targetSceneTime: start,
+        expression: resolveSeekExpression(previous.expression, start),
+        focus: previous.lookAt?.focus,
+        blink: previous.blink,
+        isScrubbing: true,
+        isCurrent,
+      };
+      const motion = previous.motion;
+      if (!motion) {
+        if (previous.expression?.key || previous.lookAt || previous.blink?.enabled) steps.push(channels);
+        break;
+      }
+      const from = motion.time;
+      if (from === undefined || !(from < start - 1e-6)) break;
+      const output = motion.output;
+      const curve = output.kind === 'custom' ? output : motionCurveCache.get({
+        adapterId: entry.adapterId, modelRuntimePath: entry.modelPath, motionKey: output.key,
+      })?.motion;
+      const offset = start - from;
+      steps.push({
+        ...channels,
+        ...(curve ? { boundaryCurve: { motion: curve, startTime: from } } : {}),
+        motion: !curve && output.kind === 'resource' ? {
+          key: output.key, priority: motion.priority ?? 3, offset, sceneTime: start,
+          ...(output.fadeInSeconds !== undefined ? { fadeInSeconds: output.fadeInSeconds } : {}),
+        } : null,
+      });
+      if (curve ? !inFade(curve, offset) : offset >= (output.fadeInSeconds ?? 0)) break;
+      start = from;
+    }
+    for (const { blink, ...step } of steps.reverse()) {
+      if (!isCurrent()) return null;
+      this.live2D.setBlink?.(id, blink?.enabled ?? false, blink?.intervalMs ?? 4000,
+        step.targetSceneTime, blink?.startTime ?? 0, blink?.intervalRangeMs ?? 0);
+      await this.live2D.restoreSeekState!(id, { ...step, snapshot: handoff, handoffSnapshot: handoff });
+      if (!isCurrent()) return null;
+      handoff = this.live2D.captureSnapshot(id);
+    }
+    return handoff;
   }
 
   private getMotionOffset(
