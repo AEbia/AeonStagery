@@ -103,7 +103,8 @@ function createLayer() {
 let layerProxy: ReturnType<typeof createLayer>;
 let effectsLayer: ReturnType<typeof createLayer>;
 let backgroundLayer: ReturnType<typeof createLayer>;
-let charactersLayer: ReturnType<typeof createLayer>;
+// The lighting singleton attaches its character blur only on first initialization.
+const charactersLayer = createLayer();
 let sceneContainer: ReturnType<typeof createLayer> & { filterArea: any };
 let originalDocument: Document | undefined;
 
@@ -156,13 +157,13 @@ vi.mock('../engine/Live2DManager', () => ({
 }));
 
 import { lightingSystem } from '../engine/LightingSystem';
+import { live2DManager } from '../engine/Live2DManager';
 
 describe('LightingSystem transient effect rebuilds', () => {
   beforeEach(() => {
     layerProxy = createLayer();
     effectsLayer = createLayer();
     backgroundLayer = createLayer();
-    charactersLayer = createLayer();
     sceneContainer = Object.assign(createLayer(), { filterArea: null });
     originalDocument = globalThis.document;
     (globalThis as any).document = {
@@ -183,6 +184,7 @@ describe('LightingSystem transient effect rebuilds', () => {
   });
 
   afterEach(() => {
+    vi.mocked(live2DManager.hasActiveFilterWarmup).mockReturnValue(false);
     lightingSystem.reset();
     gsap.globalTimeline.clear();
     gsap.globalTimeline.play(0);
@@ -222,6 +224,35 @@ describe('LightingSystem transient effect rebuilds', () => {
 
     lightingSystem.reconcile(0, []);
     expect(bloom).toMatchObject({ blur: 8, brightness: 1, enabled: false });
+  });
+
+  it('keeps scene filters active while a new Live2D character warms up', () => {
+    lightingSystem.init();
+    lightingSystem.reconcile(0, [
+      { _id: 'preset', action: 'setLighting', time: 0, params: { preset: 'spotlight', duration: 0 } },
+      { _id: 'blur', action: 'setBlur', time: 0, params: { intensity: 3, duration: 0 } },
+      { _id: 'cast', action: 'setBlur', time: 0, params: { target: 'characters', intensity: 2, duration: 0 } },
+      { _id: 'post', action: 'setPostProcessing', time: 0, params: {
+        bloomBloomScale: 0.6, adjBrightness: 0.7, rgbSplitX: 2, godrayGain: 0.5, duration: 0,
+      } },
+    ]);
+    const enabled = () => sceneContainer.filters.map(filter => filter.enabled);
+    const characterBlur = charactersLayer.filters[0];
+    expect(characterBlur.enabled).toBe(true);
+    expect(enabled()).toEqual([true, true, true, true, true, true]);
+
+    vi.mocked(live2DManager.hasActiveFilterWarmup).mockReturnValue(true);
+    lightingSystem.syncEffects();
+    expect(enabled()).toEqual([true, true, true, true, true, true]);
+    expect(characterBlur.enabled).toBe(false);
+
+    vi.mocked(live2DManager.hasActiveFilterWarmup).mockReturnValue(false);
+    lightingSystem.syncEffects();
+    expect(characterBlur.enabled).toBe(true);
+
+    vi.mocked(live2DManager.hasActiveFilterWarmup).mockReturnValue(true);
+    lightingSystem.reconcile(0, []);
+    expect(enabled()).toEqual([false, false, false, false, false, false]);
   });
 
   it('keeps the panorama overlay inside the scene container', () => {
