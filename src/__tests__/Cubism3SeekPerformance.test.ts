@@ -70,7 +70,7 @@ it('does not rebuild the same Cubism 3+ fade history on every scrub request', as
     expect(drawn()[0]).toBeCloseTo(targetPose, 5);
     // Core geometry is a frame commit; its cost must not multiply by the
     // number of controlled parameters during a motion handoff.
-    expect(coreUpdates).toBeLessThanOrEqual(120 * 8);
+    expect(coreUpdates).toBeLessThanOrEqual(120);
     // A previously evaluated fade interval should be reused across backward
     // and forward seeks, rather than re-reading all its historical curves.
     expect(curveReads).toBeLessThan(120 * motion.tracks.length * 8);
@@ -92,6 +92,58 @@ it('does not rebuild the same Cubism 3+ fade history on every scrub request', as
     entry.customMotionStage?.dispose();
     model.destroy();
     live2DStageState(manager).characters = new Map();
+  }
+});
+
+it('resolves overlapping fades from the previous curves without baking or replaying a stale pose', async () => {
+  const { model, drawn, core, internal } = createCubismModelFixture(['ParamProbe']);
+  const manager = new Live2DManager();
+  const entry: CharacterEntry = {
+    id: 'hero', model, modelPath: 'hero.model3.json', modelUrl: 'hero.model3.json',
+    runtime: { runtimeFamily: 'cubism3-plus', adapterId: 'untitled-pixi-live2d-engine-cubism', supported: true },
+    adapterId: 'untitled-pixi-live2d-engine-cubism', config: {}, injectedParams: {},
+    lipSyncParameterIds: new Set(), baseHeight: 100, motionEpoch: 0, idleSnapshot: model.captureRuntimeSnapshot('hero'),
+  };
+  live2DStageState(manager).characters.set(entry.id, entry);
+  const curve = (value: number, fadeInSeconds: number): Extract<CharacterMotionOutput, { kind: 'custom' }> => ({
+    kind: 'custom', durationSeconds: 2, fadeInSeconds, derivedFrom: { key: 'wave' },
+    tracks: [{ parameterId: 'ParamProbe', keyframes: [{ time: 0, value }, { time: 2, value }] }],
+  });
+  const first = curve(15, 0);
+  const second = curve(30, 1);
+  const third = curve(-20, 1);
+  const sync = new CharacterSynchronizer(manager);
+  const snapshots = new SnapshotStore();
+  const base = { id: 'hero', model: entry.modelPath, config: {}, lifecycleStartTime: 0 };
+  const scrub = async (time: number, lifecycleStartTime = 0) => {
+    manager.purgeAllCharacterRuntimeState();
+    await sync.syncTo({
+      time, snapshotStore: snapshots, transformationProxies: new ProxyRegistry(),
+      desiredChars: new Map([['hero', { ...base, lifecycleStartTime, motion: { output: third, time: 10.1 } }]]),
+      resolveStateAtTime: at => new Map([['hero', { ...base,
+        motion: at < 10 ? { output: first, time: 0 } : { output: second, time: 10 },
+      }]]),
+      shouldCancel: () => false, skipHardReset: true, isScrubbing: true,
+    });
+  };
+  try {
+    const expected = evaluateCustomMotionRuntime(second, 10, 10.1, { values: { ParamProbe: 15 } }).values.ParamProbe;
+    await scrub(10.1);
+    expect(drawn()[0]).toBeCloseTo(expected, 4);
+    expect(core.update).toHaveBeenCalledOnce();
+    expect(internal.listenerCount('afterMotionUpdate')).toBe(1);
+    await scrub(30);
+    expect(drawn()[0]).toBe(-20);
+    snapshots.insert(10.05, new Map([['hero', model.captureRuntimeSnapshot('hero')]]));
+    await scrub(10.1);
+    expect(drawn()[0]).toBeCloseTo(expected, 4);
+    await scrub(10.1, 10.1);
+    expect(drawn()[0]).toBe(0);
+    expect(internal.listenerCount('afterMotionUpdate')).toBe(1);
+  } finally {
+    manager.releaseCustomMotion(entry);
+    model.destroy();
+    live2DStageState(manager).characters.clear();
   }
 });
 

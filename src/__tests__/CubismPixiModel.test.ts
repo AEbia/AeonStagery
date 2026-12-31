@@ -8,7 +8,8 @@ import { submitLive2DBakeFrameBatch } from '../engine/live2d/runtime/Live2DRunti
 describe('Cubism Pixi runtime controls', () => {
   it('matches the authored blink pose in a bake frame and a direct seek at the same scene time', async () => {
     const stage = new CubismPixiLive2DAdapter().createModelHandle('stage', createCubismModelFixture().model);
-    const bake = new CubismPixiLive2DAdapter().createModelHandle('bake', createCubismModelFixture().model);
+    const fixture = createCubismModelFixture();
+    const bake = new CubismPixiLive2DAdapter().createModelHandle('bake', fixture.model);
     const renderer = { render: vi.fn() };
     try {
       stage.blink.set(true, 1000, 0.75, 0);
@@ -21,6 +22,7 @@ describe('Cubism Pixi runtime controls', () => {
       const values = (handle: typeof stage) => handle.parameters.getParameterValues()?.filter((parameter) => parameter.name.includes('Eye'));
       expect(values(bake)?.map((parameter) => parameter.value)).toEqual(values(stage)?.map((parameter) => parameter.value));
       expect(values(bake)?.[0].value).toBeCloseTo(0.5);
+      expect(fixture.core.update).not.toHaveBeenCalled();
       expect(renderer.render).not.toHaveBeenCalled();
     } finally {
       stage.dispose({ mode: 'destroy' });
@@ -226,6 +228,35 @@ describe('Cubism Pixi runtime controls', () => {
     expect(Array.from((core as any).getDrawableRenderOrders())).toEqual([2, 0, 1]);
     expect(Array.from(orders)).toEqual([4, 0, 2, 1, 3]);
   });
+  it('releases deferred geometry on cancellation and SDK failure, and commits paused edits once', () => {
+    const { model, internal, core, drawn } = createCubismModelFixture();
+    const handle = new CubismPixiLive2DAdapter().createModelHandle('hero', model);
+    const update = core.update;
+    const cancel = handle.frame.deferSeekGeometry!()!;
+    model.update(16);
+    cancel(false);
+    expect(update).not.toHaveBeenCalled();
+    internal.update.mockImplementationOnce(() => { throw new Error('bad pose'); });
+    expect(() => model.updateForSnapshot(16)).toThrow('bad pose');
+    expect(core.update).toBe(update);
+    const old = handle.frame.deferSeekGeometry!()!;
+    const current = handle.frame.deferSeekGeometry!()!;
+    model.update(16);
+    old(true);
+    expect(update).not.toHaveBeenCalled();
+    current(true);
+    expect(update).toHaveBeenCalledOnce();
+    handle.parameters.setInjectedParameter('ParamAngleX', 23);
+    handle.parameters.syncInputParameters();
+    handle.parameters.syncInputParameters();
+    expect(drawn()[4]).toBe(23);
+    expect(update).toHaveBeenCalledTimes(2);
+    core._partOpacities[0] = 0.5;
+    handle.parameters.syncInputParameters();
+    expect(update).toHaveBeenCalledTimes(3);
+    handle.dispose({ mode: 'destroy' });
+  });
+
   it('computes geometry before render and applies mouth injection after expressions without saving it', () => {
     const { model, internal, core, drawn, saved } = createCubismModelFixture();
     internal.on('expressionUpdate', () => core.setParameterValueByIndex(3, 0.2));

@@ -87,3 +87,11 @@
 3. **Seek 内 ensure**：`CharacterSynchronizer.syncTo` 对未缓存且未被拒绝的可转换动作并行 `ensure` 一次，随后 Phase 3 走统一纯求值器；永久 miss 立即回退 SDK 且不重复采样。
 4. **前向模拟移除**：`simulateForward`、快照 motion 预填、`updateAll(16)` 冲刷与 `freezeVisibleMotionDuringSeek` 参数删除（生产两处调用点本已冻结）。
 5. **seek 报告**：`SeekPhaseReport.cacheMissKeys` 列出本次仍走 SDK 的动作与原因，解释非零 `motionStep`。
+
+### Cubism 3+ 时间线按需求值
+
+当所有登场动作都能确认使用 Cubism 3+ 模型时，`ScriptEngine` 不再为时间线启动后台预烘焙。混合场景、包装模型和无法确认版本的入口保留原调度。显式 Bake 仍可生成快照。
+
+1. `CharacterSynchronizer` 对自定义动作和已缓存的资源曲线直接求目标姿态。淡入期间优先采用同一角色生命周期内的动作边界快照。缺少精确快照时，按时间线向前查找仍在淡入的前序动作，再依次求各自的交接姿态。没有前序状态时采用模型初始姿态。不可转换的资源动作沿用 SDK 原生偏移。
+2. `CubismFrameGeometry` 保持动作、表情、物理和姿态的 SDK 执行顺序。一次 Seek 只对最终变化的参数和部件透明度执行网格变形。暂停时复用已提交的网格和边界，手动参数编辑仍会触发更新。
+3. 快照帧运行参数求值，跳过顶点变形。模型实例各自维护提交状态，取消或销毁时释放等待中的提交。

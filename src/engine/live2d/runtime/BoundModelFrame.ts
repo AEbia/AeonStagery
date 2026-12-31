@@ -91,7 +91,11 @@ export function createBoundModelFrame(
   }
 
   return {
-    frame: { shouldDeferPreview, submit },
+    frame: {
+      shouldDeferPreview,
+      submit,
+      deferSeekGeometry: () => controls.deferSeekGeometry?.(model),
+    },
     submitBakeInTransaction: submitBake,
   };
 }

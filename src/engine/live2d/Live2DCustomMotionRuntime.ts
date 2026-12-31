@@ -31,7 +31,9 @@ export class Live2DCustomMotionRuntime {
       startSceneTime: sceneTime,
       controlledParameterIds: customMotionControlledParameterIds(motion),
     };
-    entry.customMotionHandoff = previewHandoff ?? this.captureCustomMotionHandoff(entry, handoffSnapshot);
+    entry.customMotionHandoff = previewHandoff ?? this.captureCustomMotionHandoff(
+      entry, entry.customMotion.controlledParameterIds, handoffSnapshot,
+    );
     this.takeOverCustomMotion(entry);
   }
 
@@ -123,13 +125,31 @@ export class Live2DCustomMotionRuntime {
     getBoundRuntimeHandle(entry)?.parameters.restoreIdleBaseline(entry.idleSnapshot ?? null);
   }
 
+  /** Evaluate a predecessor through the normal motion hook without taking
+   * ownership of the live character or replacing its cached fade history. */
+  installBoundaryStage(
+    entry: CharacterEntry,
+    motion: Extract<CharacterMotionOutput, { kind: 'custom' }>,
+    startSceneTime: number,
+    targetSceneTime: number,
+    snapshot?: ModelSnapshot | null,
+  ) {
+    const controlledParameterIds = customMotionControlledParameterIds(motion);
+    const handoff = this.captureCustomMotionHandoff(entry, controlledParameterIds, snapshot ?? entry.idleSnapshot, false);
+    const stage = getBoundRuntimeHandle(entry)?.customMotion.installStage({
+      getState: () => ({ motion, startSceneTime, controlledParameterIds, handoff }),
+      lipSyncParameterIds: entry.lipSyncParameterIds,
+    });
+    stage?.setSceneTime(targetSceneTime);
+    return stage;
+  }
+
   private captureCustomMotionHandoff(
     entry: CharacterEntry,
+    controlledParameterIds: readonly string[],
     snapshot?: ModelSnapshot | null,
+    cache = true,
   ): CustomMotionHandoffPose {
-    const values: Record<string, number> = {};
-    const state = entry.customMotion;
-    if (!state) return { values };
     const parameters = getBoundRuntimeHandle(entry)?.parameters.getParameterValues() ?? [];
     const byName = new Map(parameters.map((parameter) => [parameter.name, parameter]));
     // Effect-channel parameters (an in-flight lip-sync mouth value) are
@@ -137,10 +157,11 @@ export class Live2DCustomMotionRuntime {
     // source; uncovered ids fall back to the curve value at fade evaluation.
     const handoffValues = selectHandoffPoseValues(
       byName,
-      state.controlledParameterIds,
+      controlledParameterIds,
       snapshot?.params,
       entry.lipSyncParameterIds,
     );
+    if (!cache) return { values: handoffValues };
     const previous = this.seekHandoffs.get(entry);
     const parameterIds = Object.keys(handoffValues);
     if (previous && Object.keys(previous.values).length === parameterIds.length

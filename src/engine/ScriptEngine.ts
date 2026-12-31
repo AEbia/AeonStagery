@@ -48,7 +48,8 @@ import { objectCompositeRuntimeController } from './visual-runtime/ObjectComposi
 import { resolveVisualStateAtTime } from '../services/visual-authoring/VisualStateResolver';
 import { BACKGROUND_LAYER_ID, type EnvironmentLayerRenderState } from './environmentLayerModel';
 import { toEnvironmentRenderPlan } from './EnvironmentLayerRuntime';
-import { preparedSceneToRuntimeTimelineScene } from './PreparedRuntimeScene';
+import { isPreparedAssetRef, preparedSceneToRuntimeTimelineScene } from './PreparedRuntimeScene';
+import { describeLive2DModelEntrypoint } from '../services/collaboration/assets/Live2DModelEntry';
 import type { CustomMotion } from '../services/timeline-authoring/CustomMotionEditingTypes';
 import type { CustomMotionHandoffPose } from './live2d/customMotionRuntime';
 
@@ -422,11 +423,14 @@ class ScriptEngine {
     // CharacterSynchronizer and otherwise keeps the SDK path (ADR-0033).
     void this.prewarmMotionCurves(compiledScript);
 
-    // Subscribe before resuming so the daemon sees scene:play on a live edit.
-    preBakeDaemon.attach(this.snapshotStore, preparedScene);
+    // cleanup() detached the previous scene. For Cubism 3+ the timeline
+    // resolves target and handoff poses on demand, without a background model.
+    // Mixed scenes still need legacy snapshots. Subscribe before resuming.
+    const needsPreBake = !hasOnlyDirectSeekModels(preparedScene);
+    if (needsPreBake) preBakeDaemon.attach(this.snapshotStore, preparedScene);
     if (wasPlaying) {
       this.play();
-    } else {
+    } else if (needsPreBake) {
       preBakeDaemon.triggerColdScan();
     }
 
@@ -1663,6 +1667,18 @@ function resolveResourceMotionKey(value: unknown): string {
     if (candidate.kind === 'resource' && typeof candidate.key === 'string') return candidate.key.trim();
   }
   return '';
+}
+
+function hasOnlyDirectSeekModels(scene: PreparedCompiledScene): boolean {
+  let found = false;
+  for (const action of scene.actions) {
+    if (action.action !== 'addCharacter') continue;
+    const model = action.params.model;
+    if (!isPreparedAssetRef(model) || model.unavailable
+      || describeLive2DModelEntrypoint(model.source).runtimeFamily !== 'cubism3-plus') return false;
+    found = true;
+  }
+  return found;
 }
 
 /**

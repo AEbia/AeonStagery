@@ -29,7 +29,7 @@ import type { Live2DMotionController } from './Live2DMotionController';
 import { Live2DModelResources, Live2DModelLoadError } from './Live2DModelResources';
 import { WmdlConfigRegistry } from './WmdlConfigRegistry';
 import { cubism2Live2DAdapter, getLive2DRuntimeAdapter } from './Live2DRuntimeAdapter';
-import type { Live2DSeekExpressionState } from './Live2DRuntimeAdapter';
+import type { Live2DSeekRestoreInput } from './Live2DRuntimeAdapter';
 import type { ResolvedRimLightState } from './RuntimeSceneState';
 import type { CharacterMotionOutput } from '../api/types/semantic-scene';
 import type { CustomMotionHandoffPose } from './live2d/customMotionRuntime';
@@ -40,6 +40,10 @@ import { Live2DStageRuntime, type Live2DStageIntent } from './Live2DStageRuntime
 import { Live2DCustomMotionRuntime } from './live2d/Live2DCustomMotionRuntime';
 import type { Live2DCharacterGeometry } from './Live2DCharacterGeometry';
 import type { Live2DRimLightController } from './Live2DRimLightController';
+
+export interface CharacterSeekRestoreInput extends Omit<Live2DSeekRestoreInput, 'id' | 'idleSnapshot'> {
+  boundaryCurve?: { motion: Extract<CharacterMotionOutput, { kind: 'custom' }>; startTime: number };
+}
 
 export interface LookAtOptions {
   fromX?: number;
@@ -902,6 +906,21 @@ class Live2DManager {
     });
   }
 
+  getIdleSnapshot(id: string): ModelSnapshot | undefined {
+    return this.stageRuntime.getCharacter(id)?.idleSnapshot ?? undefined;
+  }
+
+  deferSeekGeometry(id: string): ((commit: boolean) => void) | undefined {
+    const entry = this.stageRuntime.getCharacter(id);
+    if (!entry?.model) return;
+    const generation = entry.lifecycleGeneration;
+    const handle = getBoundRuntimeHandle(entry);
+    const finish = handle?.frame.deferSeekGeometry?.();
+    if (!finish) return;
+    return commit => finish(commit && this.stageRuntime.getCharacter(id) === entry
+      && entry.lifecycleGeneration === generation && entry.model === handle?.displayObject);
+  }
+
   /**
    * Capture snapshot via pure function (shared with BakeEngine).
    */
@@ -922,17 +941,7 @@ class Live2DManager {
 
   async restoreSeekState(
     id: string,
-    input: {
-      snapshot?: ModelSnapshot | null;
-      handoffSnapshot?: ModelSnapshot | null;
-      targetSceneTime: number;
-      focus?: readonly [number, number];
-      motion?: { key: string; priority?: number; offset: number; sceneTime: number; fadeInSeconds?: number } | null;
-      expression?: Live2DSeekExpressionState | null;
-      isScrubbing?: boolean;
-      preserveMotionForPlayback?: boolean;
-      isCurrent?: () => boolean;
-    },
+    input: CharacterSeekRestoreInput,
   ): Promise<void> {
     const entry = this.stageRuntime.getCharacter(id);
     if (!entry?.model) return;
@@ -942,12 +951,19 @@ class Live2DManager {
     const isCurrent = () => this.stageRuntime.getCharacter(id) === entry
       && (entry.lifecycleGeneration ?? 0) === lifecycleGeneration
       && (input.isCurrent?.() ?? true);
+    if (!isCurrent()) return;
+    const curve = input.boundaryCurve;
+    const stage = curve && this.customMotionRuntime.installBoundaryStage(
+      entry, curve.motion, curve.startTime, input.targetSceneTime, input.handoffSnapshot,
+    );
     let result;
     try {
       const restoreInput = {
         id,
-        snapshot: input.snapshot ?? null,
-        handoffSnapshot: input.handoffSnapshot ?? null,
+        snapshot: curve ? null : input.snapshot ?? null,
+        // A curve owns only its tracks. The stage blends those from the
+        // handoff while the rest of the model starts at its neutral pose.
+        handoffSnapshot: curve ? null : input.handoffSnapshot ?? null,
         targetSceneTime: input.targetSceneTime,
         focus: input.focus,
         motion: input.motion ?? null,
@@ -968,6 +984,8 @@ class Live2DManager {
         tierUsed: 'unsupported' as const,
         diagnostics: [err instanceof Error ? err.message : String(err)],
       };
+    } finally {
+      stage?.dispose();
     }
     if (!isCurrent() || result.status === 'cancelled') return;
     if (input.snapshot) {

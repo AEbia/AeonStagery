@@ -18,7 +18,7 @@ import type {
   PreparedAssetRef,
 } from './Live2DRuntimeContracts';
 import type { Live2DRuntimeControlPort } from './Live2DRuntimeControlPort';
-import { finiteOrUndefined, resolveCubismParameterId, resolveHeadAnchorFromSettings } from './modelMetadata';
+import { cubismParameterTable, finiteOrUndefined, resolveCubismParameterId, resolveHeadAnchorFromSettings } from './modelMetadata';
 import { resolveCubismModelAnchor, type CubismAnchorModel } from './CubismModelAnchors';
 import { applyRuntimeFocus, manageRuntimeFocusAnimations } from '../live2d/runtime/RuntimeFocus';
 import {
@@ -230,19 +230,8 @@ export class CubismPixiLive2DAdapter implements Live2DRuntimeAdapter {
         return;
       }
 
-      const parameterCount = coreModel.getParameterCount();
-      for (let index = 0; index < parameterCount; index++) {
-        const rawId = coreModel.getParameterId(index);
-        const id = typeof rawId === 'string'
-          ? rawId
-          : resolveCubismParameterId(rawId);
-        if (id === paramName) {
-          coreModel.setParameterValueByIndex(index, value);
-          // Geometry is committed by syncInputParameters after the batch.
-          // Updating Core here repeats the whole model deformation per track.
-          return;
-        }
-      }
+      const index = cubismParameterTable(coreModel).indexById.get(paramName);
+      if (index !== undefined) coreModel.setParameterValueByIndex(index, value);
     },
     syncInputParameters: (model) => {
       model?.syncInputParameters?.();
@@ -346,6 +335,8 @@ export class CubismPixiLive2DAdapter implements Live2DRuntimeAdapter {
     },
     getConcreteModels: (model) => (model ? [model] : []),
     setSceneTime: (model, time, deltaMs) => (model as { setSceneTime?: (time: number, deltaMs?: number) => void }).setSceneTime?.(time, deltaMs),
+    deferSeekGeometry: model =>
+      (model as { deferSeekGeometry?: () => (commit: boolean) => void }).deferSeekGeometry?.(),
     advanceFrame: (model, deltaMs) => {
       model?.update?.(deltaMs);
     },
@@ -353,8 +344,11 @@ export class CubismPixiLive2DAdapter implements Live2DRuntimeAdapter {
       // The native runtime advances motion queues inside its own update pass.
     },
     stepBakeFrame: (model, deltaMs, _renderer, _label, flushCore) => {
-      // CubismPixiModel.update runs the SDK simulation and captures the pose
-      // before drawing. Snapshot baking needs no Pixi/WebGL render pass.
+      // Only the parameter and part opacity buffers are consumed by SnapshotStore.
+      if (model?.updateForSnapshot) {
+        model.updateForSnapshot(Math.max(0, deltaMs));
+        return;
+      }
       model?.update?.(Math.max(0, deltaMs));
       if (flushCore !== false) model?.syncInputParameters?.();
     },
@@ -459,15 +453,7 @@ export class CubismPixiLive2DAdapter implements Live2DRuntimeAdapter {
             return null;
           }
 
-          const parameterIds: string[] = [];
-          const indexById = new Map<string, number>();
-          for (let index = 0; index < coreModel.getParameterCount(); index++) {
-            const rawId = coreModel.getParameterId(index);
-            const id = typeof rawId === 'string' ? rawId : resolveCubismParameterId(rawId);
-            if (!id) continue;
-            parameterIds.push(id);
-            indexById.set(id, index);
-          }
+          const { ids: parameterIds, indexById } = cubismParameterTable(coreModel);
 
           return {
             internalModel,

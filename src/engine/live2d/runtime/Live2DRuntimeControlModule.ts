@@ -212,6 +212,7 @@ export interface Live2DPerformanceInterface {
 }
 
 export interface Live2DFrameInterface {
+  deferSeekGeometry?(): ((commit: boolean) => void) | undefined;
   shouldDeferPreview(): boolean;
   submit(input: Live2DFrameSubmissionInput): Live2DFrameSubmissionResult;
 }
