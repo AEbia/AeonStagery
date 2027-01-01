@@ -42,20 +42,20 @@ import { CharacterSynchronizer } from './coordinators/CharacterSynchronizer';
 import { DialogueCoordinator } from './coordinators/DialogueCoordinator';
 import { AudioCoordinator } from './coordinators/AudioCoordinator';
 import { ProxyRegistry } from './coordinators/ProxyRegistry';
-import { resolveVisualLightingOverlay } from './visual-runtime/VisualRuntimeResolver';
-import { sceneRequiresVisualSync } from './visual-runtime/visualSyncPolicy';
+import { RuntimeAssetResolver } from './coordinators/RuntimeAssetResolver';
+import { diffSceneReload, hasOnlyDirectSeekModels } from './coordinators/SceneReloadDiff';
+import { ScenePrewarmer } from './coordinators/ScenePrewarmer';
+import { EnvironmentLayerCoordinator } from './coordinators/EnvironmentLayerCoordinator';
+import { GraphicLayerCoordinator } from './coordinators/GraphicLayerCoordinator';
+import { VisualLightingCoordinator } from './coordinators/VisualLightingCoordinator';
 import { objectCompositeRuntimeController } from './visual-runtime/ObjectCompositeRuntimeController';
-import { resolveVisualStateAtTime } from '../services/visual-authoring/VisualStateResolver';
-import { BACKGROUND_LAYER_ID, type EnvironmentLayerRenderState } from './environmentLayerModel';
-import { toEnvironmentRenderPlan } from './EnvironmentLayerRuntime';
-import { isPreparedAssetRef, preparedSceneToRuntimeTimelineScene } from './PreparedRuntimeScene';
-import { describeLive2DModelEntrypoint } from '../services/collaboration/assets/Live2DModelEntry';
+import type { EnvironmentLayerRenderState } from './environmentLayerModel';
+import { preparedSceneToRuntimeTimelineScene } from './PreparedRuntimeScene';
 import type { CustomMotion } from '../services/timeline-authoring/CustomMotionEditingTypes';
 import type { CustomMotionHandoffPose } from './live2d/customMotionRuntime';
 
 class ScriptEngine {
   private logger = getLogger('ScriptEngine');
-  private environmentPlaybackErrors = new Map<string, string>();
   public isReconstructing = false;
   private masterTimeline: gsap.core.Timeline | null = null;
   private currentScene: RuntimeTimelineScene | null = null;
@@ -66,7 +66,6 @@ class ScriptEngine {
   /** Signature of the non-action scene header fields (meta/audio/visual). */
   private currentSceneAuxSignature: string | null = null;
   private playing = false;
-  private basePath = '';
   private _seekVersion = 0;
   /** GSAP can fire onStart at the seek boundary on the next forward tick. */
   private restoredCharacterTime: number | undefined;
@@ -77,8 +76,6 @@ class ScriptEngine {
   private loopEnd: number = 0;
   private loopEnabled: boolean = false;
   private isSilent = false;
-  private backgroundProxy: TransformationProxy = { x: 0.5, y: 0.5, scale: 1, rotation: 0, opacity: 1, z: 0 };
-  private environmentLayerProxies = new Map<string, TransformationProxy>();
   /** Unified snapshot storage — shared between real-time capture and pre-bake daemon */
   private snapshotStore = new SnapshotStore();
   private lastSnapshotTime: number = -1;
@@ -86,6 +83,20 @@ class ScriptEngine {
   private customMotionPreview: { characterId: string; motion: CustomMotion; blockTime: number; handoff?: CustomMotionHandoffPose } | null = null;
   private customMotionPreviewUpdates: Promise<void> = Promise.resolve();
 
+  private assetResolver = new RuntimeAssetResolver();
+  private scenePrewarmer = new ScenePrewarmer(live2DManager, motionCurveCache, this.logger);
+  private environmentLayerCoordinator = new EnvironmentLayerCoordinator(stageManager, this.logger);
+  private graphicLayerCoordinator = new GraphicLayerCoordinator(
+    stageManager,
+    textLayerManager,
+    customAnimHost,
+    eventBus,
+    this.logger,
+  );
+  private visualLightingCoordinator = new VisualLightingCoordinator(
+    lightingSystem,
+    objectCompositeRuntimeController,
+  );
   private cameraCoordinator = new CameraCoordinator(cameraController);
   private sceneLoadVersion = 0;
   /** Installed content revision; identical load requests retain captured focus. */
@@ -103,10 +114,17 @@ class ScriptEngine {
   private _pauseCallbacks = new Set<(time: number) => void>();
   private _playingCallbacks = new Set<(playing: boolean) => void>();
   private _seekCompleteCallbacks = new Set<(time: number) => void>();
-  private lastVisualOverlayKey: string | null = null;
   private readonly live2DTransformSync = () => {
     this.syncLive2DTransformsFromTimeline();
   };
+
+  private get backgroundProxy(): TransformationProxy {
+    return this.environmentLayerCoordinator.backgroundProxy;
+  }
+
+  private get environmentLayerProxies(): Map<string, TransformationProxy> {
+    return this.environmentLayerCoordinator.proxies;
+  }
 
   constructor() {
     live2DManager.setScriptEngine(this);
@@ -172,8 +190,8 @@ class ScriptEngine {
   /** Diagnostics are data for the caller to present and deduplicate. */
   getCameraEvaluation(): CameraEvaluationOutput | undefined { return this.cameraEvaluation; }
 
-  setBasePath(path: string): void { this.basePath = path; }
-  getBasePath(): string { return this.basePath; }
+  setBasePath(path: string): void { this.assetResolver.setBasePath(path); }
+  getBasePath(): string { return this.assetResolver.getBasePath(); }
 
   onTimeUpdate(callback: (time: number) => void): () => void {
     this._timeCallbacks.add(callback);
@@ -215,10 +233,7 @@ class ScriptEngine {
   }
 
   previewEnvironmentLayerTransform(layerId: string, updates: Partial<TransformationProxy>): void {
-    const proxy = this.environmentLayerProxies.get(layerId);
-    if (!proxy) return;
-    Object.assign(proxy, updates);
-    stageManager.applyEnvironmentLayerTransform(layerId, proxy, this.getCurrentCamera());
+    this.environmentLayerCoordinator.previewTransform(layerId, updates, this.getCurrentCamera());
   }
 
   setLoopRegion(start: number, end: number): void {
@@ -336,59 +351,18 @@ class ScriptEngine {
     seekRequestVersion: number,
   ): Promise<void> {
     const durationOverride = preparedScene.durationSeconds;
-    const previousScene = this.currentScene;
-    const isSameScene = previousScene?.sceneId === compiledScript.sceneId;
+    const diff = diffSceneReload(
+      {
+        scene: this.currentScene,
+        actionSignatures: this.currentSceneActionSignatures,
+        auxSignature: this.currentSceneAuxSignature,
+        durationOverride: this.currentSceneDurationOverride,
+      },
+      compiledScript,
+      durationOverride,
+    );
 
-    // Single-pass diff: one JSON round trip per incoming action builds the
-    // signature map that serves BOTH the content-identity skip check and the
-    // earliest edit point (snapshot invalidation). Previously this cost two
-    // full-scene serializations per commit (deep-compare + per-action pairs).
-    // Keys are `_id`, which the prepared-scene converter always populates and
-    // is assumed unique per timeline (see RuntimeTimelineAction).
-    const signatures = new Map<RuntimeTimelineAction['_id'], string>();
-    for (const action of compiledScript.timeline) {
-      signatures.set(action._id, JSON.stringify(action));
-    }
-    let changedActionCount = 0;
-    let invalidationTime = 0;
-    if (previousScene && isSameScene) {
-      invalidationTime = Number.MAX_VALUE;
-      const oldMap = new Map(previousScene.timeline.map(action => [action._id, action]));
-      const previousSignatures = this.currentSceneActionSignatures;
-      for (const action of compiledScript.timeline) {
-        const old = oldMap.get(action._id);
-        if (!old || previousSignatures?.get(action._id) !== signatures.get(action._id)) {
-          changedActionCount++;
-          invalidationTime = Math.min(
-            invalidationTime,
-            action.time || 0,
-            old ? (old.time || 0) : Number.MAX_VALUE,
-          );
-        }
-      }
-      for (const old of previousScene.timeline) {
-        if (!signatures.has(old._id)) {
-          changedActionCount++;
-          invalidationTime = Math.min(invalidationTime, old.time || 0);
-        }
-      }
-      if (invalidationTime === Number.MAX_VALUE) invalidationTime = 0;
-      // Deduct a tiny margin to ensure we don't keep a snapshot taken at the
-      // exact millisecond of the edit.
-      invalidationTime = Math.max(0, invalidationTime - 0.001);
-    }
-
-    // Critical: skip the reload when the projected content is unchanged. The
-    // signature diff covers every action; the aux signature covers the scene
-    // header fields (meta/audio/visual) that are not part of any action.
-    if (
-      isSameScene
-      && previousScene !== null
-      && this.currentSceneDurationOverride === durationOverride
-      && this.currentSceneAuxSignature === sceneAuxSignature(compiledScript)
-      && changedActionCount === 0
-      && previousScene.timeline.length === compiledScript.timeline.length
-    ) {
+    if (diff.unchanged) {
       this.logger.info('Scene content identical, skipping reload.');
       return;
     }
@@ -398,11 +372,11 @@ class ScriptEngine {
 
     this.currentScene = compiledScript;
     this.cameraSceneRevision = loadVersion;
-    this.currentSceneActionSignatures = signatures;
-    this.currentSceneAuxSignature = sceneAuxSignature(compiledScript);
+    this.currentSceneActionSignatures = diff.actionSignatures;
+    this.currentSceneAuxSignature = diff.auxSignature;
     this.currentSceneDurationOverride = durationOverride;
     // Full cleanup if SceneID changed; soft cleanup otherwise (retain models for speed)
-    this.cleanup(!isSameScene, invalidationTime);
+    this.cleanup(!diff.isSameScene, diff.invalidationTime);
     this.initMasterTimeline(compiledScript, durationOverride);
     await this.prewarmModels(compiledScript);
     if (loadVersion !== this.sceneLoadVersion) return;
@@ -537,9 +511,7 @@ class ScriptEngine {
     });
 
     this.transformationProxies.clear();
-    this.backgroundProxy = { x: 0.5, y: 0.5, scale: 1, rotation: 0, opacity: 1, z: 0 };
-    this.environmentLayerProxies.clear();
-    this.environmentLayerProxies.set(BACKGROUND_LAYER_ID, this.backgroundProxy);
+    this.environmentLayerCoordinator.resetProxies();
 
     // Camera state was reset by cleanup() before this timeline rebuild so the
     // .to() tweens have correct "from" values.
@@ -1107,100 +1079,25 @@ class ScriptEngine {
     };
   }
 
-  private resolveVisualLightingOverlayAtTime(time: number) {
-    if (!sceneRequiresVisualSync(this.currentScene)) {
-      return null;
-    }
-    const scene = this.currentScene;
-    if (!scene) return null;
-    const visualState = resolveVisualStateAtTime(scene, time);
-    return resolveVisualLightingOverlay(visualState, scene);
-  }
-
   private syncLightingState(time: number): void {
-    const scene = this.currentScene;
-    if (!scene) {
-      lightingSystem.applySnapshot(lightingSystem.deriveLightingSnapshotAtTime(time, [], null));
-      return;
-    }
-    const overlay = this.resolveVisualLightingOverlayAtTime(time);
-    const snapshot = lightingSystem.deriveLightingSnapshotAtTime(time, scene.timeline, overlay);
-    lightingSystem.applySnapshot(snapshot);
+    this.visualLightingCoordinator.syncLighting(this.currentScene, time);
   }
 
   private syncVisualState(time: number): void {
-    if (!sceneRequiresVisualSync(this.currentScene)) {
-      if (this.lastVisualOverlayKey !== null) {
-        this.lastVisualOverlayKey = null;
-      }
-      objectCompositeRuntimeController.clearAll(this.currentScene ?? null);
-      return;
-    }
-
-    const scene = this.currentScene;
-    if (!scene) return;
-    const visualState = resolveVisualStateAtTime(scene, time);
-    const overlay = resolveVisualLightingOverlay(visualState, scene);
-    const nextKey = overlay ? JSON.stringify(overlay) : null;
-    if (nextKey !== this.lastVisualOverlayKey) {
-      this.lastVisualOverlayKey = nextKey;
-    }
-    objectCompositeRuntimeController.apply(scene, visualState, time);
+    this.visualLightingCoordinator.syncVisual(this.currentScene, time);
   }
 
-  private async syncEnvironmentLayers(
+  private syncEnvironmentLayers(
     environmentLayers: Map<string, EnvironmentLayerRenderState>,
     camera: Pick<CameraState, 'position' | 'zoom'>,
     syncProxies: boolean,
   ): Promise<void> {
-    if (syncProxies) this.environmentPlaybackErrors.clear();
-    const environmentRenderPlan = toEnvironmentRenderPlan({
-      background: environmentLayers.get(BACKGROUND_LAYER_ID) ?? null,
+    return this.environmentLayerCoordinator.sync(
       environmentLayers,
-    });
-    const activeLayerIds = new Set(environmentRenderPlan.entries.map((entry) => entry.layerId));
-    for (const layerId of this.environmentLayerProxies.keys()) {
-      if (!activeLayerIds.has(layerId)) {
-        stageManager.clearEnvironmentLayer(layerId);
-        this.environmentPlaybackErrors.delete(layerId);
-      }
-    }
-
-    await Promise.all(environmentRenderPlan.entries.map((layerState) => {
-      const layerId = layerState.layerId;
-      const imageSignature = JSON.stringify(layerState.images.map((entry) => entry.image));
-      // A missing resource should report once during playback, then retry on
-      // an explicit seek or a different image rather than toast on every frame.
-      if (!syncProxies && this.environmentPlaybackErrors.get(layerId) === imageSignature) return;
-      const proxy = this.environmentLayerProxies.get(layerId) ?? {
-        x: 0.5, y: 0.5, scale: 1, rotation: 0, opacity: 1, z: 0,
-      };
-      // Keep the proxy identity: scheduled tweens still reference it when a
-      // seek crosses a layer's entrance/removal and playback resumes.
-      this.environmentLayerProxies.set(layerId, proxy);
-      if (syncProxies) {
-        if (layerState.x !== undefined) proxy.x = layerState.x;
-        if (layerState.y !== undefined) proxy.y = layerState.y;
-        if (layerState.scale !== undefined) proxy.scale = layerState.scale;
-        if (layerState.rotation !== undefined) proxy.rotation = layerState.rotation;
-        if (layerState.opacity !== undefined) proxy.opacity = layerState.opacity;
-        if (layerState.z !== undefined) proxy.z = layerState.z;
-      }
-      return stageManager.renderEnvironmentLayer({
-        ...layerState,
-        ...proxy,
-        images: layerState.images.map((entry) => ({
-          ...entry,
-          image: this.resolvePath(entry.image),
-        })),
-      }, camera).catch((error) => {
-        if (syncProxies) throw error;
-        if (this.environmentPlaybackErrors.get(layerId) !== imageSignature) {
-          this.environmentPlaybackErrors.set(layerId, imageSignature);
-          this.logger.error(`Failed to reconcile environment layer "${layerId}":`, error);
-        }
-      });
-    }));
+      camera,
+      syncProxies,
+      (p) => this.resolvePath(p),
+    );
   }
 
   private async syncAllStates(
@@ -1208,6 +1105,10 @@ class ScriptEngine {
     skipHardReset: boolean = false,
     isScrubbing: boolean = false,
   ): Promise<void> {
+    const expectedScene = this.currentScene;
+    const expectedSeekVersion = this._seekVersion;
+    const isCurrent = () => this.currentScene === expectedScene && this._seekVersion === expectedSeekVersion;
+
     // 1. Reconcile Camera Controller & transform immediately
     if (this.currentScene) {
       this.cameraEvaluation = this.cameraCoordinator.sync(time, this.currentScene.timeline, this.buildCameraResolverDeps(time));
@@ -1231,6 +1132,7 @@ class ScriptEngine {
 
     // 3. Apply the same absolute environment state used during playback.
     await this.syncEnvironmentLayers(environmentLayers, cam, true);
+    if (!isCurrent()) return;
 
     // Environment target containers are created by renderEnvironmentLayer.
     // Reconcile after that awaited materialization so target-scoped filters are
@@ -1244,6 +1146,7 @@ class ScriptEngine {
     // during reconstruction, so relying on timeline onStart would leave a
     // middle-timestamp seek visually empty or stale.
     await this.syncGraphicLayers(time);
+    if (!isCurrent()) return;
 
     // 4. Synchronize characters using CharacterSynchronizer
     // Convert desiredState Map values to DesiredCharState structure
@@ -1284,12 +1187,13 @@ class ScriptEngine {
       desiredChars,
       transformationProxies: this.transformationProxies,
       snapshotStore: this.snapshotStore,
-      shouldCancel: () => !!this._pendingSeek,
+      shouldCancel: () => !!this._pendingSeek || !isCurrent(),
       skipHardReset,
       isScrubbing,
       fps: STAGE_FPS,
       resolveStateAtTime: (atTime) => this.computeStateAtTime(atTime).characters,
     });
+    if (!isCurrent()) return;
 
     if (this.currentScene) {
       this.syncLightingState(time);
@@ -1317,203 +1221,29 @@ class ScriptEngine {
     cameraController.applyTransform();
   }
 
-  private async syncGraphicLayers(time: number): Promise<void> {
-    try {
-      await this.syncGraphicLayersInternal(time);
-    } catch (error) {
-      // Invalidate before rethrowing. Other image promises from the failed
-      // pass may still settle later; the new epoch prevents stale sprites from
-      // attaching after a failed seek/export.
-      const stageWithImageState = stageManager as typeof stageManager & {
-        invalidateImageReconciliation?: () => void;
-      };
-      stageWithImageState.invalidateImageReconciliation?.();
-      if (typeof customAnimHost.clear === 'function') {
-        customAnimHost.clear();
-      }
-      throw error;
-    }
-  }
-
-  private async syncGraphicLayersInternal(time: number): Promise<void> {
-    if (!this.currentScene) return;
-
-    const { images, textLayers } = this.computeStateAtTime(time);
-    textLayerManager.reconcileLayers(textLayers);
-
-    const customHost = customAnimHost as typeof customAnimHost & {
-      reconcileAtTime?: (entries: ReadonlyArray<{
-        key: string;
-        file: string;
-        duration: number;
-        layer: import('../api/types/common').LayerName;
-        elapsed: number;
-        startTime: number;
-      }>) => Promise<void>;
-    };
-    if (customHost.reconcileAtTime) {
-      const activeCustomAnimations: Array<{
-        key: string;
-        file: string;
-        duration: number;
-        layer: import('../api/types/common').LayerName;
-        elapsed: number;
-        startTime: number;
-      }> = [];
-      for (let index = 0; index < this.currentScene.timeline.length; index += 1) {
-        const action = this.currentScene.timeline[index];
-        if (action.action !== 'playCustomAnimation') continue;
-        const startTime = action.time || 0;
-        const duration = Math.max(0, typeof action.params.duration === 'number' ? action.params.duration : 5);
-        if (time < startTime || time >= startTime + duration) continue;
-        const file = typeof action.params.file === 'string' ? action.params.file.trim() : '';
-        if (!file) {
-          // Unavailable resources (missing external library entries) unwrap to
-          // an empty path: skip the layer and let diagnostics explain it —
-          // playback, seek, and export must keep running over degraded media.
-          this.logger.warn(`Skipping custom animation at ${startTime}s: resource unavailable`);
-          continue;
-        }
-        try {
-          activeCustomAnimations.push({
-            key: action._id ?? `custom-animation-${index}`,
-            file: await this.resolvePathAsync(file),
-            duration,
-            layer: action.params.layer ?? 'overlay',
-            elapsed: Math.max(0, time - startTime),
-            startTime,
-          });
-        } catch (error) {
-          const message = `Failed to resolve custom animation asset "${file}": ${String(error)}. Choose an available animation resource and retry.`;
-          this.logger.error(message, error);
-          void eventBus.emit('toast:show', {
-            id: `custom_asset_${Date.now()}_${index}`,
-            message,
-            type: 'error',
-          });
-          throw new Error(message);
-        }
-      }
-      await customHost.reconcileAtTime(activeCustomAnimations);
-    }
-
-    const stageWithImageState = stageManager as typeof stageManager & {
-      beginImageReconciliation?: (activeIds: ReadonlySet<string>) => number;
-      getImageLoadError?: (id: string) => string | null;
-      reportImageError?: (id: string | undefined, file: string, error: unknown) => string;
-      materializeImage?: (config: {
-        id: string;
-        file: string;
-        position?: [number, number] | { x: number; y: number };
-        scale?: number;
-        rotation?: number;
-        opacity?: number;
-        zIndex?: number;
-        z?: number;
-      }, epoch?: number) => Promise<unknown>;
-      updateImages?: (camera: { position: CameraState['position']; zoom: number }) => void;
-    };
-
-    // Keep the existing lightweight mocks/host integrations usable while the
-    // real StageManager supplies the full async image state seam.
-    if (!stageWithImageState.beginImageReconciliation || !stageWithImageState.materializeImage) {
-      return;
-    }
-
-    const validImages = new Map<string, import('./RuntimeSceneState').RuntimeImageLayerState>();
-    for (const [id, state] of images) {
-      if (!state.file.trim()) {
-        // Empty resource paths are authoring drafts. The validation daemon
-        // reports them; runtime reconciliation leaves the layer absent.
-        continue;
-      }
-      validImages.set(id, state);
-    }
-
-    const epoch = stageWithImageState.beginImageReconciliation(new Set(validImages.keys()));
-    await Promise.all(Array.from(validImages.values()).map(async (state) => {
-      try {
-        const runtimeFile = await this.resolvePathAsync(state.file);
-        const materialized = await stageWithImageState.materializeImage!({
-          id: state.id,
-          file: runtimeFile,
-          position: state.position,
-          scale: state.scale,
-          rotation: state.rotation,
-          opacity: state.opacity,
-          zIndex: state.zIndex,
-          z: state.z,
-        }, epoch);
-        if (!materialized) {
-          throw new Error(
-            stageWithImageState.getImageLoadError?.(state.id)
-              ?? `Image layer "${state.id}" could not be materialized for seek/export. Choose an available image resource and retry.`,
-          );
-        }
-      } catch (error) {
-        if (!stageWithImageState.getImageLoadError?.(state.id)) {
-          stageWithImageState.reportImageError?.(state.id, state.file, error);
-        }
-        this.logger.error(`Failed to materialize image layer "${state.id}": ${String(error)}`, error);
-        throw error instanceof Error ? error : new Error(String(error));
-      }
-    }));
-
-    stageWithImageState.updateImages?.(this.getCurrentCamera());
+  private syncGraphicLayers(time: number): Promise<void> {
+    const expectedScene = this.currentScene;
+    const expectedSeekVersion = this._seekVersion;
+    return this.graphicLayerCoordinator.sync({
+      scene: expectedScene,
+      time,
+      isCurrent: () => this.currentScene === expectedScene && this._seekVersion === expectedSeekVersion,
+      computeLayers: () => this.computeStateAtTime(time),
+      getCamera: () => this.getCurrentCamera(),
+      resolvePathAsync: (p) => this.resolvePathAsync(p),
+    });
   }
 
   private resolvePath(relativePath: string): string {
-    if (!relativePath || relativePath.startsWith('asset://') || relativePath.startsWith('file://') || relativePath.startsWith('http')) return relativePath;
-    if (relativePath.replace(/\\/g, '/').trim().startsWith('@mount/')) {
-      throw new Error(`Mounted asset references require asynchronous project resolution: "${relativePath}"`);
-    }
-    const base = this.basePath.replace(/\\/g, '/');
-    let absolutePath = this.normalizeRuntimeAssetPath(relativePath);
-    if (absolutePath.startsWith('./')) {
-      absolutePath = absolutePath.substring(2);
-    }
-    if (!absolutePath.match(/^[a-zA-Z]:\//) && !absolutePath.startsWith('/')) absolutePath = `${base}/${absolutePath}`;
-    
-    // Thoroughly scrub relative dot segments from the final URL path
-    let cleanUrlPath = absolutePath.replace(/\/+/g, '/');
-    if (cleanUrlPath.startsWith('./')) {
-      cleanUrlPath = cleanUrlPath.substring(2);
-    }
-    cleanUrlPath = cleanUrlPath.replace(/\/\.\//g, '/');
-    
-    return encodeURI(`asset://localhost/${cleanUrlPath}`);
+    return this.assetResolver.resolvePath(relativePath);
   }
 
   private createRuntimeAudio(src: string): HTMLAudioElement {
-    const audio = document.createElement('audio');
-    audio.crossOrigin = 'anonymous';
-    audio.preload = 'auto';
-    audio.src = src;
-    return audio;
+    return this.assetResolver.createRuntimeAudio(src);
   }
 
-  private async resolvePathAsync(relativePath: string): Promise<string> {
-    const normalized = this.normalizeRuntimeAssetPath(relativePath);
-    if (!normalized || normalized.startsWith('asset://') || normalized.startsWith('http')) return normalized;
-    const projectResources = window.AeonStagery?.services?.projectResources;
-    const isFileSystemAbsolute = /^[a-zA-Z]:\//.test(normalized) || normalized.startsWith('//');
-
-    if (projectResources?.getCurrentProject?.() && !normalized.startsWith('file://') && !isFileSystemAbsolute) {
-      return projectResources.resolveForRuntime(normalized);
-    }
-
-    return this.resolvePath(normalized);
-  }
-
-  private normalizeRuntimeAssetPath(pathValue: string): string {
-    const normalized = (pathValue || '').replace(/\\/g, '/').trim();
-    const standardRoots = new Set(['animation', 'background', 'bgm', 'figure', 'project', 'template', 'vocal', 'images']);
-    const withoutLeadingSlash = normalized.replace(/^\/+/, '');
-    const topLevel = withoutLeadingSlash.split('/')[0];
-    if (normalized.startsWith('/') && !normalized.startsWith('//') && !/^\/[a-zA-Z]:\//.test(normalized) && standardRoots.has(topLevel)) {
-      return withoutLeadingSlash;
-    }
-    return normalized;
+  private resolvePathAsync(relativePath: string): Promise<string> {
+    return this.assetResolver.resolvePathAsync(relativePath);
   }
 
   private cleanup(full: boolean = true, invalidationTime: number = 0): void {
@@ -1524,7 +1254,7 @@ class ScriptEngine {
     if (full) this.customMotionPreview = null;
     this.masterTimeline?.kill(); this.masterTimeline = null; this.setPlaying(false);
     gsap.ticker.remove(this.live2DTransformSync);
-    this.lastVisualOverlayKey = null;
+    this.visualLightingCoordinator.reset();
     
     if (invalidationTime > 0) {
       this.snapshotStore.invalidateAfter(invalidationTime);
@@ -1571,124 +1301,15 @@ class ScriptEngine {
     }
   }
 
-  private async prewarmModels(scene = this.currentScene): Promise<void> {
-    if (!scene) return;
-
-    const modelsToLoad = new Map<string, string>();
-    for (const action of scene.timeline) {
-      if (action.action === 'addCharacter' && action.params?.id && action.params?.model) {
-        try {
-          const runtimePath = await this.resolvePathAsync(action.params.model);
-          const normalizedPath = runtimePath.replace(/\\/g, '/').trim();
-          if (!modelsToLoad.has(normalizedPath)) {
-            modelsToLoad.set(normalizedPath, action.params.id);
-          }
-        } catch (error) {
-          this.logger.warn(`Failed to resolve model for pre-warming "${action.params.model}": ${String(error)}`);
-        }
-      }
-    }
-
-    if (modelsToLoad.size === 0) return;
-
-    this.logger.trace(`Pre-warming ${modelsToLoad.size} unique model resources in background...`, 'color: #0f0; font-weight: bold;');
-
-    // Don't call addCharacter directly (it would add to the stage).
-    // Trigger low-level Live2DModel.from via Live2DManager instead.
-    // Live2DManager.init() ensures SDK readiness; browser cache + Promise locks handle the rest.
-    // Use silent preload for deeper background warming.
-    // Models the soft cleanup already retained are skipped entirely, so a
-    // same-scene reload resolves within microtasks instead of awaiting new
-    // model loads (no black-frame paint gap before the restore seek).
-    await Promise.all(Array.from(modelsToLoad.entries()).map(async ([runtimePath, id]) => {
-      if (live2DManager.matchesLoadedModel?.(id, runtimePath)) return;
-      try {
-        await live2DManager.preloadModel(id, runtimePath);
-      } catch (error) {
-        this.logger.warn(`Failed to pre-warm model "${runtimePath}": ${String(error)}`);
-      }
-    }));
+  private prewarmModels(scene = this.currentScene): Promise<void> {
+    return this.scenePrewarmer.prewarmModels(scene, (p) => this.resolvePathAsync(p));
   }
 
-  private async prewarmMotionCurves(script: RuntimeTimelineScene): Promise<void> {
-    const requiredByCharacter = new Map<string, Set<string>>();
-
-    for (const action of script.timeline) {
-      if (action.action !== 'playMotion') continue;
-      const id = typeof action.params?.id === 'string' ? action.params.id : '';
-      const motionKey = resolveResourceMotionKey(action.params?.motion);
-      if (!id || !motionKey) continue;
-      let keys = requiredByCharacter.get(id);
-      if (!keys) {
-        keys = new Set();
-        requiredByCharacter.set(id, keys);
-      }
-      keys.add(motionKey);
-    }
-
-    if (requiredByCharacter.size === 0) return;
-
-    const fps = script.meta.fps ?? 60;
-    const tasks: Promise<void>[] = [];
-    for (const [id, keys] of requiredByCharacter) {
-      const entry = live2DManager.getCharacterInfo(id);
-      if (!entry) continue;
-      for (const motionKey of keys) {
-        const source = {
-          adapterId: entry.adapterId,
-          modelRuntimePath: entry.modelPath,
-          motionKey,
-          fps,
-          sample: (options: { fps: number; zeroSourceFades?: boolean; skipMissingParameters?: boolean }) =>
-            live2DManager.sampleMotion(id, motionKey, options),
-        } satisfies import('./live2d/motionCurveCache').MotionCurveCacheSource;
-        tasks.push(
-          motionCurveCache.ensure(source).then(() => undefined, (error) => {
-            this.logger.warn(`[MotionCurveCache] Pre-warm failed for "${id}/${motionKey}": ${String(error)}`);
-          }),
-        );
-      }
-    }
-
-    if (tasks.length > 0) {
-      this.logger.debug(`Pre-warming ${tasks.length} resource motion curve cache entr${tasks.length === 1 ? 'y' : 'ies'}...`);
-      await Promise.all(tasks);
-      const cached = motionCurveCache.size;
-      this.logger.debug(`Resource motion curve cache pre-warm complete: ${cached} entr${cached === 1 ? 'y' : 'ies'} cached (of ${tasks.length} requested)`);
-    }
+  private prewarmMotionCurves(script: RuntimeTimelineScene): Promise<void> {
+    return this.scenePrewarmer.prewarmMotionCurves(script);
   }
 
   destroy(): void { this.sceneLoadVersion++; this.cleanup(); }
-}
-
-function resolveResourceMotionKey(value: unknown): string {
-  if (typeof value === 'string') return value.trim();
-  if (value && typeof value === 'object') {
-    const candidate = value as { kind?: unknown; key?: unknown };
-    if (candidate.kind === 'resource' && typeof candidate.key === 'string') return candidate.key.trim();
-  }
-  return '';
-}
-
-function hasOnlyDirectSeekModels(scene: PreparedCompiledScene): boolean {
-  let found = false;
-  for (const action of scene.actions) {
-    if (action.action !== 'addCharacter') continue;
-    const model = action.params.model;
-    if (!isPreparedAssetRef(model) || model.unavailable
-      || describeLive2DModelEntrypoint(model.source).runtimeFamily !== 'cubism3-plus') return false;
-    found = true;
-  }
-  return found;
-}
-
-/**
- * Signature of the non-action scene header fields. Compared during the reload
- * diff so a change in meta/audio/visual still triggers a rebuild even when no
- * action content changed.
- */
-function sceneAuxSignature(scene: RuntimeTimelineScene): string {
-  return JSON.stringify({ meta: scene.meta, audio: scene.audio, visual: scene.visual });
 }
 
 /**
