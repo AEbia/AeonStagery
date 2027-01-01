@@ -8,6 +8,7 @@
  */
 
 import * as PIXI from 'pixi.js';
+import { DropShadowFilter } from 'pixi-filters';
 import gsap from 'gsap';
 import { stageManager } from './StageManager';
 import { hookSystem } from '../api/hooks';
@@ -69,6 +70,8 @@ function wrapDialogueTokens(text: string, style: PIXI.TextStyle): string {
 }
 
 class SubtitleRenderer {
+  private playing = false;
+  private playbackShadow?: { key: string; filter: DropShadowFilter };
   private dialogueContainer: PIXI.Container | null = null;
   private dialogueOpacity = 1;
   private currentTimeline: gsap.core.Timeline | null = null;
@@ -91,6 +94,41 @@ class SubtitleRenderer {
 
   public setTemplate(id: string) {
     this.currentTemplateId = id;
+  }
+
+  setPlaying(playing: boolean): void {
+    this.playing = playing;
+    // Pausing can leave the visible prefix unchanged. Resync its style even
+    // if the timeline won't tick again (notably before a frame capture).
+    const sync = this.currentTimeline?.eventCallback('onUpdate');
+    if (typeof sync === 'function') sync();
+  }
+
+  private createPlaybackStyle(authored: PIXI.TextStyle): PIXI.TextStyle {
+    const shadow = authored.dropShadow;
+    if (!shadow || shadow.blur <= 0) return authored;
+    const key = JSON.stringify(shadow);
+    if (this.playbackShadow?.key !== key) {
+      const filter = new DropShadowFilter({
+        color: shadow.color,
+        alpha: shadow.alpha,
+        offset: { x: Math.cos(shadow.angle) * shadow.distance, y: Math.sin(shadow.angle) * shadow.distance },
+        // Four Kawase passes at this radius approximate the canvas shadow.
+        blur: shadow.blur / 3,
+        quality: 4,
+        resolution: 2,
+      });
+      // The 2x text texture can exceed the current render target. Clipping
+      // here cuts off the end of a long line. Integral padding keeps the
+      // glyphs on the same pixels when switching back to the canvas style.
+      filter.clipToViewport = false;
+      filter.padding = Math.ceil(filter.padding);
+      this.playbackShadow = { key, filter };
+    }
+    const style = authored.clone();
+    style.dropShadow = false;
+    style.filters = [this.playbackShadow.filter];
+    return style;
   }
 
   private buildDialogueCacheKey(
@@ -373,12 +411,19 @@ class SubtitleRenderer {
       });
       const reveal = { count: 0 };
       let lastCount = -1;
+      let playbackStyle: PIXI.TextStyle | undefined;
       const syncText = () => {
+        if (container.destroyed) return;
         const count = Math.max(0, Math.min(steps.length, Math.floor(reveal.count + 1e-7)));
-        if (count === lastCount || container.destroyed) return;
+        // Canvas re-blurs the entire growing, stroked line for every letter.
+        // Bake the shadow into each preview texture on the GPU instead. Keep
+        // the original canvas style for paused edits, seeks and export.
+        const style = this.playing ? (playbackStyle ??= this.createPlaybackStyle(lineStyle)) : lineStyle;
+        if (count === lastCount && lineTexts[0]?.style === style) return;
         lastCount = count;
         const current = count > 0 ? steps[count - 1] : undefined;
         lineTexts.forEach((lineText, index) => {
+          if (lineText.style !== style) lineText.style = style;
           const visible = count === steps.length || (current && index < current.lineIndex)
             ? metrics.lines[index]
             : current && index === current.lineIndex ? metrics.lines[index].slice(0, current.end) : '';

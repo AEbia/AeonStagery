@@ -194,6 +194,7 @@ class ScriptEngine {
     cameraController.setFollowTickerEnabled(playing);
     if (this.playing === playing) return;
     this.playing = playing;
+    subtitleRenderer.setPlaying(playing);
     this._playingCallbacks.forEach(callback => callback(playing));
   }
 

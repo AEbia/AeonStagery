@@ -430,6 +430,43 @@ describe('SubtitleRenderer', () => {
     }
   });
 
+  it('uses one GPU shadow for the playing prefix and restores the authored shadow when paused', () => {
+    vi.spyOn(PIXI.Texture, 'from').mockReturnValue(PIXI.Texture.WHITE);
+    stageState.getSetting.mockImplementation((key: string) => key === 'dialogueTextSpeed'
+      ? 0.1 : key === 'dialogueEntranceAnimation' ? false : '');
+    const renderer = new SubtitleRenderer();
+    const config = {
+      _id: 'shadow', text: 'Hello', speaker: '', style: 'typewriter' as const, duration: 2,
+      presentation: {
+        renderer: 'image-dialogue-v1' as const,
+        textbox: { image: 'textbox.svg', x: 120, y: 792, width: 1680, height: 248 },
+        text: { x: 198, y: 820, maxWidth: 1520, fontSize: 48, lineHeight: 68,
+          dropShadow: true, dropShadowBlur: 15, dropShadowDistance: 4, strokeWidth: 8 },
+      },
+    };
+    renderer.showDialogue(config).pause();
+    renderer.ensureDialogueOnStage(config, 0.25);
+    const container = stageState.subtitleLayer.children[0] as PIXI.Container;
+    const line = container.children.find((child): child is PIXI.Text => child instanceof PIXI.Text)!;
+    const authored = line.style;
+    expect(authored.dropShadow?.blur).toBe(15);
+    renderer.setPlaying(true);
+    expect(line.text).toBe('He');
+    expect(line.style.dropShadow).toBeFalsy();
+    const filter = line.style.filters?.[0];
+    expect(filter?.clipToViewport).toBe(false);
+    expect(Number.isInteger(filter?.padding)).toBe(true);
+    renderer.ensureDialogueOnStage(config, 0.45);
+    expect(line.style.filters?.[0]).toBe(filter);
+    renderer.setPlaying(false);
+    expect(line.style).toBe(authored);
+    expect(line.text).toBe('Hell');
+    renderer.ensureDialogueOnStage(config, 0.15);
+    expect(line.text).toBe('H');
+    expect(line.style).toBe(authored);
+    renderer.clear();
+  });
+
   it('reveals minimal dialogue with the configured typewriter speed', () => {
     stageState.getSetting.mockImplementation((key: string) => key === 'dialogueTextSpeed'
       ? 0.1 : key === 'dialogueEntranceAnimation' ? false : '');
