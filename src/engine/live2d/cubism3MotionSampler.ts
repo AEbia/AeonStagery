@@ -30,6 +30,7 @@ export class Cubism3MotionSamplingError extends Error {
 interface MotionDefinition {
   readonly File?: unknown;
   readonly file?: unknown;
+  readonly FadeInTime?: unknown;
 }
 
 interface MotionSettings {
@@ -57,8 +58,7 @@ function resolveDefinition(target: Cubism3MotionSamplerTarget, motionKey: string
   return definition as MotionDefinition;
 }
 
-function resolveFileUrl(target: Cubism3MotionSamplerTarget, motionKey: string): string {
-  const definition = resolveDefinition(target, motionKey);
+function resolveFileUrl(target: Cubism3MotionSamplerTarget, motionKey: string, definition: MotionDefinition): string {
   const file = typeof definition.File === 'string'
     ? definition.File
     : typeof definition.file === 'string'
@@ -80,7 +80,8 @@ export async function loadCubism3Motion(
   fetchFile: (url: string) => Promise<ArrayBuffer> = fetchMotionFile,
   options: Pick<Cubism3MotionParserOptions, 'fps' | 'fadeInSeconds' | 'fadeOutSeconds'> = {},
 ): Promise<Cubism3MotionParseResult> {
-  const url = resolveFileUrl(target, motionKey);
+  const definition = resolveDefinition(target, motionKey);
+  const url = resolveFileUrl(target, motionKey, definition);
   let buffer: ArrayBuffer;
   try {
     buffer = await fetchFile(url);
@@ -93,8 +94,10 @@ export async function loadCubism3Motion(
   try {
     const settings = settingsOf(target);
     const lipSyncIds = settings.getLipSyncParameters?.();
+    const fadeIn = definition.FadeInTime;
     return parseCubism3MotionBuffer(buffer, {
       ...options, derivedFromKey: motionKey,
+      modelFadeInSeconds: typeof fadeIn === 'number' && Number.isFinite(fadeIn) && fadeIn >= 0 ? fadeIn : undefined,
       eyeBlinkParameterIds: settings.getEyeBlinkParameters?.(),
       lipSyncParameterIds: lipSyncIds?.length ? lipSyncIds : ['ParamMouthOpenY'],
     });

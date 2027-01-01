@@ -16,6 +16,8 @@ export interface Cubism3MotionParserOptions {
   readonly derivedFromKey?: string;
   readonly fps?: number;
   readonly fadeInSeconds?: number;
+  /** Model3 motion entry, used only when the Motion3 file omits its fade. */
+  readonly modelFadeInSeconds?: number;
   readonly fadeOutSeconds?: number;
   readonly eyeBlinkParameterIds?: readonly string[];
   readonly lipSyncParameterIds?: readonly string[];
@@ -153,7 +155,9 @@ export function parseCubism3MotionJson(
 
   const duration = finiteNumber(meta.Duration, 'Meta.Duration');
   if (duration <= 0) throw new Error('Motion3 Meta.Duration must be positive');
-  const motionFadeInSeconds = resolveFadeSeconds(options.fadeInSeconds ?? meta.FadeInTime, 'Meta.FadeInTime', 0);
+  const sourceFadeIn = options.fadeInSeconds ?? meta.FadeInTime ?? options.modelFadeInSeconds;
+  // ADR-0029 gives motions without a source fade a 500ms entry transition.
+  const motionFadeInSeconds = resolveFadeSeconds(sourceFadeIn, 'Meta.FadeInTime', 0.5);
   const fadeOutSeconds = resolveFadeSeconds(options.fadeOutSeconds ?? meta.FadeOutTime, 'Meta.FadeOutTime', 0);
   const areBeziersRestricted = meta.AreBeziersRestricted === true;
 
@@ -203,7 +207,7 @@ export function parseCubism3MotionJson(
       fadeInSeconds: motionFadeInSeconds,
       derivedFrom: {
         key: options.derivedFromKey ?? 'motion3',
-        ...(options.fadeInSeconds !== undefined || meta.FadeInTime !== undefined ? { fadeInSeconds: motionFadeInSeconds } : {}),
+        ...(sourceFadeIn !== undefined ? { fadeInSeconds: motionFadeInSeconds } : {}),
         ...(options.fadeOutSeconds !== undefined || meta.FadeOutTime !== undefined ? { fadeOutSeconds } : {}),
       },
       tracks,

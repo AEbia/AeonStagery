@@ -123,11 +123,8 @@ export class Live2DMotionController {
     // spoofing; seek/scrub preserves them so action-start frames do not collapse
     // back to the Cubism2 default pose.
     const scriptEngine = this.getScriptEngine();
-    const preserveTinyOffset = skipHardReset || scriptEngine?.isReconstructing === true;
-    const targetOffset = normalizeLive2DMotionOffset(offset, { preserveTinyOffset });
-    const shouldCaptureHandoffAtIntent =
-      (entry && getLive2DRuntimeCapabilities(entry).supportsMotionHandoff)
-      || (preserveTinyOffset && isLive2DMotionHandoffOffset(targetOffset));
+    const isSeek = skipHardReset || scriptEngine?.isReconstructing === true;
+    const targetOffset = normalizeLive2DMotionOffset(offset, { preserveTinyOffset: isSeek });
 
     if (!entry) {
       // 核心修复：如果模型连 entry 都没有（还没开始加载或正在加载第一阶段），存入 pendingMotions
@@ -147,6 +144,9 @@ export class Live2DMotionController {
     // GSAP 的 seek 会在一帧内同步调用这个方法几十次。
     // 我们只把最后的指令存下来，交由下一帧 of updateAll 去执行，彻底避开微任务的时序陷阱。
     const reqEpoch = ++entry.motionEpoch; // 意图产生时立刻推进版本
+    const shouldCaptureHandoffAtIntent = isSeek && (
+      getLive2DRuntimeCapabilities(entry).supportsMotionHandoff || isLive2DMotionHandoffOffset(targetOffset)
+    );
     const handoffSnapshot = shouldCaptureHandoffAtIntent
       ? getBoundRuntimeHandle(entry)?.snapshot.captureSnapshot(entry.motionStartTime) ?? null
       : null;
@@ -248,7 +248,13 @@ export class Live2DMotionController {
       this.activeMotionLoads.add(id);
       try {
         const isReconstructing = this.getScriptEngine()?.isReconstructing;
-        const skipReset = getLive2DSnapshotRestorePolicy({ skipHardReset, isReconstructing }) === 'preserve-current';
+        // During live playback the native queue blends from its saved motion
+        // parameters. Restoring idle would flash the default pose, and applying
+        // a rendered snapshot would layer focus and expressions a second time.
+        const restorePolicy = getLive2DSnapshotRestorePolicy({
+          skipHardReset, isReconstructing, supportsMotionHandoff: runtime.capabilities.supportsMotionHandoff,
+        });
+        const restoreSnapshot = restorePolicy === 'preserve-current';
         const playback = runtime.motion.getPlaybackState();
         const restartDecision = decideLive2DMotionRestart({
           currentMotionGroup: playback.currentGroup ?? undefined,
@@ -262,16 +268,16 @@ export class Live2DMotionController {
           sceneTime,
         });
         if (restartDecision.needsRestart) {
-          const firstMotionAfterPurge = skipReset
+          const firstMotionAfterPurge = restoreSnapshot
             && entry.motionStartTime === undefined
             && entry.lastSnapshot === undefined
             && requestHandoffSnapshot === null;
           if (firstMotionAfterPurge) runtime.resetRuntimeState({ pose: 'neutral' });
 
-          const currentHandoffSnapshot = skipReset && isLive2DMotionHandoffOffset(offset)
+          const currentHandoffSnapshot = restoreSnapshot && isLive2DMotionHandoffOffset(offset)
             ? runtime.snapshot.captureSnapshot(entry.motionStartTime)
             : null;
-          const handoffSnapshot = skipReset
+          const handoffSnapshot = restoreSnapshot
             ? selectValidHandoffSnapshot(
                 requestHandoffSnapshot ?? currentHandoffSnapshot,
                 entry.lastSnapshot,
@@ -279,11 +285,8 @@ export class Live2DMotionController {
               )
             : null;
 
-          let expressionWasReset = false;
-          if (!skipReset) {
+          if (restorePolicy === 'restore-idle') {
             await this._hardReset(id, entry.model, true);
-            if (!isCurrent()) return;
-            expressionWasReset = true;
           }
           if (!isCurrent()) return;
 
@@ -293,22 +296,22 @@ export class Live2DMotionController {
             priority,
             offsetSeconds: offset,
             sceneTimeSeconds: motionStartTime,
-            clearQueueFirst: skipReset,
+            clearQueueFirst: restoreSnapshot,
             fadeInSeconds: undefined,
             handoffSnapshot,
-            finalSnapshot: skipReset ? handoffSnapshot ?? entry.lastSnapshot : undefined,
-            expressionKey: expressionWasReset ? entry.expressionKey : undefined,
-            restoreHandoffBoundary: skipReset && isLive2DMotionHandoffOffset(offset),
+            finalSnapshot: restoreSnapshot ? handoffSnapshot ?? entry.lastSnapshot : undefined,
+            expressionKey: restorePolicy === 'restore-idle' ? entry.expressionKey : undefined,
+            restoreHandoffBoundary: restoreSnapshot && isLive2DMotionHandoffOffset(offset),
             isCurrent,
           });
           if (transition.status === 'cancelled' || !isCurrent()) return;
           if (transition.status === 'missing') {
-            if (!skipReset) console.warn(`[Live2D] Motion group "${motionKey}" failed to start for character "${id}".`);
+            if (!restoreSnapshot) console.warn(`[Live2D] Motion group "${motionKey}" failed to start for character "${id}".`);
             return;
           }
 
           entry.motionStartTime = sceneTime - offset;
-          if (handoffSnapshot && skipReset) entry.lastSnapshot = handoffSnapshot;
+          if (handoffSnapshot) entry.lastSnapshot = handoffSnapshot;
           if (transition.retainedHandoffBoundary && handoffSnapshot) {
             entry.pendingSeekBoundarySnapshot = handoffSnapshot;
             entry.pendingSeekBoundaryMotionStartTime = entry.motionStartTime;
@@ -316,7 +319,7 @@ export class Live2DMotionController {
           } else {
             clearPendingSeekBoundary(entry);
           }
-        } else if (skipReset && runtime.capabilities.determinism.supportsMotionOffsetReplay) {
+        } else if (restoreSnapshot && runtime.capabilities.determinism.supportsMotionOffsetReplay) {
           const seekResult = await runtime.performance.seekMotionOffset({
             offsetSeconds: offset,
             handoffBoundarySnapshot: entry.pendingSeekBoundarySnapshot,

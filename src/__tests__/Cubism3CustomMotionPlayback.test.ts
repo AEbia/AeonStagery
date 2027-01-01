@@ -6,11 +6,12 @@ import { CharacterSynchronizer } from '../engine/coordinators/CharacterSynchroni
 import { ProxyRegistry } from '../engine/coordinators/ProxyRegistry';
 import { SnapshotStore } from '../engine/SnapshotStore';
 import { parseCubism3MotionJson } from '../engine/live2d/cubism3MotionParser';
+import { motionCurveCache } from '../engine/live2d/motionCurveCache';
 import { createCubismModelFixture } from './helpers/cubismModelFixture';
 import { live2DStageState } from './helpers/live2DStageState';
 
 describe('converted Cubism 3+ custom motion playback', () => {
-  it.each([true, false])('applies converted body curves on seek and playback (scrubbing: %s)', async (isScrubbing) => {
+  function createActor() {
     const { model, drawn } = createCubismModelFixture(['ParamAngleX', 'ParamArmL']);
     const runtime = {
       runtimeFamily: 'cubism3-plus' as const,
@@ -27,6 +28,11 @@ describe('converted Cubism 3+ custom motion playback', () => {
     };
     const manager = new Live2DManager();
     live2DStageState(manager).characters.set('actor', entry);
+    return { manager, entry, handle, drawn };
+  }
+
+  it.each([true, false])('applies converted body curves on seek and playback (scrubbing: %s)', async (isScrubbing) => {
+    const { manager, entry, handle, drawn } = createActor();
     const { motion } = parseCubism3MotionJson({
       Version: 3,
       Meta: { Duration: 2, FadeInTime: 0 },
@@ -55,6 +61,43 @@ describe('converted Cubism 3+ custom motion playback', () => {
       expect(drawn()[0]).toBeCloseTo(22.5);
       expect(drawn()[1]).toBeCloseTo(0.8);
     } finally {
+      manager.releaseCustomMotion(entry);
+      handle.dispose({ mode: 'destroy' });
+    }
+  });
+
+  it('keeps the previous arm pose on playback and seek into a cached Motion3 without a file fade', async () => {
+    const { manager, entry, handle, drawn } = createActor();
+    const key = { adapterId: entry.runtime.adapterId, modelRuntimePath: entry.modelPath, motionKey: 'lower' };
+    const armMotion = (start: number, end: number) => parseCubism3MotionJson({
+      Meta: { Duration: 1 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamArmL', Segments: [0, start, 0, 1, end] }],
+    }).motion;
+    const previous = armMotion(1, 1);
+    try {
+      await motionCurveCache.ensure({
+        ...key, fps: 60, sample: async () => ({ status: 'sampled', motion: armMotion(0, 0.5) }),
+      });
+      manager.playCustomMotion('actor', previous, 0);
+      await manager.updateAll(0, true, 1000);
+      expect(drawn()[1]).toBeCloseTo(1);
+      manager.playMotion('actor', key.motionKey, 3, 0, 1);
+      await manager.updateAll(0, true, 1000);
+      expect(drawn()[1]).toBeCloseTo(1);
+      await manager.updateAll(0, true, 1500);
+      expect(drawn()[1]).toBeCloseTo(0.25);
+
+      manager.purgeAllCharacterRuntimeState();
+      const actor = { id: 'actor', model: entry.modelPath, config: {} };
+      await new CharacterSynchronizer(manager).syncTo({
+        time: 1, transformationProxies: new ProxyRegistry(), snapshotStore: new SnapshotStore(),
+        desiredChars: new Map([['actor', { ...actor, motion: { output: { kind: 'resource', key: key.motionKey }, time: 1 } }]]),
+        resolveStateAtTime: () => new Map([['actor', { ...actor, motion: { output: previous, time: 0 } }]]),
+        shouldCancel: () => false, skipHardReset: true, isScrubbing: true,
+      });
+      expect(drawn()[1]).toBeCloseTo(1);
+    } finally {
+      motionCurveCache.invalidate(key);
       manager.releaseCustomMotion(entry);
       handle.dispose({ mode: 'destroy' });
     }

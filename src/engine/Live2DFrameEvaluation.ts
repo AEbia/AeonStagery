@@ -26,11 +26,12 @@ export interface Live2DEpochState {
   requestEpoch?: number;
 }
 
-export type Live2DSnapshotRestorePolicy = 'restore-idle' | 'preserve-current';
+export type Live2DSnapshotRestorePolicy = 'restore-idle' | 'preserve-current' | 'continue-motion';
 
 export interface Live2DSnapshotRestoreInput {
   skipHardReset: boolean;
   isReconstructing?: boolean;
+  supportsMotionHandoff?: boolean;
 }
 
 export interface Live2DMotionIntent {
@@ -49,6 +50,7 @@ export interface Live2DFrameEvaluationState {
   motionStartTime?: number;
   currentEpoch: number;
   isReconstructing?: boolean;
+  supportsMotionHandoff?: boolean;
 }
 
 export interface Live2DFrameEvaluationDecision {
@@ -99,7 +101,8 @@ export function decideLive2DMotionRestart(input: Live2DMotionRestartInput): Live
 }
 
 export function getLive2DSnapshotRestorePolicy(input: Live2DSnapshotRestoreInput): Live2DSnapshotRestorePolicy {
-  return input.skipHardReset || input.isReconstructing ? 'preserve-current' : 'restore-idle';
+  if (input.skipHardReset || input.isReconstructing) return 'preserve-current';
+  return input.supportsMotionHandoff ? 'continue-motion' : 'restore-idle';
 }
 
 export function evaluateLive2DMotionIntent(
@@ -125,6 +128,7 @@ export function evaluateLive2DMotionIntent(
     snapshotRestorePolicy: getLive2DSnapshotRestorePolicy({
       skipHardReset: intent.skipHardReset,
       isReconstructing: state.isReconstructing,
+      supportsMotionHandoff: state.supportsMotionHandoff,
     }),
   };
 }
