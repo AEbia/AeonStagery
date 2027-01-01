@@ -9,6 +9,7 @@ import { manageRuntimeFocusAnimations } from './live2d/runtime/RuntimeFocus';
 import { installLive2DRenderPreparation } from './live2d/runtime/Live2DRenderPreparation';
 import { loadCubismModelDisplayInfo } from './runtime/CubismModelAnchors';
 import { CubismFrameGeometry } from './runtime/CubismFrameGeometry';
+import { CubismDrawState } from './runtime/CubismDrawState';
 import { cubismParameterTable } from './runtime/modelMetadata';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
@@ -269,6 +270,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   // opacity here, including its render-group root, without accumulating fades
   // in the SDK color or multiplying the timeline's AlphaFilter a second time.
   const originalRenderLive2D = model.renderLive2D?.bind(model);
+  const drawState = new CubismDrawState();
   if (originalRenderLive2D) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
     model.renderLive2D = (renderer: any) => {
@@ -279,7 +281,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
       const groupAlpha = model.renderGroup ? 1 : model.groupAlpha;
       internal.renderer.setModelColor(color.r, color.g, color.b, color.a * groupAlpha * worldAlpha);
       try {
-        originalRenderLive2D(renderer);
+        drawState.draw(renderer.gl, () => originalRenderLive2D(renderer));
       } finally {
         internal.renderer.setModelColor(color.r, color.g, color.b, color.a);
       }
@@ -739,6 +741,7 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
     externalExpressions.clear();
     customMotionOwners.clear();
     internal.off('beforeModelUpdate', beforeCoreUpdate);
+    drawState.release();
     bakeTexture?.destroy(true);
     bakeTexture = null;
     originalDestroy(options);
