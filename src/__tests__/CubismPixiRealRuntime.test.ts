@@ -70,16 +70,16 @@ function addProbeExpression(model: any, name = 'probe') {
   manager.expressions.push(manager.createExpression(data, definition));
 }
 
-function addProbeMotion(model: any) {
+function addProbeMotion(model: any, group = 'probe') {
   const manager = model.internalModel.motionManager;
-  const definition = { File: 'probe.motion3.json' };
-  manager.definitions.probe = [definition];
+  const definition = { File: `${group}.motion3.json` };
+  manager.definitions[group] = [definition];
   const data = new TextEncoder().encode(JSON.stringify({
     Version: 3,
     Meta: { Duration: 10, Fps: 30, Loop: false, CurveCount: 1, TotalSegmentCount: 1, TotalPointCount: 2, UserDataCount: 0, TotalUserDataSize: 0 },
     Curves: [{ Target: 'Parameter', Id: 'ParamAngleY', Segments: [0, 0, 0, 10, 10] }],
   })).buffer;
-  manager.motionGroups.probe = [manager.createMotion(data, 'probe', definition)];
+  manager.motionGroups[group] = [manager.createMotion(data, group, definition)];
 }
 
 describe.skipIf(!corePath || !entry || !fs.existsSync(entry))('real Cubism Core and modern engine', () => {
@@ -368,6 +368,41 @@ describe.skipIf(!corePath || !entry || !fs.existsSync(entry))('real Cubism Core 
     for (const id of ['ParamAngleX', 'ParamAngleY', 'ParamMouthOpenY']) {
       const index = ids.indexOf(id);
       expect(model.internalModel.parameterValues[index]).toBeCloseTo(playback[index], 3);
+    }
+  });
+  it('starts a native playback fade at the preceding pose and advances from there', async () => {
+    const model = await createModel();
+    addProbeMotion(model, 'previous');
+    addProbeMotion(model);
+    const runtime = { runtimeFamily: 'cubism3-plus', adapterId: 'untitled-pixi-live2d-engine-cubism', supported: true } as const;
+    const handle = new CubismPixiLive2DAdapter().createModelHandle('actor', model, runtime);
+    const manager = new Live2DManager();
+    const idleSnapshot = handle.snapshot.captureSnapshot()!;
+    live2DStageState(manager).characters.set('actor', {
+      id: 'actor', model, modelPath: entry!, modelUrl: entry!, runtime,
+      adapterId: runtime.adapterId, runtimeHandle: handle, config: {}, injectedParams: {},
+      lipSyncParameterIds: new Set(), baseHeight: 100, motionEpoch: 0, idleSnapshot,
+    });
+    try {
+      const ids = model.internalModel.coreModel.getParameterIds();
+      const angle = () => model.internalModel.parameterValues[ids.indexOf('ParamAngleY')];
+      const focusAngle = () => model.internalModel.parameterValues[ids.indexOf('ParamAngleX')];
+      model.internalModel.focusController.focus(0.25, 0, true);
+      await model.startMotion('previous', 0, 3, 5, 0);
+      model.update(0);
+      expect(angle()).toBeCloseTo(5);
+      expect(focusAngle()).toBeCloseTo(7.5);
+
+      manager.playMotion('actor', 'probe', 3, 0, 5);
+      await manager.updateAll(0, true, 5000);
+      expect(angle()).toBeCloseTo(5);
+      expect(focusAngle()).toBeCloseTo(7.5);
+      await manager.updateAll(100, false, 5100);
+      expect(angle()).toBeGreaterThan(0.1);
+      expect(angle()).toBeLessThan(5);
+    } finally {
+      live2DStageState(manager).characters.clear();
+      handle.dispose({ mode: 'destroy' });
     }
   });
   it('holds the motion end pose and restores the file fade after a scene override', async () => {

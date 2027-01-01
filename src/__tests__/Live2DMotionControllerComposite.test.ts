@@ -907,8 +907,9 @@ describe('Live2DMotionController composite motion fallback', () => {
     expect(entry.lastOffset).toBeCloseTo(1.25);
   });
 
-  it('preserves the live previous pose as the official runtime motion fade-in source', async () => {
+  it.each([false, true])('preserves the live previous pose for Cubism 3+ fade-in (skipHardReset: %s)', async (skipHardReset) => {
     const preloadMotion = vi.fn(async () => {});
+    const resetModelToIdle = vi.fn(async () => {});
     const handoffSnapshot = {
       params: new Float32Array([1.2, 2.4]),
       opacities: new Float32Array([0.8]),
@@ -937,6 +938,7 @@ describe('Live2DMotionController composite motion fallback', () => {
       createTestControls: () => mockControls({
         getAvailableMotions: () => ['next'],
         preloadMotion,
+        resetModelToIdle,
         captureSnapshot,
         applySnapshot,
         startMotion: async (targetModel, motionKey, priority, offsetSeconds) => ({
@@ -958,11 +960,16 @@ describe('Live2DMotionController composite motion fallback', () => {
       () => null,
     );
 
-    controller.playMotion('rana', 'next', 3, 0, 1, true);
+    controller.playMotion('rana', 'next', 3, 0, 1, skipHardReset);
     await controller.dispatchMotion('rana', entry._pendingPlayMotion);
 
-    expect(captureSnapshot).toHaveBeenCalledWith('rana', model, undefined);
-    expect(applySnapshot).toHaveBeenCalledWith(model, handoffSnapshot);
+    expect(resetModelToIdle).not.toHaveBeenCalled();
+    if (skipHardReset) {
+      expect(captureSnapshot).toHaveBeenCalledWith('rana', model, undefined);
+      expect(applySnapshot).toHaveBeenCalledWith(model, handoffSnapshot);
+    } else {
+      expect(applySnapshot).not.toHaveBeenCalled();
+    }
     expect(model.startMotion).toHaveBeenCalledWith('next', 0, 3, 0);
   });
 

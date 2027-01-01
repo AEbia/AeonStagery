@@ -79,6 +79,13 @@ describe('Live2DFrameEvaluation', () => {
     expect(getLive2DSnapshotRestorePolicy({ skipHardReset: false, isReconstructing: true })).toBe('preserve-current');
   });
 
+  it('uses the runtime motion pose only for continuous playback', () => {
+    const input = { skipHardReset: false, supportsMotionHandoff: true };
+    expect(getLive2DSnapshotRestorePolicy(input)).toBe('continue-motion');
+    expect(getLive2DSnapshotRestorePolicy({ ...input, isReconstructing: true })).toBe('preserve-current');
+    expect(getLive2DSnapshotRestorePolicy({ ...input, skipHardReset: true })).toBe('preserve-current');
+  });
+
   it('marks epoch mismatches as stale while allowing zero legacy epochs', () => {
     expect(isLive2DEpochStale({ currentEpoch: 7, requestEpoch: 6 })).toBe(true);
     expect(isLive2DEpochStale({ currentEpoch: 7, requestEpoch: 7 })).toBe(false);

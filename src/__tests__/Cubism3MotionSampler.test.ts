@@ -16,11 +16,11 @@ const source = {
   }],
 };
 
-function target(): Cubism3MotionSamplerTarget {
+function target(fadeInTime?: number): Cubism3MotionSamplerTarget {
   return {
     kind: 'cubism3-plus',
     settings: {
-      motions: { angry: [{ File: 'motions/angry.motion3.json' }] },
+      motions: { angry: [{ File: 'motions/angry.motion3.json', FadeInTime: fadeInTime }] },
       resolveURL: (file: string) => `asset://model/${file}`,
     },
   };
@@ -50,6 +50,20 @@ describe('Cubism 3 motion sampler', () => {
       fadeOutSeconds: 0.1,
       hasNonParameterCurves: false,
     });
+  });
+
+  it.each([
+    [undefined, undefined, 0.5],
+    [undefined, 0.8, 0.8],
+    [undefined, 0, 0],
+    [0.2, 0.8, 0.2],
+    [0, 0.8, 0],
+  ])('resolves motion fade %s and model fade %s to %s seconds', async (fileFade, modelFade, expected) => {
+    const document = { ...source, Meta: { ...source.Meta, FadeInTime: fileFade } };
+    const { motion } = await loadCubism3Motion(target(modelFade), 'angry',
+      async () => new TextEncoder().encode(JSON.stringify(document)).buffer);
+    expect(motion.fadeInSeconds).toBe(expected);
+    expect(motion.derivedFrom.fadeInSeconds).toBe(fileFade ?? modelFade);
   });
 
   it('supports lowercase File aliases used by normalized settings', async () => {
