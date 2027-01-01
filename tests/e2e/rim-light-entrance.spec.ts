@@ -10,10 +10,11 @@ const runtime = buildSync({
       import * as PIXI from 'pixi.js';
       import { Live2DCharacterGeometry } from './src/engine/Live2DCharacterGeometry';
       import { Live2DRimLightController } from './src/engine/Live2DRimLightController';
+      import { computeSceneStateAtTime } from './src/engine/RuntimeSceneState';
       import { createCubismPixiModel } from './src/engine/CubismPixiModel';
       import { initCubismPixiSdk } from './src/engine/CubismPixiSdk';
       import { ensureLive2DRenderPipe } from './src/engine/Live2DEngineBridge';
-      window.rimRuntime = { PIXI, Live2DCharacterGeometry, Live2DRimLightController, createCubismPixiModel, initCubismPixiSdk, ensureLive2DRenderPipe };
+      window.rimRuntime = { PIXI, Live2DCharacterGeometry, Live2DRimLightController, computeSceneStateAtTime, createCubismPixiModel, initCubismPixiSdk, ensureLive2DRenderPipe };
     `,
     resolveDir: process.cwd(),
   },
@@ -88,7 +89,7 @@ for (const newCue of [false, true]) {
   test(`re-entry restores only the current lifetime rim light (new cue: ${newCue})`, async ({ page }) => {
     await page.addScriptTag({ content: runtime });
     const result = await page.evaluate(async (newCue) => {
-      const { PIXI, Live2DCharacterGeometry, Live2DRimLightController } = (window as any).rimRuntime;
+      const { PIXI, Live2DCharacterGeometry, Live2DRimLightController, computeSceneStateAtTime } = (window as any).rimRuntime;
       const app = new PIXI.Application();
       await app.init({ width: 96, height: 96, resolution: 1, preference: 'webgl', backgroundAlpha: 0, antialias: false });
       app.stop();
@@ -117,7 +118,7 @@ for (const newCue of [false, true]) {
       try {
         mount();
         geometry.applyProxyTransform('actor', { opacity: 1 });
-        rim.reconcileRimLights(0.5, scene);
+        rim.reconcileRimLights(computeSceneStateAtTime(scene, 0.5).rimLights, 'playback');
         const oldFilter = characters.get('actor').rimFilter;
         if (!oldFilter?.enabled) throw new Error('First lifetime rim light was not applied');
 
@@ -128,7 +129,7 @@ for (const newCue of [false, true]) {
         container.destroy({ children: true });
 
         // Seek reconstruction resolves effects before asynchronous model mounting.
-        rim.reconcileRimLights(2.25, scene);
+        rim.reconcileRimLights(computeSceneStateAtTime(scene, 2.25).rimLights, 'seek');
         mount();
         geometry.applyProxyTransform('actor', { opacity: 0 });
         rim.applyPending('actor');

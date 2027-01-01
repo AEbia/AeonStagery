@@ -403,6 +403,46 @@ describe('ObjectCompositeRuntimeController', () => {
     }
   });
 
+  it('reuses static layer pixels across preview frames and resamples fades, blur, texture changes and export', async () => {
+    const { ObjectCompositeEnvironmentProbe } = await import('../engine/visual-runtime/ObjectCompositeEnvironmentProbe');
+    const { stageManager } = await import('../engine/StageManager');
+    const image = new Image(640, 360);
+    const sprite = new PIXI.Sprite(new PIXI.Texture({ source: new PIXI.ImageSource({ resource: image }) }));
+    Object.assign(sprite, { __imageKey: 'room.png' });
+    const blur = new PIXI.BlurFilter({ strength: 1 });
+    environmentSamplingContainer = new PIXI.Container();
+    environmentSamplingContainer.addChild(sprite);
+    environmentSamplingContainer.filters = [blur];
+    const extract = vi.fn(() => ({ width: 64, height: 36 }));
+    vi.mocked(stageManager.getApp).mockReturnValue({ renderer: { extract: { canvas: extract } } } as any);
+    const mock = mockCanvasContext({
+      clearRect: vi.fn(), drawImage: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray(64 * 36 * 4).fill(150) }),
+    });
+    try {
+      const probe = new ObjectCompositeEnvironmentProbe(() => null);
+      for (let frame = 0; frame <= 60; frame++) probe.sample('hero', frame / 60);
+      expect(extract).toHaveBeenCalledTimes(1);
+      sprite.alpha = 0.5;
+      probe.sample('hero', 1.1);
+      probe.sample('other', 1.1);
+      expect(extract).toHaveBeenCalledTimes(2);
+      blur.strength = 2;
+      probe.sample('hero', 1.2);
+      expect(extract).toHaveBeenCalledTimes(3);
+      sprite.texture.source.update();
+      probe.sample('hero', 1.3);
+      expect(extract).toHaveBeenCalledTimes(4);
+      probe.setSamplingMode('export');
+      probe.sample('hero', 1.4);
+      probe.sample('hero', 1.5);
+      expect(extract).toHaveBeenCalledTimes(6);
+    } finally {
+      mock.mockRestore();
+      vi.mocked(stageManager.getApp).mockReturnValue({ renderer: { extract: { canvas: vi.fn(() => null) } } } as any);
+    }
+  });
+
   it('does not rescan a stable environment composition on every character frame', async () => {
     const { objectCompositeRuntimeController: controller } = await import('../engine/visual-runtime/ObjectCompositeRuntimeController');
     const { stageManager } = await import('../engine/StageManager');
