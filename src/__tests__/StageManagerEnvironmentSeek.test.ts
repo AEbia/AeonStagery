@@ -28,6 +28,20 @@ describe('environment cross-fade seek reconciliation', () => {
     vi.restoreAllMocks();
   });
 
+  it('cancels only the owned fade without searching all timeline tweens on every frame', async () => {
+    await stageManager.setEnvironmentLayer('background', 'first.png', { transition: 'fadeIn', duration: 2 });
+    const sprite = stageManager.getEnvironmentLayerContainer('background')!.children[0];
+    const fade = gsap.getTweensOf(sprite)[0];
+    const unrelated = gsap.to(sprite, { duration: 2, rotation: 1 });
+    const search = vi.spyOn(gsap, 'killTweensOf');
+    for (const time of [0.1, 0.2, 0.3]) {
+      await stageManager.renderEnvironmentLayer(reconstructEnvironmentAtTime(scene, time).background!);
+    }
+    expect(fade.parent).toBeNull();
+    expect(unrelated.parent).toBe(gsap.globalTimeline);
+    expect(search).not.toHaveBeenCalled();
+  });
+
   it.each([0.5, 4])('keeps the frame at %ss after seeking out of a half-finished cross-fade', async (time) => {
     await stageManager.renderEnvironmentLayer(reconstructEnvironmentAtTime(scene, 0.5).background!);
     await stageManager.setEnvironmentLayer('background', 'second.png', {

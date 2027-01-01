@@ -96,6 +96,7 @@ class StageManager {
   private environmentLayerRequests = new Map<string, object>();
   private environmentTextureLoads = new Map<string, Promise<PIXI.Texture | null>>();
   private pendingEnvironmentLayerClears: Map<string, gsap.core.Tween> = new Map();
+  private readonly environmentTransitions = new WeakMap<PIXI.Container, gsap.core.Tween>();
 
   /**
    * Initialize the PixiJS application and mount to a DOM element.
@@ -379,7 +380,14 @@ class StageManager {
   }
 
   private stopEnvironmentTransitions(container: PIXI.Container): void {
-    for (const child of container.children) gsap.killTweensOf(child);
+    // Absolute playback reconciles these sprites on every frame. Looking up
+    // tweens through GSAP would traverse the entire scene timeline each time.
+    for (const child of container.children) {
+      const transition = this.environmentTransitions.get(child);
+      if (!transition) continue;
+      transition.kill();
+      this.environmentTransitions.delete(child);
+    }
   }
 
   deferEnvironmentLayerClear(layerId: string, duration: number): void {
@@ -489,11 +497,11 @@ class StageManager {
       (sprite as StageDisplay).__transitionAlpha = 0;
       container.addChild(sprite);
       this.applyEnvironmentLayerTransform(layerId, options ?? {});
-      gsap.to(sprite, {
+      this.environmentTransitions.set(sprite, gsap.to(sprite, {
         __transitionAlpha: 1,
         duration: options?.duration ?? 1,
         ease: 'power2.out',
-      });
+      }));
       return;
     }
 
@@ -507,14 +515,14 @@ class StageManager {
       this.applyEnvironmentLayerTransform(layerId, options ?? {});
       const duration = options?.duration ?? 1;
 
-      gsap.to(sprite, {
+      this.environmentTransitions.set(sprite, gsap.to(sprite, {
         __transitionAlpha: 1,
         duration,
         ease: 'linear',
-      });
+      }));
 
       oldChildren.forEach((child) => {
-        gsap.to(child, {
+        this.environmentTransitions.set(child, gsap.to(child, {
           __transitionAlpha: 0,
           duration,
           ease: 'linear',
@@ -523,7 +531,7 @@ class StageManager {
             if (child.parent === container) container.removeChild(child);
             child.destroy();
           },
-        });
+        }));
       });
       return;
     }
@@ -751,11 +759,11 @@ class StageManager {
 
     const children = [...container.children];
     children.forEach((child) => {
-      gsap.to(child, {
+      this.environmentTransitions.set(child, gsap.to(child, {
         __transitionAlpha: 0,
         duration,
         ease: 'linear',
-      });
+      }));
     });
     this.deferEnvironmentLayerClear(layerId, duration);
   }
