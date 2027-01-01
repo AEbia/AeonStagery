@@ -374,7 +374,8 @@ export const TrackBlock = React.memo(({
   const isVeryThin = width < 16;
   const isCompact = width < 72;
   const showCollaborationBadge = !!collaborationEditingSummary && width >= 96;
-  const showResizeHandle = !isVeryThin && !(isLifecycleBoundaryBlock && isCompact);
+  const isPlaceholder = isPlaceholderTimelineAction(action);
+  const showResizeHandle = !isPlaceholder && !isVeryThin && !(isLifecycleBoundaryBlock && isCompact);
   const trackResizeMinDuration = isLifecycleBoundaryBlock ? 0 : 0.1;
   const trackResizeMaxDuration = Math.max(100, Math.max(duration, 0.1));
 
@@ -395,7 +396,6 @@ export const TrackBlock = React.memo(({
   const validationStore = useValidationStore();
   const [tooltip, setTooltip] = useState<string | null>(null);
   const typeColorVar = getTrackColorForAction(action);
-  const isPlaceholder = isPlaceholderTimelineAction(action);
 
   const handleMouseEnter = () => {
     const msg = validationStore.getIssueMessageByActionId(id);
@@ -758,10 +758,14 @@ export const TrackAnchorPin = React.memo(({
   onSelect: (id: string) => void;
   onSeek: (time: number) => void;
   registerBlock?: (id: string, el: HTMLElement | null) => void;
-  onPointerDown?: (event: React.PointerEvent<HTMLButtonElement>, id: string) => void;
+  onPointerDown?: (event: React.PointerEvent<HTMLButtonElement>, id: string, tap: () => void) => void;
 }) => {
   const left = (action.time || 0) * pixelsPerSecond;
   const trackColor = getTrackColorForAction(action);
+  const selectAndSeek = () => {
+    onSelect(id);
+    onSeek(action.time || 0);
+  };
 
   return (
     <button
@@ -780,12 +784,13 @@ export const TrackAnchorPin = React.memo(({
       title={collaborationEditingSummary || undefined}
       onPointerDown={(e) => {
         e.stopPropagation();
-        onPointerDown?.(e, id);
+        onPointerDown?.(e, id, selectAndSeek);
       }}
       onClick={(e) => {
         e.stopPropagation();
-        onSelect(id);
-        onSeek(action.time || 0);
+        // Keyboard activation has no pointer gesture. A pointer click may
+        // also follow a drag, so only the gesture's tap handler may seek.
+        if (!onPointerDown || e.detail === 0) selectAndSeek();
       }}
       onContextMenu={(e) => {
         e.preventDefault();
