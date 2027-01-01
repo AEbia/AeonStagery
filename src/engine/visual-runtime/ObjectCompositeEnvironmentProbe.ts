@@ -50,13 +50,18 @@ interface EnvironmentProbeState {
   lastAppliedTime: number | null;
 }
 
+interface EnvironmentComposition {
+  key: string;
+  reusable: boolean;
+}
+
 interface BackgroundProbeCache {
   data: Uint8ClampedArray | null;
   width: number;
   height: number;
   lastSampleTime: number;
   lastSampleKey: string | null;
-  lastCompositionKey: string | null;
+  composition: EnvironmentComposition | null;
   lastObservedBounds: RectLike | null;
   coordinateSpace: 'screen' | 'background-local';
 }
@@ -363,9 +368,30 @@ function getBackgroundStableProbeKey(backgroundTarget: PIXI.Container | null): s
   return `background:${String(imageKey)}:${String(layoutMode)}:${sizeKey}`;
 }
 
-function getDisplayCompositionKey(root: PIXI.Container): string {
+function describeComposition(root: PIXI.Container): EnvironmentComposition {
   const parts: string[] = [];
+  let reusable = true;
+  let hasImage = false;
   const visit = (displayObject: ProbeDisplayObject) => {
+    // Only stage-owned still images have a known set of pixel inputs. Videos,
+    // custom displays, masks and arbitrary filters retain periodic readback.
+    if (displayObject.__imageKey && displayObject instanceof PIXI.Sprite) {
+      const { texture } = displayObject;
+      const resource = texture.source.resource;
+      const isImage = typeof HTMLImageElement !== 'undefined' && resource instanceof HTMLImageElement;
+      if (isImage || (typeof ImageBitmap !== 'undefined' && resource instanceof ImageBitmap)) {
+        hasImage = true;
+        parts.push([texture.uid, texture.source.uid, getTextureSourceRevision(texture.source),
+          getTextureSourceRevision(texture), isImage ? resource.currentSrc : ''].join(','));
+      } else reusable = false;
+    } else if (displayObject.constructor !== PIXI.Container) reusable = false;
+    if (displayObject.mask) reusable = false;
+    for (const filter of displayObject.filters ?? []) {
+      if (!filter.enabled) continue;
+      if (filter instanceof PIXI.BlurFilter) {
+        parts.push([filter.strengthX, filter.strengthY, filter.quality, filter.repeatEdgePixels].join(','));
+      } else reusable = false;
+    }
     const scale = displayObject.scale;
     const pivot = displayObject.pivot;
     const anchor = displayObject.anchor;
@@ -376,6 +402,8 @@ function getDisplayCompositionKey(root: PIXI.Container): string {
       displayObject.visible === false ? 0 : 1,
       displayObject.renderable === false ? 0 : 1,
       displayObject.alpha ?? 1,
+      displayObject.tint,
+      displayObject.blendMode,
       displayObject.x ?? 0,
       displayObject.y ?? 0,
       displayObject.rotation ?? 0,
@@ -383,6 +411,8 @@ function getDisplayCompositionKey(root: PIXI.Container): string {
       scale?.y ?? 1,
       pivot?.x ?? 0,
       pivot?.y ?? 0,
+      displayObject.skew?.x ?? 0,
+      displayObject.skew?.y ?? 0,
       anchor?.x ?? 0,
       anchor?.y ?? 0,
       tilePosition?.x ?? 0,
@@ -397,7 +427,7 @@ function getDisplayCompositionKey(root: PIXI.Container): string {
     for (const child of displayObject.children ?? []) visit(child);
   };
   visit(root);
-  return parts.join(';');
+  return { key: parts.join(';'), reusable: reusable && hasImage };
 }
 
 function environmentProbesEqual(
@@ -787,7 +817,7 @@ export class ObjectCompositeEnvironmentProbe {
     height: 0,
     lastSampleTime: Number.NEGATIVE_INFINITY,
     lastSampleKey: null,
-    lastCompositionKey: null,
+    composition: null,
     lastObservedBounds: null,
     coordinateSpace: 'screen',
   };
@@ -818,7 +848,7 @@ export class ObjectCompositeEnvironmentProbe {
       height: 0,
       lastSampleTime: Number.NEGATIVE_INFINITY,
       lastSampleKey: null,
-      lastCompositionKey: null,
+      composition: null,
       lastObservedBounds: null,
       coordinateSpace: 'screen',
     };
@@ -830,10 +860,10 @@ export class ObjectCompositeEnvironmentProbe {
     override?: TargetEnvironmentOverride,
   ): EnvironmentProbeSnapshot | null {
     const state = this.getOrCreateEnvironmentState(targetId);
-    const { shouldSample, compositionChanged, compositionKey } = this.shouldRefreshBackgroundProbe(time);
+    const { shouldSample, compositionChanged, composition } = this.shouldRefreshBackgroundProbe(time);
 
     if (shouldSample) {
-      this.refreshBackgroundProbe(time, compositionKey);
+      this.refreshBackgroundProbe(time, composition);
     }
 
     // Each character must read the latest shared pixels, including when a previous
@@ -943,7 +973,7 @@ export class ObjectCompositeEnvironmentProbe {
     sampleKey: string;
     isMoving: boolean;
     compositionChanged: boolean;
-    compositionKey: string | null;
+    composition: EnvironmentComposition | null;
   } {
     const backgroundTarget = this.getBackgroundSamplingTarget();
     const backgroundLocalSource = getBackgroundLocalProbeSource(backgroundTarget);
@@ -956,7 +986,7 @@ export class ObjectCompositeEnvironmentProbe {
         sampleKey: backgroundLocalSource.sampleKey,
         isMoving: false,
         compositionChanged: false,
-        compositionKey: null,
+        composition: null,
       };
     }
 
@@ -970,29 +1000,30 @@ export class ObjectCompositeEnvironmentProbe {
     const changed = this.backgroundProbeCache.lastSampleKey !== sampleKey;
     const elapsed = time - this.backgroundProbeCache.lastSampleTime;
     const intervalElapsed = interval === 0 ? elapsed > 0 : elapsed >= interval;
-    // Composition edits while paused must still invalidate the probe, but walking
-    // every environment child on every playback frame is far more expensive than
-    // the sampling cadence itself. During playback, the scheduled probe refresh
-    // already captures animated changes; only inspect the tree on the first sample
-    // or when time is stationary/seeking.
-    const shouldCheckComposition = missing || elapsed <= BACKWARD_TIME_EPSILON_SECONDS;
-    const currentCompositionKey = backgroundTarget && shouldCheckComposition
-      ? getDisplayCompositionKey(backgroundTarget)
+    // Check still layers at the sampling cadence. An unchanged composite needs
+    // no synchronous GPU readback, even when the characters above it move.
+    const previous = this.backgroundProbeCache.composition;
+    const checkStill = this.samplingMode === 'interactive' && intervalElapsed && previous?.reusable;
+    const shouldCheckComposition = missing || elapsed <= BACKWARD_TIME_EPSILON_SECONDS || checkStill;
+    const composition = backgroundTarget && shouldCheckComposition
+      ? describeComposition(backgroundTarget)
       : null;
-    const compositionChanged = currentCompositionKey !== null
-      && this.backgroundProbeCache.lastCompositionKey !== currentCompositionKey;
+    const compositionChanged = composition !== null
+      && (previous?.key !== composition.key || previous.reusable !== composition.reusable);
+    const reuse = checkStill && composition?.reusable && !compositionChanged && !changed && !missing;
+    if (reuse) this.backgroundProbeCache.lastSampleTime = time;
     this.backgroundProbeCache.lastObservedBounds = cloneBounds(backgroundBounds);
     return {
-      shouldSample: missing || changed || elapsed < -BACKWARD_TIME_EPSILON_SECONDS || intervalElapsed
+      shouldSample: missing || changed || elapsed < -BACKWARD_TIME_EPSILON_SECONDS || (intervalElapsed && !reuse)
         || (compositionChanged && elapsed <= 0),
       sampleKey,
       isMoving,
       compositionChanged,
-      compositionKey: currentCompositionKey,
+      composition,
     };
   }
 
-  private refreshBackgroundProbe(time: number, compositionKey: string | null = null): void {
+  private refreshBackgroundProbe(time: number, composition: EnvironmentComposition | null): void {
     const backgroundTarget = this.getBackgroundSamplingTarget();
     if (!backgroundTarget) {
       this.backgroundProbeCache.data = null;
@@ -1046,7 +1077,7 @@ export class ObjectCompositeEnvironmentProbe {
         this.backgroundProbeCache.height = probeCanvas.height;
         this.backgroundProbeCache.lastSampleTime = time;
         this.backgroundProbeCache.lastSampleKey = backgroundLocalSource.sampleKey;
-        this.backgroundProbeCache.lastCompositionKey = null;
+        this.backgroundProbeCache.composition = null;
         this.backgroundProbeCache.lastObservedBounds = cloneBounds(getDisplayBounds(backgroundTarget));
         this.backgroundProbeCache.coordinateSpace = 'background-local';
         return;
@@ -1094,9 +1125,7 @@ export class ObjectCompositeEnvironmentProbe {
       this.backgroundProbeCache.height = probeCanvas.height;
       this.backgroundProbeCache.lastSampleTime = time;
       this.backgroundProbeCache.lastSampleKey = getBackgroundStableProbeKey(backgroundTarget);
-      if (compositionKey !== null) {
-        this.backgroundProbeCache.lastCompositionKey = compositionKey;
-      }
+      if (composition) this.backgroundProbeCache.composition = composition;
       this.backgroundProbeCache.lastObservedBounds = cloneBounds(getDisplayBounds(backgroundTarget));
       this.backgroundProbeCache.coordinateSpace = 'screen';
     } catch {
