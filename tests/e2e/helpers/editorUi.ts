@@ -82,6 +82,8 @@ export async function openFixtureProject(page: Page, projectName = 'E2E Editing 
   await page.getByRole('button', { name: '打开项目' }).first().click();
   await expect(page.getByText(projectName).first()).toBeVisible();
   await expect(page.getByTestId('timeline-track-area')).toBeVisible();
+  // The track and inspector become visible before their entrance transforms finish.
+  await expect(page.locator('.app-container')).toHaveAttribute('aria-busy', 'false');
 }
 
 export async function saveScene(page: Page): Promise<void> {

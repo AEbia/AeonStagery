@@ -73,6 +73,7 @@ function renderTrackArea(options: {
   const onSeek = vi.fn();
   const onNavigateRange = vi.fn();
   const onDrag = vi.fn();
+  const onBatchDrag = vi.fn();
   const onResize = vi.fn();
   const playbackSubscribers = new Set<(time: number) => void>();
 
@@ -157,7 +158,7 @@ function renderTrackArea(options: {
         scrollLeft={0}
         containerWidth={options.containerWidth ?? 1000}
         repeatIndexMap={options.repeatIndexMap ?? new Map([['a2', 'dup']])}
-        onBatchDrag={vi.fn()}
+        onBatchDrag={onBatchDrag}
         viewWindow={{ start: 0, end: 20 }}
         onNavigateRange={onNavigateRange}
       />
@@ -170,10 +171,179 @@ function renderTrackArea(options: {
     onSeek,
     onNavigateRange,
     onDrag,
+    onBatchDrag,
     onResize,
     playbackSubscribers,
   };
 }
+
+describe('track pointer editing', () => {
+  const press = { pointerId: 1, button: 0, clientX: 110, clientY: 50 };
+
+  function renderBlocks(multi = false) {
+    const actions = [createAction('a1', 1), createAction('a2', 4)];
+    const view = renderTrackArea({
+      actions, pps: 100, selectedIds: multi ? { a1: true, a2: true } : {},
+      semanticDocument: {
+        schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'scene_1', meta: { title: 'Pointer gestures' },
+        statements: actions.map(({ id, action }) => ({
+          id: `statement-${id}`, type: 'dialogue', time: action.time,
+          params: { text: id, speakerId: 'hero', durationSeconds: 0.2 },
+        })),
+      },
+    });
+    const [first, second] = screen.getAllByTestId('timeline-track-block');
+    return { ...view, first, second, handle: within(first).getByTestId('timeline-resize-handle') };
+  }
+
+  it.each(['move', 'resize', 'batch'])('keeps %s idle on clicks, small shakes and vertical movement', (mode) => {
+    const { first, second, handle, onDrag, onBatchDrag, onResize, onSelect } = renderBlocks(mode === 'batch');
+    const capture = vi.fn();
+    first.setPointerCapture = capture;
+    const target = mode === 'resize' ? handle : first;
+    fireEvent.pointerDown(target, press);
+    if (mode !== 'batch') expect(onSelect).toHaveBeenCalledWith('a1', false);
+    fireEvent.pointerUp(window, press);
+    fireEvent.pointerDown(target, press);
+    fireEvent.pointerMove(window, { ...press, clientX: 105, clientY: 120 });
+    fireEvent.pointerMove(window, { ...press, clientX: 115, clientY: 20 });
+    expect(capture).not.toHaveBeenCalled();
+    expect(first.matches('.is-dragging, .is-resizing')).toBe(false);
+    expect(second.classList.contains('is-dragging')).toBe(false);
+    expect(screen.queryByTestId('timeline-feedback-hud')).toBeNull();
+    fireEvent.pointerUp(window, { ...press, clientX: 115 });
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(onBatchDrag).not.toHaveBeenCalled();
+    expect(onResize).not.toHaveBeenCalled();
+  });
+
+  it('uses the full distance at activation and ignores another pointer', () => {
+    const { first, onDrag } = renderBlocks();
+    fireEvent.pointerDown(first, press);
+    fireEvent.pointerMove(window, { ...press, pointerId: 2, clientX: 200 });
+    expect(first.style.left).toBe('100px');
+    fireEvent.pointerMove(window, { ...press, clientX: 116 });
+    expect(first.classList.contains('is-dragging')).toBe(true);
+    expect(parseFloat(first.style.left)).toBeCloseTo(110);
+    fireEvent.pointerUp(window, { ...press, pointerId: 2 });
+    expect(onDrag).not.toHaveBeenCalled();
+    fireEvent.pointerUp(window, { ...press, clientX: 116 });
+    expect(onDrag).toHaveBeenCalledWith('a1', 1.1, [{ id: 'a1', time: 1.1 }]);
+  });
+
+  it('allows more touch jitter and lets Shift temporarily release a magnetic snap', () => {
+    const { first, onDrag } = renderBlocks();
+    const touch = { ...press, pointerType: 'touch', isPrimary: true };
+    fireEvent.pointerDown(first, touch);
+    fireEvent.pointerMove(window, { ...touch, clientX: 119 });
+    expect(first.classList.contains('is-dragging')).toBe(false);
+    fireEvent.pointerMove(window, { ...touch, clientX: 120 });
+    expect(first.classList.contains('is-dragging')).toBe(true);
+    fireEvent.pointerMove(window, { ...touch, clientX: 400 });
+    expect(first.style.left).toBe('400px');
+    fireEvent.pointerMove(window, { ...touch, clientX: 400, shiftKey: true });
+    expect(first.style.left).toBe('390px');
+    fireEvent.pointerUp(window, { ...touch, clientX: 400, shiftKey: true });
+    expect(onDrag).toHaveBeenCalledWith('a1', 3.9, [{ id: 'a1', time: 3.9 }]);
+  });
+
+  it('restores an end-anchored companion when resizing or moving its dialogue is cancelled', () => {
+    const { onResize, onDrag } = renderTrackArea({
+      pps: 100, actions: [createAction('a1', 1), createAction('follow', 1.2)],
+      semanticDocument: {
+        schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'scene_1', meta: { title: 'Linked actions' },
+        statements: [{
+          id: 'statement-a1', type: 'dialogue', time: 1,
+          params: { text: 'a1', speakerId: 'hero', durationSeconds: 0.2 },
+          companions: [{
+            id: 'follow', type: 'characterPerformance', anchor: 'end', offset: 0, params: { target: 'hero' },
+          }],
+        }],
+      },
+    });
+    const [dialogue, companion] = screen.getAllByTestId('timeline-track-block');
+    for (const target of [dialogue, within(dialogue).getByTestId('timeline-resize-handle')]) {
+      fireEvent.pointerDown(target, press);
+      fireEvent.pointerMove(window, { ...press, clientX: 160 });
+      expect(companion.style.left).toBe('170px');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.pointerUp(window, { ...press, clientX: 160 });
+      expect(companion.style.left).toBe('120px');
+      expect(dialogue.style.left).toBe('100px');
+      expect(dialogue.style.width).toBe('20px');
+    }
+    expect(onResize).not.toHaveBeenCalled();
+    expect(onDrag).not.toHaveBeenCalled();
+  });
+
+  it('seeks on an anchor tap but ignores the click the browser sends after a drag', async () => {
+    const actions = Array.from({ length: 141 }, (_, i) => createAction(`a${i}`, i * 0.1));
+    const { onSeek, onDrag } = renderTrackArea({
+      actions,
+      semanticDocument: {
+        schemaVersion: SCENE_SCHEMA_VERSION, sceneId: 'scene_1', meta: { title: 'Anchor' },
+        statements: [{ id: 'statement-a1', type: 'dialogue', time: 0.1, params: { text: 'a1', speakerId: 'hero' } }],
+      },
+    });
+    const pin = await screen.findByTestId('track-anchor-pin');
+    fireEvent.pointerDown(pin, press);
+    fireEvent.pointerUp(pin, press);
+    fireEvent.click(pin, { detail: 1 });
+    expect(onSeek).toHaveBeenCalledWith(0.1, true);
+    fireEvent.pointerDown(pin, press);
+    fireEvent.pointerMove(window, { ...press, clientX: 140 });
+    fireEvent.pointerUp(pin, { ...press, clientX: 140 });
+    fireEvent.click(pin, { detail: 1 });
+    expect(onDrag).toHaveBeenCalledTimes(1);
+    expect(onSeek).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['move', 'resize', 'batch'])('skips an unchanged %s after returning to the press point', (mode) => {
+    const { first, handle, onDrag, onBatchDrag, onResize } = renderBlocks(mode === 'batch');
+    fireEvent.pointerDown(mode === 'resize' ? handle : first, press);
+    fireEvent.pointerMove(window, { ...press, clientX: 160 });
+    expect(first.matches('.is-dragging, .is-resizing')).toBe(true);
+    fireEvent.pointerMove(window, press);
+    fireEvent.pointerUp(window, press);
+    expect(first.style.left).toBe('100px');
+    expect(first.style.width).toBe('20px');
+    expect(first.matches('.is-dragging, .is-resizing')).toBe(false);
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(onBatchDrag).not.toHaveBeenCalled();
+    expect(onResize).not.toHaveBeenCalled();
+  });
+
+  it.each(['Escape', 'blur', 'pointercancel', 'unmount'])('restores a batch on %s and ignores the later release', (reason) => {
+    const { first, second, onBatchDrag, unmount } = renderBlocks(true);
+    fireEvent.pointerDown(first, press);
+    fireEvent.pointerMove(window, { ...press, clientX: 160 });
+    expect(second.style.left).toBe('450px');
+    if (reason === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
+    if (reason === 'blur') fireEvent.blur(window);
+    if (reason === 'pointercancel') fireEvent.pointerCancel(window, press);
+    if (reason === 'unmount') unmount();
+    fireEvent.pointerUp(window, { ...press, clientX: 160 });
+    expect(first.style.left).toBe('100px');
+    expect(second.style.left).toBe('400px');
+    expect(second.classList.contains('is-dragging')).toBe(false);
+    expect(onBatchDrag).not.toHaveBeenCalled();
+  });
+
+  it('keeps a right click and a cancelled vertical marquee from clearing selection', () => {
+    const { onSelect } = renderBlocks(true);
+    const area = screen.getByTestId('timeline-track-area');
+    fireEvent.pointerDown(area, { ...press, button: 2 });
+    fireEvent.pointerUp(window, { ...press, button: 2 });
+    fireEvent.pointerDown(area, press);
+    fireEvent.pointerMove(window, { ...press, clientY: 10 });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.pointerUp(window, { ...press, clientY: 10 });
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.pointerDown(area, press);
+    fireEvent.pointerUp(window, press);
+    expect(onSelect).toHaveBeenCalledWith([], false);
+  });
+});
 
 describe('TrackArea summary mode', () => {
   beforeEach(() => {

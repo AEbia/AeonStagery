@@ -247,6 +247,12 @@ export const TrackArea = React.memo(({
     })
   ), []);
 
+  useEffect(() => {
+    if (interactionFeedback?.phase !== 'end') return;
+    const timer = window.setTimeout(() => setInteractionFeedback(null), 700);
+    return () => window.clearTimeout(timer);
+  }, [interactionFeedback]);
+
   const validationSeverityByActionId = useMemo(() => {
     const severities = new Map<string, 'error' | 'warning'>();
     for (const issue of validationIssues) {
@@ -404,10 +410,14 @@ export const TrackArea = React.memo(({
     const targets: number[] = [];
     for (const item of index.items) {
       if (item.id === id || excludeIds[item.id]) continue;
+      // Companions follow their parent. Snapping to their old position pulls
+      // the group back towards a point that moves away with the same edit.
+      const parent = semanticTimelineItemById.get(item.id)?.parentItemId;
+      if (parent && (parent === id || excludeIds[parent])) continue;
       targets.push(item.start, item.end);
     }
     return targets;
-  }, [actionTrackMap, trackActionIndexes]);
+  }, [actionTrackMap, trackActionIndexes, semanticTimelineItemById]);
 
   const trackAnchorIds = useMemo(() => {
     const anchorMap: Record<string, Set<string>> = {};
@@ -854,14 +864,11 @@ export const TrackArea = React.memo(({
     getSnapTargets,
   });
 
-  const handleAnchorDrag = useCallback((event: React.PointerEvent<HTMLButtonElement>, id: string) => {
-    const selectedIdsList = Object.keys(selectedIds).filter((key) => selectedIds[key]);
-    if (selectedIdsList.length > 1 && selectedIds[id]) {
-      handleBatchDrag(event, id);
-      return;
-    }
-    handleBlockDrag(event, id);
-  }, [handleBatchDrag, handleBlockDrag, selectedIds]);
+  const handleMove = (event: React.PointerEvent, id: string, tap?: () => void) => {
+    const isBatch = selectedIds[id] && Object.keys(selectedIds).some(key => key !== id && selectedIds[key]);
+    const startMove = isBatch ? handleBatchDrag : handleBlockDrag;
+    startMove(event, id, tap);
+  };
 
   const buildMotionMenuActions = React.useCallback((id: string): Array<{ label: string; danger?: boolean; run: () => void | Promise<void> }> => {
     const targetAction = actionById.get(id);
@@ -993,6 +1000,7 @@ export const TrackArea = React.memo(({
   })();
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' && !e.isPrimary) return;
     const target = e.target as HTMLElement;
 
     if (
@@ -1029,12 +1037,7 @@ export const TrackArea = React.memo(({
       if (isResize) {
         handleBlockResize(e, blockId);
       } else {
-        const selectedIdsList = Object.keys(selectedIds).filter((key) => selectedIds[key]);
-        if (selectedIdsList.length > 1 && selectedIds[blockId]) {
-          handleBatchDrag(e, blockId);
-        } else {
-          handleBlockDrag(e, blockId);
-        }
+        handleMove(e, blockId);
       }
       return;
     }
@@ -1182,7 +1185,7 @@ export const TrackArea = React.memo(({
     const rect = areaRef.current?.getBoundingClientRect();
     if (!rect) return undefined;
     const x = Math.max(108, Math.min(rect.width - 260, interactionFeedback.pointerX - rect.left + 14));
-    const y = Math.max(38, Math.min(rect.height - 52, interactionFeedback.pointerY - rect.top - 42));
+    const y = Math.max(38, Math.min(rect.height - 52, interactionFeedback.pointerY - rect.top - 54));
     return {
       transform: `translate(${x}px, ${y}px)`,
     } as React.CSSProperties;
@@ -1349,6 +1352,9 @@ export const TrackArea = React.memo(({
       {interactionFeedback && feedbackHudStyle && (
         <div className="timeline-feedback-hud" style={feedbackHudStyle} data-testid="timeline-feedback-hud">
           {formatTimelineFeedbackLabel(interactionFeedback)}
+          {interactionFeedback.phase !== 'end' && (
+            <div className="timeline-feedback-hud__keys">按住 Shift 暂停吸附 · Esc 取消</div>
+          )}
         </div>
       )}
 
@@ -1478,7 +1484,7 @@ export const TrackArea = React.memo(({
               anchorLayer={renderState?.anchorActions.map(({ action, id }) => (
                 <TrackAnchorPin
                   key={`anchor:${id}`}
-                  action={action}
+                  action={projectTransientAction(action, id)}
                   id={id}
                   pixelsPerSecond={pps}
                   isSelected={!!selectedIds[id]}
@@ -1489,7 +1495,7 @@ export const TrackArea = React.memo(({
                   onSelect={(actionId) => onSelect(actionId, false)}
                   onSeek={(time) => onSeek(time, true)}
                   registerBlock={registerBlock}
-                  onPointerDown={handleAnchorDrag}
+                  onPointerDown={isPlaceholderTimelineAction(action) ? undefined : handleMove}
                 />
               ))}
               detailLayer={renderState?.blocks.map(({ action, id }) => (

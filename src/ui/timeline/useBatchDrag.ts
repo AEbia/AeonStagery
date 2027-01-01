@@ -1,23 +1,17 @@
-import React from 'react';
-import { DragEngine, SnapConfig } from '../../engine/interaction/DragEngine';
+import type React from 'react';
 import { usePlaybackAdapter, useDocumentStore } from '../context/AppContext';
 import type { TimelineAction } from './semanticTimelineTypes';
 import { buildSemanticTimelineReadModel } from './semanticTimelineReadModel';
-import {
-  emitTimelineInteractionFeedback,
-  findMagneticSnapTarget,
-} from './timelineInteractionFeedback';
-import {
-  pinTransientUntilCommitSettles,
-  type TrackTransientState,
-} from './transientCommit';
+import { emitTimelineInteractionFeedback, resolveTrackSnap } from './timelineInteractionFeedback';
+import { createTrackPreview, type SetTrackTransientStates, type TrackTransientStates } from './transientCommit';
+import { useTimelinePointerGesture } from './useTimelinePointerGesture';
 
 interface BatchDragOptions {
   blockRefs: React.RefObject<Map<string, HTMLElement>>;
   selectedIds: Record<string, boolean>;
   pps: number;
   onBatchDrag: (updates: Array<{ id: string; time: number }>) => void | Promise<unknown>;
-  setTransientStates: React.Dispatch<React.SetStateAction<Record<string, TrackTransientState>>>;
+  setTransientStates: SetTrackTransientStates;
   getSnapTargets: (id: string, excludeIds?: Record<string, boolean>) => number[];
 }
 
@@ -79,164 +73,70 @@ export function useBatchDrag({
 }: BatchDragOptions) {
   const playbackAdapter = usePlaybackAdapter();
   const documentStore = useDocumentStore();
+  const beginGesture = useTimelinePointerGesture();
 
-  const handlePointerDown = (e: React.PointerEvent, leadId: string) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-
-    const leadEl = blockRefs.current?.get(leadId);
-    if (!leadEl) return;
-
-    // Capture pointer on the lead block when the browser has an active pointer.
-    try {
-      leadEl.setPointerCapture(e.pointerId);
-    } catch {
-      // Synthetic automation events do not always create an active browser pointer.
-    }
-
-    const startX = e.clientX;
-    const isShift = e.shiftKey;
-
-    const semanticItems = buildSemanticTimelineReadModel(
+  const startDrag = (event: PointerEvent, leadId: string) => {
+    const items = buildSemanticTimelineReadModel(
       documentStore.getCurrentSceneDocumentSnapshot(),
       documentStore.getCompiledSceneSnapshot(),
     );
-    const semanticActions = semanticItems.map((item) => item.displayAction);
     const blocks = collectSelectedBatchDragBlocks(
-      selectedIds,
-      semanticActions,
-      (id) => blockRefs.current?.get(id),
+      selectedIds, items.map(item => item.displayAction), id => blockRefs.current?.get(id),
     );
+    const lead = blocks.find(block => block.id === leadId);
+    if (!lead) return;
 
-    const leadBlock = blocks.find(b => b.id === leadId);
-    if (!leadBlock) return;
-
-    // Set up dragging style cues
-    blocks.forEach(b => b.el?.classList.add('is-dragging'));
-
-    const dragEngine = new DragEngine();
-
-    // CRITICAL REQUIREMENT 3: Snapping is evaluated ONLY against the lead block coordinate
-    const snapConfig: SnapConfig = {
-      gridStep: isShift ? 0 : 0.1,
-      thresholdPx: 15,
-      pixelsPerUnit: pps,
-      getSnapTargets: () => {
-        if (isShift) return [];
-        return [playbackAdapter.getCurrentTime(), ...getSnapTargets(leadId, selectedIds)];
-      }
-    };
-
-    dragEngine.beginDrag({ leadTime: leadBlock.initialTime }, snapConfig);
-    emitTimelineInteractionFeedback({
-      kind: 'batch-drag',
-      phase: 'start',
-      pointerX: e.clientX,
-      pointerY: e.clientY,
-      time: leadBlock.initialTime,
-      deltaTime: 0,
-      count: blocks.length,
-      snapTime: null,
-    });
-
-    const onPointerMove = (me: PointerEvent) => {
-      const dx = me.clientX - startX;
-      const rawDeltas = { leadTime: dx / pps };
-
-      const currentSnap = { ...snapConfig };
-      if (me.shiftKey) {
-        currentSnap.gridStep = 0;
-        currentSnap.getSnapTargets = undefined;
-      }
-
-      const snappedDeltas = dragEngine.update(rawDeltas, currentSnap);
-      const snappedDeltaTime = snappedDeltas.leadTime ?? (dx / pps);
-      const constrainedDeltaTime = constrainBatchDeltaTime(blocks, snappedDeltaTime);
-      const leadTime = leadBlock.initialTime + constrainedDeltaTime;
-      const targets = currentSnap.getSnapTargets?.() ?? [];
-      const snapTime = currentSnap.getSnapTargets
-        ? findMagneticSnapTarget(leadTime, targets, currentSnap.thresholdPx, pps)
-        : null;
-
-      const nextTransientStates: Record<string, { time?: number; duration?: number }> = {};
-
-      for (const b of blocks) {
-        const finalTime = b.initialTime + constrainedDeltaTime;
-        
-        // High priority: synchronous DOM updates for all selected blocks
-        if (b.el) {
-          b.el.style.left = `${finalTime * pps}px`;
-          (b.el as HTMLElement & { _dragTime?: number })._dragTime = finalTime;
-        }
-
-        nextTransientStates[b.id] = { time: finalTime };
-      }
-
-      // Low priority: defer lanes recomputation for surrounding blocks
-      React.startTransition(() => {
-        setTransientStates(prev => ({
-          ...prev,
-          ...nextTransientStates
-        }));
-      });
-
+    const edges = getSnapTargets(leadId, selectedIds);
+    const preview = createTrackPreview(blockRefs, pps, setTransientStates);
+    const feedback = (phase: 'start' | 'update' | 'end', pointer: PointerEvent, deltaTime: number, snapTime: number | null = null) => {
       emitTimelineInteractionFeedback({
-        kind: 'batch-drag',
-        phase: 'update',
-        pointerX: me.clientX,
-        pointerY: me.clientY,
-        time: leadTime,
-        deltaTime: constrainedDeltaTime,
-        count: blocks.length,
-        snapTime,
+        kind: 'batch-drag', phase, pointerX: pointer.clientX, pointerY: pointer.clientY,
+        time: lead.initialTime + deltaTime, deltaTime, count: blocks.length, snapTime,
       });
     };
 
-    const onPointerUp = (ue: PointerEvent) => {
-      try {
-        leadEl.releasePointerCapture(ue.pointerId);
-      } catch {}
-
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-
-      const finalDeltas = dragEngine.commit();
-      const committedDeltaTime = finalDeltas.leadTime ?? 0;
-      blocks.forEach(b => b.el?.classList.remove('is-dragging'));
-      emitTimelineInteractionFeedback({
-        kind: 'batch-drag',
-        phase: 'end',
-        pointerX: ue.clientX,
-        pointerY: ue.clientY,
-        time: leadBlock.initialTime + committedDeltaTime,
-        deltaTime: committedDeltaTime,
-        count: blocks.length,
-        snapTime: null,
-      });
-
-      // Pin every selected block at its committed position until the batch
-      // commit settles. Clearing the transients synchronously would flash
-      // all dragged blocks back to their stale document times between drop
-      // and commit (same flicker as single drag).
-      const updates = buildBatchDragUpdates(blocks, committedDeltaTime);
-      const pinned: Record<string, TrackTransientState> = {};
-      for (const update of updates) {
-        pinned[update.id] = { time: update.time };
-      }
-      setTransientStates(prev => ({
-        ...prev,
-        ...pinned,
-      }));
-      pinTransientUntilCommitSettles(
-        setTransientStates,
-        pinned,
-        () => onBatchDrag(updates),
-      );
-      window.setTimeout(() => emitTimelineInteractionFeedback(null), 700);
+    const setDragging = (active: boolean) => {
+      for (const block of blocks) block.el?.classList.toggle('is-dragging', active);
+    };
+    setDragging(true);
+    feedback('start', event, 0);
+    let delta = 0;
+    const cancel = () => {
+      setDragging(false);
+      preview.cancel();
+      emitTimelineInteractionFeedback(null);
     };
 
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
+    return {
+      move(pointer: PointerEvent, dx: number) {
+        // Snap only the lead, then constrain the whole group against time zero.
+        const snap = resolveTrackSnap(lead.initialTime, dx, pps, pointer.shiftKey, () =>
+          [playbackAdapter.getCurrentTime(), ...edges]);
+        delta = constrainBatchDeltaTime(blocks, snap.delta);
+        const states: TrackTransientStates = {};
+        for (const block of blocks) states[block.id] = { time: block.initialTime + delta };
+        preview.update(states);
+        feedback('update', pointer, delta, snap.kind === 'magnetic' && delta === snap.delta ? snap.value : null);
+      },
+      commit(pointer: PointerEvent) {
+        const updates = buildBatchDragUpdates(blocks, delta);
+        if (!delta || updates.every((update, index) => update.time === blocks[index].initialTime)) return cancel();
+        setDragging(false);
+        feedback('end', pointer, delta);
+        preview.commit(
+          Object.fromEntries(updates.map(update => [update.id, { time: update.time }])),
+          () => onBatchDrag(updates),
+        );
+      },
+      cancel,
+    };
+  };
+
+  const handlePointerDown = (event: React.PointerEvent, id: string, tap?: () => void) => {
+    const target = blockRefs.current?.get(id);
+    if (!target || event.button !== 0) return;
+    event.stopPropagation();
+    beginGesture(event, { target, tap, start: pointer => startDrag(pointer, id) });
   };
 
   return { handlePointerDown };

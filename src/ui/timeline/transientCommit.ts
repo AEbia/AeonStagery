@@ -1,4 +1,4 @@
-import type React from 'react';
+import { startTransition, type Dispatch, type SetStateAction } from 'react';
 
 /**
  * Transient overlay for a timeline block. `time`/`duration` override the
@@ -12,7 +12,53 @@ export type TrackTransientState = {
 
 export type TrackTransientStates = Record<string, TrackTransientState>;
 
-export type SetTrackTransientStates = React.Dispatch<React.SetStateAction<TrackTransientStates>>;
+export type SetTrackTransientStates = Dispatch<SetStateAction<TrackTransientStates>>;
+
+function clearMatchingStates(setStates: SetTrackTransientStates, expected: TrackTransientStates) {
+  setStates((prev) => {
+    let next: TrackTransientStates | null = null;
+    for (const [id, state] of Object.entries(expected)) {
+      if (prev[id] !== state) continue;
+      if (!next) next = { ...prev };
+      delete next[id];
+    }
+    return next ?? prev;
+  });
+}
+
+/** Paint immediately, then let React recompute lanes and relationships. */
+export function createTrackPreview(
+  blockRefs: React.RefObject<Map<string, HTMLElement>>,
+  pps: number,
+  setStates: SetTrackTransientStates,
+) {
+  const originals = new Map<HTMLElement, { left: string; width: string }>();
+  let latest: TrackTransientStates = {};
+
+  return {
+    update(states: TrackTransientStates) {
+      for (const [id, state] of Object.entries(states)) {
+        const el = blockRefs.current?.get(id);
+        if (!el) continue;
+        if (!originals.has(el)) originals.set(el, { left: el.style.left, width: el.style.width });
+        if (state.time !== undefined) el.style.left = `${state.time * pps}px`;
+        if (state.duration !== undefined) el.style.width = `${Math.max(4, state.duration * pps)}px`;
+      }
+      latest = states;
+      startTransition(() => setStates(prev => ({ ...prev, ...states })));
+    },
+    cancel() {
+      // React may not have rendered the preview yet. Restore the actual pre-drag
+      // geometry, including lifecycle padding and any attached companions.
+      for (const [el, style] of originals) Object.assign(el.style, style);
+      clearMatchingStates(setStates, latest);
+    },
+    commit(pinned: TrackTransientStates, runCommit: () => unknown) {
+      setStates(prev => ({ ...prev, ...pinned }));
+      pinTransientUntilCommitSettles(setStates, pinned, runCommit);
+    },
+  };
+}
 
 /**
  * Runs a commit while the given transient block overlays stay pinned until
@@ -40,17 +86,7 @@ export function pinTransientUntilCommitSettles(
   pinned: TrackTransientStates,
   runCommit: () => unknown,
 ): void {
-  const clear = () => {
-    setTransientStates((prev) => {
-      let next: TrackTransientStates | null = null;
-      for (const [id, expected] of Object.entries(pinned)) {
-        if (prev[id] !== expected) continue;
-        if (!next) next = { ...prev };
-        delete next[id];
-      }
-      return next ?? prev;
-    });
-  };
+  const clear = () => clearMatchingStates(setTransientStates, pinned);
 
   let result: unknown;
   try {

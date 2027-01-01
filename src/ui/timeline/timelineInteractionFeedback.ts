@@ -1,3 +1,4 @@
+import { resolveTimelineSnap } from '../../services/timeline-interaction/TimelineSnapResolver';
 import { eventBus } from '../../api/events';
 
 export type TimelineInteractionFeedbackKind = 'drag' | 'batch-drag' | 'resize' | 'transition-resize';
@@ -33,7 +34,7 @@ export function formatTimelineFeedbackLabel(payload: TimelineInteractionFeedback
     const end = typeof payload.endTime === 'number'
       ? formatFeedbackSeconds(payload.endTime)
       : '--';
-    return `缩放 · 时长 ${duration} · 终点 ${end}${snapLabel}`;
+    return `时长 ${duration} · 终点 ${end}${snapLabel}`;
   }
 
   if (payload.kind === 'transition-resize') {
@@ -59,25 +60,24 @@ export function formatTimelineFeedbackLabel(payload: TimelineInteractionFeedback
   return `${verb} · 起点 ${time}${delta}${snapLabel}`;
 }
 
-export function findMagneticSnapTarget(
-  value: number,
-  targets: number[],
-  thresholdPx: number,
-  pixelsPerSecond: number,
-): number | null {
-  const threshold = thresholdPx / Math.max(1, pixelsPerSecond);
-  let bestTarget: number | null = null;
-  let bestDistance = Number.POSITIVE_INFINITY;
-
-  for (const target of targets) {
-    const distance = Math.abs(target - value);
-    if (distance <= threshold && distance < bestDistance) {
-      bestTarget = target;
-      bestDistance = distance;
-    }
-  }
-
-  return bestTarget;
+export function resolveTrackSnap(
+  initialValue: number,
+  dx: number,
+  pps: number,
+  shiftKey: boolean,
+  getTargets: () => number[],
+) {
+  // Returning to the press point must preserve the exact original value, even
+  // if it sits off-grid or within magnetic range of another block.
+  const free = shiftKey || dx === 0;
+  return resolveTimelineSnap({
+    initialValue,
+    rawDelta: dx / pps,
+    gridStep: free ? 0 : 0.1,
+    thresholdPx: 15,
+    pixelsPerUnit: pps,
+    targets: free ? undefined : getTargets(),
+  });
 }
 
 export function emitTimelineInteractionFeedback(payload: TimelineInteractionFeedbackPayload | null): void {

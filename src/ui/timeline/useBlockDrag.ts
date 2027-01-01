@@ -1,21 +1,15 @@
-import React from 'react';
-import { DragEngine, SnapConfig } from '../../engine/interaction/DragEngine';
+import type React from 'react';
 import { usePlaybackAdapter, useDocumentStore } from '../context/AppContext';
-import {
-  emitTimelineInteractionFeedback,
-  findMagneticSnapTarget,
-} from './timelineInteractionFeedback';
+import { emitTimelineInteractionFeedback, resolveTrackSnap } from './timelineInteractionFeedback';
 import { buildSemanticTimelineReadModel } from './semanticTimelineReadModel';
-import {
-  pinTransientUntilCommitSettles,
-  type TrackTransientState,
-} from './transientCommit';
+import { createTrackPreview, type SetTrackTransientStates } from './transientCommit';
+import { useTimelinePointerGesture } from './useTimelinePointerGesture';
 
 interface BlockDragOptions {
   blockRefs: React.RefObject<Map<string, HTMLElement>>;
   pps: number;
   onDrag: (id: string, newTime: number, updates?: Array<{ id: string; time: number }>) => void | Promise<unknown>;
-  setTransientStates: React.Dispatch<React.SetStateAction<Record<string, TrackTransientState>>>;
+  setTransientStates: SetTrackTransientStates;
   getSnapTargets: (id: string, excludeIds?: Record<string, boolean>) => number[];
   getDragGroup?: (id: string, initialTime: number) => Array<{ id: string; initialTime: number }>;
 }
@@ -30,159 +24,71 @@ export function useBlockDrag({
 }: BlockDragOptions) {
   const playbackAdapter = usePlaybackAdapter();
   const documentStore = useDocumentStore();
+  const beginGesture = useTimelinePointerGesture();
 
-  const handlePointerDown = (e: React.PointerEvent, id: string) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-
-    const blockEl = blockRefs.current?.get(id);
-    if (!blockEl) return;
-
-    try {
-      blockEl.setPointerCapture(e.pointerId);
-    } catch {
-      // Synthetic automation events do not always create an active browser pointer.
-    }
-
-    const startX = e.clientX;
-    const semanticItems = buildSemanticTimelineReadModel(
+  const startDrag = (event: PointerEvent, id: string) => {
+    const items = buildSemanticTimelineReadModel(
       documentStore.getCurrentSceneDocumentSnapshot(),
       documentStore.getCompiledSceneSnapshot(),
     );
-    const semanticItem = semanticItems.find((item) => item.id === id);
-    if (!semanticItem) return;
-    const initialTime = semanticItem.time;
-
-    const dragBlocks = getDragGroup?.(id, initialTime) ?? [{ id, initialTime }];
-    for (const block of dragBlocks) {
-      blockRefs.current?.get(block.id)?.classList.add('is-dragging');
-    }
-    const dragEngine = new DragEngine();
-
-    const isShift = e.shiftKey;
-    const snapConfig: SnapConfig = {
-      gridStep: isShift ? 0 : 0.1,
-      thresholdPx: 15,
-      pixelsPerUnit: pps,
-      getSnapTargets: () => {
-        if (isShift) return [];
-        return [playbackAdapter.getCurrentTime(), ...getSnapTargets(id)];
-      }
+    const item = items.find(candidate => candidate.id === id);
+    if (!item) return;
+    const initialTime = item.time;
+    const blocks = getDragGroup?.(id, initialTime) ?? [{ id, initialTime }];
+    const edges = getSnapTargets(id);
+    const preview = createTrackPreview(blockRefs, pps, setTransientStates);
+    const feedback = (phase: 'start' | 'update' | 'end', pointer: PointerEvent, time: number, snapTime: number | null = null) => {
+      emitTimelineInteractionFeedback({
+        kind: 'drag', phase, pointerX: pointer.clientX, pointerY: pointer.clientY,
+        time, deltaTime: time - initialTime, count: 1, snapTime,
+      });
     };
 
-    dragEngine.beginDrag({ time: initialTime }, snapConfig);
-    emitTimelineInteractionFeedback({
-      kind: 'drag',
-      phase: 'start',
-      pointerX: e.clientX,
-      pointerY: e.clientY,
-      time: initialTime,
-      deltaTime: 0,
-      count: 1,
-      snapTime: null,
-    });
+    const setDragging = (active: boolean) => {
+      for (const block of blocks) blockRefs.current?.get(block.id)?.classList.toggle('is-dragging', active);
+    };
+    setDragging(true);
+    feedback('start', event, initialTime);
+    let time = initialTime;
+    const cancel = () => {
+      setDragging(false);
+      preview.cancel();
+      emitTimelineInteractionFeedback(null);
+    };
 
-    const onPointerMove = (me: PointerEvent) => {
-      const dx = me.clientX - startX;
-      const rawDeltas = { time: dx / pps };
-      
-      const currentSnap = { ...snapConfig };
-      if (me.shiftKey) {
-        currentSnap.gridStep = 0;
-        currentSnap.getSnapTargets = undefined;
-      }
-      
-      const snappedDeltas = dragEngine.update(rawDeltas, currentSnap);
-      const snappedTime = initialTime + (snappedDeltas.time ?? 0);
-      const finalTime = Math.max(0, snappedTime);
-      const targets = currentSnap.getSnapTargets?.() ?? [];
-      const snapTime = currentSnap.getSnapTargets
-        ? findMagneticSnapTarget(finalTime, targets, currentSnap.thresholdPx, pps)
-        : null;
-
-      const nextTimes = dragBlocks.map((block) => ({
-        id: block.id,
-        time: Math.max(0, block.initialTime + (finalTime - initialTime)),
-      }));
-
-      // High priority: synchronous update of the lead and its related blocks.
-      for (const next of nextTimes) {
-        const element = blockRefs.current?.get(next.id);
-        if (!element) continue;
-        element.style.left = `${next.time * pps}px`;
-        (element as HTMLElement & { _dragTime?: number })._dragTime = next.time;
-      }
-
-      // Low priority: defer lanes recomputation for surrounding blocks
-      React.startTransition(() => {
-        setTransientStates(prev => ({
-          ...prev,
-          ...Object.fromEntries(nextTimes.map((next) => [next.id, { time: next.time }])),
+    return {
+      move(pointer: PointerEvent, dx: number) {
+        const snap = resolveTrackSnap(initialTime, dx, pps, pointer.shiftKey, () =>
+          [playbackAdapter.getCurrentTime(), ...edges]);
+        time = Math.max(0, snap.value);
+        preview.update(Object.fromEntries(blocks.map(block => [
+          block.id, { time: Math.max(0, block.initialTime + (time - initialTime)) },
+        ])));
+        feedback('update', pointer, time, snap.kind === 'magnetic' ? time : null);
+      },
+      commit(pointer: PointerEvent) {
+        const committedTime = Number(time.toFixed(1));
+        if (time === initialTime || committedTime === initialTime) return cancel();
+        setDragging(false);
+        const updates = blocks.map(block => ({
+          id: block.id,
+          time: Math.max(0, Number((block.initialTime + (committedTime - initialTime)).toFixed(1))),
         }));
-      });
-
-      emitTimelineInteractionFeedback({
-        kind: 'drag',
-        phase: 'update',
-        pointerX: me.clientX,
-        pointerY: me.clientY,
-        time: finalTime,
-        deltaTime: finalTime - initialTime,
-        count: 1,
-        snapTime,
-      });
+        feedback('end', pointer, committedTime);
+        preview.commit(
+          Object.fromEntries(updates.map(update => [update.id, { time: update.time }])),
+          () => onDrag(id, committedTime, updates),
+        );
+      },
+      cancel,
     };
+  };
 
-    const onPointerUp = (ue: PointerEvent) => {
-      try {
-        blockEl.releasePointerCapture(ue.pointerId);
-      } catch {}
-      
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-
-      const finalDeltas = dragEngine.commit();
-      const committedTime = Math.max(0, parseFloat((initialTime + (finalDeltas.time ?? 0)).toFixed(1)));
-      for (const block of dragBlocks) {
-        blockRefs.current?.get(block.id)?.classList.remove('is-dragging');
-      }
-      const updates = dragBlocks.map((block) => ({
-        id: block.id,
-        time: Math.max(0, parseFloat((block.initialTime + (committedTime - initialTime)).toFixed(1))),
-      }));
-      emitTimelineInteractionFeedback({
-        kind: 'drag',
-        phase: 'end',
-        pointerX: ue.clientX,
-        pointerY: ue.clientY,
-        time: committedTime,
-        deltaTime: committedTime - initialTime,
-        count: 1,
-        snapTime: null,
-      });
-      
-      // Pin the block at its committed position until the asynchronous
-      // authoring commit lands. Clearing the transient synchronously would
-      // re-render the block at its stale document time between drop and
-      // commit — the visible "jump back to the original position, then to
-      // the target" flicker.
-      const pinned: Record<string, TrackTransientState> = Object.fromEntries(
-        updates.map((update) => [update.id, { time: update.time }]),
-      );
-      setTransientStates(prev => ({
-        ...prev,
-        ...pinned,
-      }));
-      pinTransientUntilCommitSettles(
-        setTransientStates,
-        pinned,
-        () => onDrag(id, committedTime, updates),
-      );
-      window.setTimeout(() => emitTimelineInteractionFeedback(null), 700);
-    };
-
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
+  const handlePointerDown = (event: React.PointerEvent, id: string, tap?: () => void) => {
+    const target = blockRefs.current?.get(id);
+    if (!target || event.button !== 0) return;
+    event.stopPropagation();
+    beginGesture(event, { target, tap, start: pointer => startDrag(pointer, id) });
   };
 
   return { handlePointerDown };
