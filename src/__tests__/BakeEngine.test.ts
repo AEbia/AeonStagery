@@ -10,6 +10,7 @@ import { captureModelSnapshot } from '../engine/Live2DConfig';
 import { Cubism2BakeRenderCore } from '../engine/live2d/runtime/Cubism2BakeRenderCore';
 import { Cubism2PixiLive2DModelControls } from '../engine/runtime/Cubism2PixiLive2DModelControls';
 import { mockAdapter, mockControls } from './helpers/mockLive2DRuntimeAdapter';
+import { createCubismModelFixture } from './helpers/cubismModelFixture';
 import { createV8GuardRenderer } from './helpers/v8GuardRendererStub';
 
 describe('BakeEngine runtime routing', () => {
@@ -168,6 +169,51 @@ describe('BakeEngine runtime routing', () => {
         seeded ? { time: 1.25, models: new Map([['rana', snapshot]]) } : undefined, true);
       expect(restoreExpression).toHaveBeenCalledWith(expect.anything(), 'second', seeded ? 0.25 : 0,
         'first', expect.any(Function), undefined);
+    } finally {
+      engine.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the authored head turn and applies gaze once across a baked motion change and resume', async () => {
+    const path = 'figure/rana/rana.model3.json';
+    const adapter = new runtimeAdapter.CubismPixiLive2DAdapter();
+    vi.spyOn(runtimeResolver, 'resolveLive2DRuntimeDescriptor').mockReturnValue({
+      runtimeFamily: 'cubism3-plus', adapterId: adapter.id, supported: true,
+    });
+    vi.spyOn(adapter, 'init').mockResolvedValue();
+    vi.spyOn(adapter, 'isReady').mockReturnValue(true);
+    vi.spyOn(adapter, 'createModel').mockImplementation(async () =>
+      Object.assign(new PIXI.Container(), createCubismModelFixture(['ParamAngleX']).model));
+    vi.spyOn(runtimeAdapter, 'getLive2DRuntimeAdapter').mockReturnValue(adapter);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ FileReferences: { Moc: 'rana.moc3' } }) })));
+    const base = createBasePreparedScene(path);
+    const turn = (value: number, fadeInSeconds: number) => ({
+      kind: 'custom' as const, durationSeconds: 2, fadeInSeconds,
+      tracks: [{ parameterId: 'ParamAngleX', keyframes: [{ time: 0, value }, { time: 2, value }] }],
+    });
+    const scene: PreparedCompiledScene = {
+      ...base, durationSeconds: 2,
+      actions: [
+        { ...base.actions[0], params: { ...base.actions[0].params, duration: 2 } },
+        { id: 'pose', time: 0, action: 'playMotion', params: { id: 'rana', motion: turn(4, 0) },
+          source: { statementId: 'pose', outputKey: 'motion' } },
+        { id: 'gaze', time: 0.25, action: 'characterLookAt', params: { id: 'rana', point: [0.25, 0], duration: 0 },
+          source: { statementId: 'gaze', outputKey: 'lookAt' } },
+        { id: 'turn', time: 1, action: 'playMotion', params: { id: 'rana', motion: turn(-10, 0.5) },
+          source: { statementId: 'turn', outputKey: 'motion' } },
+      ],
+    };
+    const engine = new BakeEngine(createApp());
+    try {
+      const paths = new Map([[path, path]]);
+      const { snapshotHistory } = await engine.bakePreparedRange(scene, paths, 1, 0, 1.5, 0.25);
+      const seed = snapshotHistory.find(frame => frame.time === 0.75)!;
+      expect(seed.models.get('rana')!.params[0]).toBeCloseTo(11.5);
+      expect(snapshotHistory.find(frame => frame.time === 1)!.models.get('rana')!.params[0]).toBeCloseTo(11.5);
+      expect(snapshotHistory.at(-1)!.models.get('rana')!.params[0]).toBeCloseTo(-2.5);
+      const resumed = await engine.bakePreparedRange(scene, paths, 2, 1, 1.5, 0.25, seed);
+      expect(resumed.snapshotHistory[0].models.get('rana')!.params[0]).toBeCloseTo(11.5);
     } finally {
       engine.destroy();
       vi.unstubAllGlobals();

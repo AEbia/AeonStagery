@@ -60,6 +60,10 @@ Motion 和资源动作转换。视线使用场景指定的过渡时长、Seek �
 Parameter 不再被自动眨眼重复改写，其余眼睛仍使用场景眨眼状态。所有权释放
 恢复自动眨眼，规则覆盖模型配置的非标准 EyeBlink Parameter ID。
 
+播放、Seek 和 Bake 从上一动作在视线、表情等效果叠加前的姿态开始淡入。
+快照的 `params` 保留画面姿态，`motionParams` 保存动作姿态。恢复快照时，
+SDK 使用动作姿态继续混合，避免转头时重复叠加视线偏移。
+
 Stage 与 Bake 的帧请求可提交绝对场景时间。Runtime 内部对齐参数队列与自然
 效果通道；暂停 Seek 的零步长提交保持 SDK elapsed time。Bake 应用场景的
 眨眼、视线和表情经过时间，并在提交帧前等待表情加载。表情 Seek 根据

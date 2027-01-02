@@ -276,6 +276,34 @@ describe('Cubism Pixi runtime controls', () => {
     expect(saved()[4]).toBeCloseTo(12);
     expect(model.internalModel.partOpacities[0]).toBeCloseTo(0.6);
   });
+  it('restores the displayed snapshot but blends the next native frame from the original motion pose', () => {
+    const { model, core, motionManager, drawn } = createCubismModelFixture(['ParamAngleX']);
+    const handle = new CubismPixiLive2DAdapter().createModelHandle('actor', model);
+    try {
+      motionManager.update.mockImplementationOnce(() => {
+        core.setParameterValueByIndex(0, 4);
+        return true;
+      });
+      handle.focus.apply({ focusX: 0.25, focusY: 0, duration: 0 });
+      model.update(16);
+      const snapshot = handle.snapshot.captureSnapshot()!;
+      expect(snapshot.params[0]).toBeCloseTo(11.5);
+
+      motionManager.update.mockImplementation(() => {
+        core.setParameterValueByIndex(0, core.getParameterValueByIndex(0) / 2);
+        return true;
+      });
+      model.update(16);
+      handle.snapshot.applySnapshot(snapshot);
+      expect(drawn()[0]).toBeCloseTo(11.5);
+      expect(handle.parameters.getParameterValues()?.[0].value).toBeCloseTo(11.5);
+      handle.focus.apply({ focusX: -0.25, focusY: 0, duration: 0 });
+      model.update(16);
+      expect(drawn()[0]).toBeCloseTo(2 - 7.5);
+    } finally {
+      handle.dispose({ mode: 'destroy' });
+    }
+  });
   it('blends motions once per timestamp while preserving stage hooks and snapshot restores', () => {
     const { model, internal, core, motionManager, drawn } = createCubismModelFixture();
     motionManager.update.mockImplementation(() => {

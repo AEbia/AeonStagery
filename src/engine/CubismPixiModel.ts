@@ -241,6 +241,12 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   const { ids: parameterIds, indexById } = cubismParameterTable(core);
   core.getParameterIds = () => parameterIds.slice();
   core.getParameterValues = () => core._parameterValues ?? core.getModel().parameters.values;
+  let motionParameters: Float32Array | undefined;
+  const rememberMotionPose = () => {
+    motionParameters ??= new Float32Array(parameterIds.length);
+    motionParameters.set(core.getParameterValues());
+  };
+  model.getMotionParameterValues = () => motionParameters;
   // Newer Core versions moved render orders from Drawables to Model and
   // include offscreen objects after the drawable entries. The vendor's
   // drawable-only renderer still requires contiguous drawable ranks.
@@ -321,8 +327,9 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   const evaluatePose = () => {
     core.loadParameters();
     internal.update(model.deltaTime, model.elapsedTime);
-    // Restore the overlays captured by beforeCoreUpdate before the SDK
-    // reloaded its saved, motion-only parameter buffer.
+    // The SDK just reloaded the motion-only pose. Keep it for the next
+    // fade before exposing the rendered pose (which already includes gaze).
+    rememberMotionPose();
     if (renderedParameters) core.getParameterValues().set(renderedParameters);
   };
   const advance = (deltaMs: number, snapshotOnly: boolean) => {
@@ -652,16 +659,19 @@ export function installCubismPixiModelRuntime(model: any, suppliedEngine?: Cubis
   model.syncInputParameters = () => { refreshCubismCoreViews(core); geometry.sync(); };
   model.captureRuntimeSnapshot = (_id: string, motionStartTime?: number): ModelSnapshot | null => {
     refreshCubismCoreViews(core);
-    const captured = captureModelSnapshot(_id, model, motionStartTime);
+    const captured = captureModelSnapshot(_id, model, motionStartTime, motionParameters);
     if (captured) captured.expression = { key: expressionKey };
     return captured;
   };
-  model.applyRuntimeSnapshot = (snapshot: Pick<ModelSnapshot, 'params' | 'opacities'>) => {
+  model.applyRuntimeSnapshot = (snapshot: Pick<ModelSnapshot, 'params' | 'motionParams' | 'opacities'>) => {
     motionUpdateTime = null;
     refreshCubismCoreViews(core);
-    if (snapshot.params) core.getParameterValues().set(snapshot.params.subarray(0, core.getParameterCount()));
+    const baseline = snapshot.motionParams ?? snapshot.params;
+    if (baseline) core.getParameterValues().set(baseline.subarray(0, core.getParameterCount()));
     if (snapshot.opacities) internal.partOpacities.set(snapshot.opacities.subarray(0, internal.partOpacities.length));
     core.saveParameters();
+    rememberMotionPose();
+    if (snapshot.motionParams) core.getParameterValues().set(snapshot.params.subarray(0, core.getParameterCount()));
     geometry.sync();
   };
   model.restoreAtSceneTime = async (input: Live2DSeekRestoreInput): Promise<Live2DSeekRestoreResult> => {

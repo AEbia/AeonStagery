@@ -49,6 +49,8 @@ export const CUBISM2_DEFAULT_PARAMS: Record<string, number> = {
 
 export interface ModelSnapshot {
   params: Float32Array;
+  /** Motion pose before expression, gaze and other per-frame overlays. */
+  motionParams?: Float32Array;
   opacities: Float32Array;
   runtimeFamily?: Live2DRuntimeDescriptor['runtimeFamily'];
   adapterId?: Live2DAdapterId;
@@ -108,11 +110,16 @@ function cloneNumericArray(values: ArrayLike<number>): Float32Array {
 }
 
 export function describeInvalidModelSnapshot(
-  snapshot: Pick<ModelSnapshot, 'params' | 'opacities'>,
+  snapshot: Pick<ModelSnapshot, 'params' | 'motionParams' | 'opacities'>,
 ): string | null {
   const invalidParam = findFirstNonFinite(snapshot.params);
   if (invalidParam !== -1) {
     return `param[${invalidParam}]`;
+  }
+
+  const invalidMotionParam = findFirstNonFinite(snapshot.motionParams);
+  if (invalidMotionParam !== -1) {
+    return `motionParam[${invalidMotionParam}]`;
   }
 
   const invalidOpacity = findFirstNonFinite(snapshot.opacities);
@@ -132,6 +139,7 @@ export function captureModelSnapshot(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Snapshot capture probes version-specific Cubism model/motion internals; an invented common SDK shape would hide those differences.
   model: any,
   motionStartTime?: number,
+  motionParams?: Float32Array,
 ): ModelSnapshot | null {
   const internalModel = model.internalModel;
   if (!internalModel) return null;
@@ -166,6 +174,7 @@ export function captureModelSnapshot(
   const opacitiesSlice = opacities ? cloneNumericArray(opacities) : new Float32Array();
   const invalidSnapshotField = describeInvalidModelSnapshot({
     params: paramsSlice,
+    motionParams,
     opacities: opacitiesSlice,
   });
   if (invalidSnapshotField) {
@@ -181,6 +190,7 @@ export function captureModelSnapshot(
 
   return {
     params: paramsSlice,
+    ...(motionParams && { motionParams: motionParams.slice() }),
     opacities: opacitiesSlice,
     motion: motionInfo,
     position: { x: model.x, y: model.y },
