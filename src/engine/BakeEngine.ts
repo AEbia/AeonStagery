@@ -803,7 +803,7 @@ export class BakeEngine {
     parameterIds: readonly string[],
     excludeParameterIds?: ReadonlySet<string>,
   ): Record<string, number> {
-    const parameters = entry.runtimeHandle.parameters.getParameterValues() ?? [];
+    const parameters = entry.runtimeHandle.parameters.getParameterValues('motion') ?? [];
     const wanted = new Set(parameterIds);
     const values: Record<string, number> = {};
     for (const parameter of parameters) {

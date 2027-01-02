@@ -59,7 +59,7 @@ export interface Live2DRuntimeControlPort {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
   getMotionDebugState(model: any): Record<string, unknown> | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
-  getParameterValues(model: any): Array<{ index: number; name: string; value: number }> | null;
+  getParameterValues(model: any, source?: 'rendered' | 'motion'): Array<{ index: number; name: string; value: number }> | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cubism SDK internals are versioned dynamic objects; keeping this boundary opaque preserves Cubism 2/3 fallback compatibility.
   getParameterMetadata(model: any): readonly Live2DParameterMetadata[] | null;
   /** Register a project-prepared performance without exposing SDK internals. */

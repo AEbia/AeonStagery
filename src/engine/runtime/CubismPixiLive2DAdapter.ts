@@ -138,10 +138,11 @@ export class CubismPixiLive2DAdapter implements Live2DRuntimeAdapter {
         queueLength: motionManager.state?.queue?.length ?? 0,
       };
     },
-    getParameterValues: (model) => {
+    getParameterValues: (model, source) => {
       const coreModel = model?.internalModel?.coreModel;
       const paramIds = coreModel?.getParameterIds?.();
-      const values = coreModel?.getParameterValues?.();
+      const motionValues = source === 'motion' ? model?.getMotionParameterValues?.() : undefined;
+      const values = motionValues ?? coreModel?.getParameterValues?.();
       if (!paramIds || !values) return null;
       return Array.from({ length: Math.min(paramIds.length, values.length) }, (_, index) => ({
         index,

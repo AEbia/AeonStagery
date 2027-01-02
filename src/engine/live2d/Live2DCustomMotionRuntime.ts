@@ -57,12 +57,19 @@ export class Live2DCustomMotionRuntime {
     if (!runtime) return;
     runtime.lifecycle.stopAllMotions();
     this.restoreCustomMotionBaseline(entry);
+    this.ensureStage(entry);
+    if (runtime.capabilities.evaluatesPoseOnZeroDelta && entry.customMotionStage && entry.customMotion) {
+      // The fade source excludes gaze. Commit it through the normal overlay
+      // pass so the raw motion pose never appears between playback frames.
+      entry.customMotionStage.setSceneTime(entry.customMotion.startSceneTime);
+      runtime.frame.submit({ deltaMs: 0, shouldAdvance: true });
+      return;
+    }
     runtime.frame.submit({
       deltaMs: 0,
       shouldAdvance: false,
       injectedParameters: entry.customMotionHandoff?.values ?? {},
     });
-    this.ensureStage(entry);
   }
 
   /**
@@ -150,7 +157,7 @@ export class Live2DCustomMotionRuntime {
     snapshot?: ModelSnapshot | null,
     cache = true,
   ): CustomMotionHandoffPose {
-    const parameters = getBoundRuntimeHandle(entry)?.parameters.getParameterValues() ?? [];
+    const parameters = getBoundRuntimeHandle(entry)?.parameters.getParameterValues('motion') ?? [];
     const byName = new Map(parameters.map((parameter) => [parameter.name, parameter]));
     // Effect-channel parameters (an in-flight lip-sync mouth value) are
     // excluded so the transient effect output is not baked into the fade-in
@@ -158,7 +165,7 @@ export class Live2DCustomMotionRuntime {
     const handoffValues = selectHandoffPoseValues(
       byName,
       controlledParameterIds,
-      snapshot?.params,
+      snapshot?.motionParams ?? snapshot?.params,
       entry.lipSyncParameterIds,
     );
     if (!cache) return { values: handoffValues };

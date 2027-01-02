@@ -186,7 +186,8 @@ export interface Live2DExpressionInterface {
 }
 
 export interface Live2DParameterInterface {
-  getParameterValues(): Array<{ index: number; name: string; value: number }> | null;
+  /** Defaults to the displayed pose. Motion fades start before overlays when available. */
+  getParameterValues(source?: 'rendered' | 'motion'): Array<{ index: number; name: string; value: number }> | null;
   getParameterMetadata(): readonly Live2DParameterMetadata[] | null;
   setInjectedParameter(paramName: string, value: number): void;
   syncInputParameters(): void;
@@ -433,7 +434,7 @@ export function createLive2DModelHandle({
     ...createBoundModelFocus(model, controls),
     ...createBoundModelCustomMotion(model, controls),
     parameters: {
-      getParameterValues: () => controls.getParameterValues(model),
+      getParameterValues: (...args) => controls.getParameterValues(model, ...args),
       getParameterMetadata: () => controls.getParameterMetadata(model),
       setInjectedParameter: (paramName, value) => controls.setInjectedParameter(model, paramName, value),
       syncInputParameters: () => controls.syncInputParameters(model),

@@ -66,6 +66,43 @@ describe('converted Cubism 3+ custom motion playback', () => {
     }
   });
 
+  it.each(['playback', 'cold seek', 'snapshot seek'])('applies gaze once when a head turn fades in during %s', async (mode) => {
+    const { manager, entry, handle, drawn } = createActor();
+    const focus = [0.25, 0] as const;
+    const { motion } = parseCubism3MotionJson({
+      Meta: { Duration: 1, FadeInTime: 0.5 },
+      Curves: [{ Target: 'Parameter', Id: 'ParamAngleX', Segments: [0, -10, 0, 1, -10] }],
+    });
+    try {
+      manager.lookAt('actor', ...focus, 0);
+      await manager.updateAll(0, true, 1000);
+      expect(drawn()[0]).toBeCloseTo(7.5);
+
+      if (mode === 'playback') {
+        manager.playCustomMotion('actor', motion, 1);
+        expect(drawn()[0]).toBeCloseTo(7.5);
+        await manager.updateAll(0, true, 1000);
+      } else {
+        const snapshotStore = new SnapshotStore();
+        if (mode === 'snapshot seek') snapshotStore.insert(1, new Map([['actor', manager.captureSnapshot('actor')!]]));
+        manager.purgeAllCharacterRuntimeState();
+        const actor = { id: 'actor', model: entry.modelPath, config: {}, lookAt: { point: focus, focus } };
+        await new CharacterSynchronizer(manager).syncTo({
+          time: 1, transformationProxies: new ProxyRegistry(), snapshotStore,
+          desiredChars: new Map([['actor', { ...actor, motion: { output: motion, time: 1 } }]]),
+          resolveStateAtTime: () => new Map([['actor', actor]]),
+          shouldCancel: () => false, skipHardReset: true, isScrubbing: true,
+        });
+      }
+      expect(drawn()[0]).toBeCloseTo(7.5);
+      await manager.updateAll(0, true, 1500);
+      expect(drawn()[0]).toBeCloseTo(-2.5);
+    } finally {
+      manager.releaseCustomMotion(entry);
+      handle.dispose({ mode: 'destroy' });
+    }
+  });
+
   it('keeps the previous arm pose on playback and seek into a cached Motion3 without a file fade', async () => {
     const { manager, entry, handle, drawn } = createActor();
     const key = { adapterId: entry.runtime.adapterId, modelRuntimePath: entry.modelPath, motionKey: 'lower' };
